@@ -19,6 +19,7 @@ use crate::{
     results::ExecutionSpawnResult,
     sys, trace_categories, traps, variables,
 };
+use bstr::ByteSlice;
 
 /// Encapsulates the result of waiting for a command to complete.
 pub enum CommandWaitResult {
@@ -285,7 +286,8 @@ fn compose_env(
         if (program.is_none() || k != "_")
             && let variables::ShellValue::String(value) = v.resolve_value(shell)
         {
-            env.push((k.clone(), value));
+            // The child's environment is `String`-based for now.
+            env.push((k.clone(), value.to_str_lossy().into_owned()));
         }
     }
 
@@ -313,7 +315,7 @@ pub(crate) async fn on_preexecute(
     let full_cmd = format_command_args(&cmd.args);
     cmd.shell.env_mut().update_or_add(
         "BASH_COMMAND",
-        variables::ShellValueLiteral::Scalar(full_cmd),
+        variables::ShellValueLiteral::Scalar(full_cmd.into()),
         |_| Ok(()),
         env::EnvironmentLookup::Anywhere,
         env::EnvironmentScope::Global,

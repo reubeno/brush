@@ -328,7 +328,7 @@ fn update_variables<SE: brush_core::ShellExtensions>(
     // Update variable value.
     context.shell.env_mut().update_or_add(
         variable_name,
-        variables::ShellValueLiteral::Scalar(result.variable_value),
+        variables::ShellValueLiteral::Scalar(result.variable_value.into()),
         |_| Ok(()),
         brush_core::env::EnvironmentLookup::Anywhere,
         brush_core::env::EnvironmentScope::Global,
@@ -338,7 +338,7 @@ fn update_variables<SE: brush_core::ShellExtensions>(
     if let Some(optarg) = result.optarg {
         context.shell.env_mut().update_or_add(
             "OPTARG",
-            variables::ShellValueLiteral::Scalar(optarg),
+            variables::ShellValueLiteral::Scalar(optarg.into()),
             |_| Ok(()),
             brush_core::env::EnvironmentLookup::Anywhere,
             brush_core::env::EnvironmentScope::Global,
@@ -351,7 +351,7 @@ fn update_variables<SE: brush_core::ShellExtensions>(
     let optind_str = result.optind.to_string();
     context.shell.env_mut().update_or_add(
         "OPTIND",
-        variables::ShellValueLiteral::Scalar(optind_str),
+        variables::ShellValueLiteral::Scalar(optind_str.into()),
         |_| Ok(()),
         brush_core::env::EnvironmentLookup::Anywhere,
         brush_core::env::EnvironmentScope::Global,

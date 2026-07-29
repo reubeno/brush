@@ -137,7 +137,7 @@ impl MapFileCommand {
     async fn read_lines(
         &self,
         mut input_file: brush_core::openfiles::OpenFile,
-    ) -> Result<Vec<String>, brush_core::Error> {
+    ) -> Result<Vec<brush_core::BString>, brush_core::Error> {
         let _term_mode = setup_terminal_settings(&input_file)?;
 
         let mut entries = vec![];
@@ -191,7 +191,7 @@ impl MapFileCommand {
                 line.pop();
             }
 
-            let line_str = String::from_utf8_lossy(&line).to_string();
+            let line_str = brush_core::BString::from(line);
 
             entries.push(line_str);
         }
@@ -219,6 +219,7 @@ fn setup_terminal_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brush_core::ByteSlice;
 
     #[tokio::test]
     async fn read_lines_waits_for_input_that_isnt_ready_yet() {
@@ -241,6 +242,12 @@ mod tests {
         };
 
         let lines = command.read_lines(file).await.unwrap();
-        assert_eq!(lines, ["a", "b", "c"]);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
     }
 }

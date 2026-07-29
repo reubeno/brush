@@ -1,5 +1,6 @@
 //! Expansion support for shell instances.
 
+use bstr::ByteSlice;
 use std::borrow::Cow;
 
 use crate::{error, expansion, extensions, interp::ExecutionParameters};
@@ -9,7 +10,10 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     pub fn ifs(&self) -> Cow<'_, str> {
         self.env_var("IFS")
             .filter(|var| var.value().is_set())
-            .map_or_else(|| " \t\n".into(), |var| var.value().to_cow_str(self))
+            .map_or_else(
+                || " \t\n".into(),
+                |var| Cow::Owned(var.value().to_cow_str(self).to_str_lossy().into_owned()),
+            )
     }
 
     /// Returns the separator that joins the fields of `$*` and `${arr[*]}`: the first

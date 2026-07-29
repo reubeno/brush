@@ -1,3 +1,4 @@
+use brush_core::ByteSlice;
 use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::ops::ControlFlow;
@@ -47,8 +48,11 @@ fn read_prompt_commands<SE: brush_core::ShellExtensions>(
     shell: &brush_core::Shell<SE>,
 ) -> Vec<String> {
     match shell.env_var("PROMPT_COMMAND").map(|var| var.value()) {
-        Some(brush_core::ShellValue::String(cmd)) => vec![cmd.to_owned()],
-        Some(brush_core::ShellValue::IndexedArray(cmds)) => cmds.values().cloned().collect(),
+        Some(brush_core::ShellValue::String(cmd)) => vec![cmd.to_str_lossy().into_owned()],
+        Some(brush_core::ShellValue::IndexedArray(cmds)) => cmds
+            .values()
+            .map(|cmd| cmd.to_str_lossy().into_owned())
+            .collect(),
         _ => vec![],
     }
 }

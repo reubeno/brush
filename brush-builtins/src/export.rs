@@ -98,7 +98,7 @@ impl ExportCommand {
                         return Self::invalid_identifier(context, s);
                     }
 
-                    let value = variables::ShellValueLiteral::Scalar(value.to_owned());
+                    let value = variables::ShellValueLiteral::Scalar(value.into());
                     return self.assign_and_mark(context, name, value, append);
                 } else if !env::valid_variable_name(s) {
                     return Self::invalid_identifier(context, s);
@@ -134,12 +134,14 @@ impl ExportCommand {
 
                 let value = match &assignment.value {
                     ast::AssignmentValue::Scalar(s) => {
-                        variables::ShellValueLiteral::Scalar(s.flatten())
+                        variables::ShellValueLiteral::Scalar(s.flatten().into())
                     }
                     ast::AssignmentValue::Array(a) => {
                         variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(
                             a.iter()
-                                .map(|(k, v)| (k.as_ref().map(|k| k.flatten()), v.flatten()))
+                                .map(|(k, v)| {
+                                    (k.as_ref().map(|k| k.flatten().into()), v.flatten().into())
+                                })
                                 .collect(),
                         ))
                     }

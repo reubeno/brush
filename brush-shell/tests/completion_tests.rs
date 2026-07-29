@@ -142,10 +142,9 @@ impl TestShell {
     }
 
     fn get_var(&self, name: &str) -> Option<String> {
-        self.shell
-            .env()
-            .get(name)
-            .map(|(_, v)| v.value().to_cow_str(&self.shell).into_owned())
+        self.shell.env().get(name).map(|(_, v)| {
+            String::from_utf8_lossy(v.value().to_cow_str(&self.shell).as_ref()).into_owned()
+        })
     }
 
     fn set_var(&mut self, name: &str, value: &str) -> Result<()> {

@@ -24,6 +24,7 @@ use crate::trace_categories;
 use crate::variables::ShellValueUnsetType;
 use crate::variables::ShellVariable;
 use crate::variables::{self, ShellValue};
+use bstr::ByteSlice;
 
 mod fieldsplit;
 
@@ -1332,7 +1333,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .env_var("OLDPWD")
                     .filter(|var| var.value().is_set())
                     .map_or(Cow::Borrowed("~-"), |var| {
-                        var.value().to_cow_str(self.shell)
+                        Cow::Owned(
+                            var.value()
+                                .to_cow_str(self.shell)
+                                .to_str_lossy()
+                                .into_owned(),
+                        )
                     }))
             }
             brush_parser::word::TildeExpr::NthDirFromBottomOfDirStack { n } => {
@@ -1990,7 +1996,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 Ok(Expansion {
                     fields: keys
                         .into_iter()
-                        .map(|key| WordField(vec![ExpansionPiece::Splittable(key)]))
+                        .map(|key| {
+                            WordField(vec![ExpansionPiece::Splittable(
+                                key.to_str_lossy().into_owned(),
+                            )])
+                        })
                         .collect(),
                     concatenate,
                     kind: ExpansionKind::ElementList,
@@ -2048,7 +2058,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         } else {
             self.shell.env_mut().update_or_add(
                 variable_name,
-                variables::ShellValueLiteral::Scalar(value),
+                variables::ShellValueLiteral::Scalar(value.into()),
                 |_| Ok(()),
                 env::EnvironmentLookup::Anywhere,
                 env::EnvironmentScope::Global,
@@ -2229,8 +2239,14 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                         }
                         other => other,
                     };
-                    let fields =
-                        list_element_fields(value.element_values(self.shell), value.is_array());
+                    let fields = list_element_fields(
+                        value
+                            .element_values(self.shell)
+                            .into_iter()
+                            .map(|v| v.to_str_lossy().into_owned())
+                            .collect(),
+                        value.is_array(),
+                    );
 
                     Ok(Expansion {
                         fields,

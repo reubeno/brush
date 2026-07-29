@@ -35,6 +35,7 @@ use crate::{
     variables::{self, ShellValue, ShellVariable},
 };
 use brush_parser::unquote_str;
+use bstr::ByteSlice;
 
 mod quoting;
 mod words;
@@ -983,10 +984,11 @@ async fn call_completion_function(
     tracing::debug!(target: trace_categories::COMPLETION, "[completion function yielded: {reply:?}]");
 
     let candidates = match reply.as_ref().map(|reply| reply.value()) {
-        Some(variables::ShellValue::IndexedArray(values)) => {
-            values.values().map(|v| v.to_owned()).collect()
-        }
-        Some(variables::ShellValue::String(s)) => vec![s.to_owned()],
+        Some(variables::ShellValue::IndexedArray(values)) => values
+            .values()
+            .map(|v| v.to_str_lossy().into_owned())
+            .collect(),
+        Some(variables::ShellValue::String(s)) => vec![s.to_str_lossy().into_owned()],
         _ => Vec::new(),
     };
     Ok(Generated::Candidates(candidates))
