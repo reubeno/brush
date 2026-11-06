@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use brush_core::{ExecutionResult, builtins};
+use brush_core::{write_async, writeln_async};
 use winnow_args::value::Signed;
 
 #[derive(Debug, thiserror::Error)]
@@ -118,11 +119,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DirsCommand {
                 let dir = dirs[i];
 
                 if !one_per_line && i > shown.start {
-                    write!(context.stdout(), " ")?;
+                    write_async!(context.stdout_async(), " ").await?;
                 }
 
                 if self.print_one_per_line_with_index {
-                    write!(context.stdout(), "{i:2}  ")?;
+                    write_async!(context.stdout_async(), "{i:2}  ").await?;
                 }
 
                 let mut dir_str = dir.to_string_lossy().to_string();
@@ -131,10 +132,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DirsCommand {
                     dir_str = context.shell.tilde_shorten(dir_str);
                 }
 
-                write!(context.stdout(), "{dir_str}")?;
+                write_async!(context.stdout_async(), "{dir_str}").await?;
 
                 if one_per_line || i + 1 == shown.end {
-                    writeln!(context.stdout())?;
+                    writeln_async!(context.stdout_async()).await?;
                 }
             }
 
