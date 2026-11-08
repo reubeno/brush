@@ -489,6 +489,12 @@ cases:
       IFS= read -ru 3 x
       printf 'file status=%s bytes=<%s>\n' "$?" "$x"
 
+  - name: "read into dynamically-expanded variable name"
+    stdin: |
+      v=RVAR
+      read ${v} <<< "line-content"
+      echo "RVAR=[$RVAR]"
+
   - name: "read skips NUL unless it is the delimiter"
     stdin: |
       printf 'a\000b\000c\n' | {
