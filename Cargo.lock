@@ -6438,7 +6438,7 @@ dependencies = [
  "anyhow",
  "clap",
  "junit-parser",
- "libc",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "tempfile",

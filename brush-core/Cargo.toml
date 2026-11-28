@@ -77,6 +77,8 @@ nix = { version = "0.32.0", features = [
 ] }
 terminal_size = "0.4.4"
 terminfo = "0.9.0"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
 uzers = "0.12.2"
 
 [target.wasm32-unknown-unknown.dependencies]
