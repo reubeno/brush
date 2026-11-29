@@ -383,7 +383,6 @@ cases:
     expected_stderr: ""
 
   - name: "$$ expands to the shell's process ID"
-    known_failure_platforms: ["wasi"] # TODO(wasm): wasm has no process IDs, and expanding $$ panics
     stdin: |
       echo "pid set: ${$:+yes}"
       x=$$

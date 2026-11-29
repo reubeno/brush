@@ -228,7 +228,7 @@ impl ProcessCommand {
     ) -> Result<brush_core::ExecutionResult, brush_core::Error> {
         match self {
             Self::ShowProcessId => {
-                writeln!(context.stdout(), "{}", std::process::id())?;
+                writeln!(context.stdout(), "{}", sys::process::id())?;
                 Ok(ExecutionResult::success())
             }
             Self::ShowProcessGroupId => {

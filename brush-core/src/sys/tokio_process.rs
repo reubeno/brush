@@ -13,6 +13,12 @@ use crate::{
 
 pub(crate) type ProcessId = i32;
 
+/// Returns the current process ID.
+#[must_use]
+pub fn id() -> u32 {
+    std::process::id()
+}
+
 /// Starts a native child process.
 ///
 /// # Arguments
