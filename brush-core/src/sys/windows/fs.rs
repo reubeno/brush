@@ -155,6 +155,11 @@ pub fn open_null_file() -> Result<std::fs::File, error::Error> {
     Ok(f)
 }
 
+/// Opens a null `OpenFile` that discards all I/O.
+pub(crate) fn open_null() -> Result<crate::openfiles::OpenFile, error::Error> {
+    open_null_file().map(Into::into)
+}
+
 /// Gives the platform an opportunity to handle a special file path (e.g. `/dev/null`).
 pub fn try_open_special_file(path: &Path) -> Option<Result<std::fs::File, std::io::Error>> {
     if path.ends_with("dev/null") && path.is_absolute() {
@@ -162,6 +167,13 @@ pub fn try_open_special_file(path: &Path) -> Option<Result<std::fs::File, std::i
     } else {
         None
     }
+}
+
+/// Gives the platform an opportunity to handle a special file path as an `OpenFile`.
+pub(crate) fn try_open_special_open_file(
+    path: &Path,
+) -> Option<Result<crate::openfiles::OpenFile, std::io::Error>> {
+    try_open_special_file(path).map(|res| res.map(Into::into))
 }
 
 /// Returns the default paths where executables are typically found on Windows.

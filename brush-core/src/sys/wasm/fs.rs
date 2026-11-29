@@ -64,3 +64,49 @@ pub fn split_paths<T: AsRef<std::ffi::OsStr> + ?Sized>(
         .collect::<Vec<_>>()
         .into_iter()
 }
+
+/// Virtual `/dev/null` stream for wasm: reads return EOF and writes are discarded.
+#[derive(Clone, Copy)]
+struct NullStream;
+
+impl std::io::Read for NullStream {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl std::io::Write for NullStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl crate::openfiles::Stream for NullStream {
+    fn clone_box(&self) -> Box<dyn crate::openfiles::Stream> {
+        Box::new(*self)
+    }
+}
+
+/// Opens a null `OpenFile` backed by an in-memory sink/EOF stream.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches the signature of the platforms that open an OS file"
+)]
+pub(crate) fn open_null() -> Result<crate::openfiles::OpenFile, crate::error::Error> {
+    Ok(crate::openfiles::OpenFile::Stream(Box::new(NullStream)))
+}
+
+/// Intercepts `/dev/null` on wasm, where the WASI sandbox exposes no device files.
+pub(crate) fn try_open_special_open_file(
+    path: &std::path::Path,
+) -> Option<Result<crate::openfiles::OpenFile, std::io::Error>> {
+    if path == std::path::Path::new("/dev/null") {
+        Some(Ok(crate::openfiles::OpenFile::Stream(Box::new(NullStream))))
+    } else {
+        None
+    }
+}

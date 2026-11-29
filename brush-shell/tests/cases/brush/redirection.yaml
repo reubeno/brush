@@ -156,7 +156,6 @@ cases:
     expected_stderr: ""
 
   - name: "Redirecting to /dev/null"
-    known_failure_platforms: ["wasi"] # TODO(wasm): the WASI sandbox has no /dev/null, and brush doesn't provide one
     stdin: |
       echo hidden > /dev/null
       echo "write status: $?"
