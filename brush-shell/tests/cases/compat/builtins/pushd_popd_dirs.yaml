@@ -127,7 +127,6 @@ cases:
       dirs -l +5; echo "rc=$?"
 
   - name: "pushd takes +N and -N"
-    known_failure: true # TODO(pushd): +N and -N are not implemented
     ignore_stderr: true
     stdin: |
       cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
