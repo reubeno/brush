@@ -98,8 +98,7 @@ impl<'de> serde::Deserialize<'de> for OpenFile {
 
 /// Returns an open file that will discard all I/O.
 pub fn null() -> Result<OpenFile, error::Error> {
-    let file = sys::fs::open_null_file()?;
-    Ok(file.into())
+    sys::fs::open_null()
 }
 
 impl Clone for OpenFile {
