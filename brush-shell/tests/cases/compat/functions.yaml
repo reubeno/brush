@@ -228,7 +228,6 @@ cases:
       echo "R=$R"
 
   - name: "A function definition's redirection applies to the function's errors"
-    known_failure: true # TODO(errors): an error is reported after the redirections around it are undone
     stdin: |
       f() { echo ${x?boom}; } 2>/dev/null
       f | cat
