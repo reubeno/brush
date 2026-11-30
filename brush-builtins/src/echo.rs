@@ -37,8 +37,7 @@ pub(crate) struct EchoCommand {
 
 brush_winnow_args_adapter::impl_parse_args!(EchoCommand, parse = parse_echo);
 
-/// Parses echo's options up to the first `--`, which with every word after it
-/// is kept as an operand, and keeps all the words as given.
+/// Parses echo's options while keeping all the words as given.
 fn parse_echo(invocation: Invocation<'_>) -> Result<EchoCommand, UsageError> {
     let name = invocation.name();
     let words: Vec<String> = invocation
@@ -46,11 +45,9 @@ fn parse_echo(invocation: Invocation<'_>) -> Result<EchoCommand, UsageError> {
         .into_iter()
         .map(String::from)
         .collect();
-    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
 
-    let mut this = EchoCommand::parse_words(&winnow_args::words(&words[..end]))
+    let mut this = EchoCommand::parse_words(&winnow_args::words(&words))
         .map_err(|e| brush_winnow_args_adapter::to_usage_error::<EchoCommand>(name, &e))?;
-    this.args.extend_from_slice(&words[end..]);
     this.words = words;
 
     Ok(this)
