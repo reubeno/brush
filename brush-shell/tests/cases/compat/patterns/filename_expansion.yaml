@@ -315,14 +315,50 @@ cases:
       echo **/c.txt
 
   - name: "Globstar recursive matching"
-    known_failure: true
     test_files:
       - path: "a/b/c.txt"
       - path: "a/d.txt"
       - path: "e.txt"
     stdin: |
       shopt -s globstar
+      echo **
       echo **/*.txt
+      echo **/**/c.txt
+      echo a/**
+      echo **/
+      echo ./a/**/
+      echo "***:" ***
+      echo "**.txt:" **.txt
+      echo "quoted:" "**" "*"/** a/"**"
+      for match in "$PWD"/**/c.txt; do
+        echo "absolute:" "${match#"$PWD"/}"
+      done
+
+  - name: "Globstar honors dotglob"
+    test_files:
+      - path: ".hidden/sub/one.txt"
+      - path: "visible/.hidden/two.txt"
+      - path: "visible/sub/.three.txt"
+      - path: "visible/sub/four.txt"
+    stdin: |
+      shopt -s globstar
+      echo **/*.txt
+      shopt -s dotglob
+      echo **/*.txt
+
+  - name: "Globstar matches directory symlinks without descending into them"
+    test_files:
+      - path: "a/sub/nested.txt"
+      - path: "root.txt"
+    stdin: |
+      ln -s a link
+      ln -s .. a/loop
+      ln -s missing broken
+      shopt -s globstar
+      echo **
+      echo **/
+      echo **/*.txt
+      echo link/**/*.txt
 
   - name: "GLOBIGNORE filters glob results"
     known_failure: true
