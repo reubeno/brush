@@ -815,13 +815,15 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
-    let result = body.execute(&mut shell, &context.params).await;
+    let mut result = match body.execute(&mut shell, &context.params).await {
+        Ok(result) => result,
+        Err(err) => {
+            return Err(shell.report_error(&mut context.params.stderr(&shell), err));
+        }
+    };
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);
-
-    // Get the actual execution result from the body of the function.
-    let mut result = result?;
 
     // Handle control-flow.
     match result.next_control_flow {

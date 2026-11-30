@@ -696,10 +696,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                     commands::ShellForCommand::ParentShell(shell) => {
                         match compound.execute(shell, &params).await {
                             Ok(result) => Ok(result.into()),
-                            Err(err) => {
-                                let _ = shell.display_error(&mut params.stderr(shell), &err);
-                                Err(err.into_reported())
-                            }
+                            Err(err) => Err(shell.report_error(&mut params.stderr(shell), err)),
                         }
                     }
                 }

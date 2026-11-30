@@ -51,3 +51,12 @@ cases:
     expected_exit_code: 1
     expected_stdout: ""
     expected_stderr: ""
+
+  - name: "Function definition redirect applies to errors in its body"
+    stdin: |
+      readonly r=1
+      f() { r=2; } 2>/dev/null
+      f
+    expected_exit_code: 1
+    expected_stdout: ""
+    expected_stderr: ""

@@ -71,10 +71,11 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     }
 
     /// Displays the given error to the user, using the shell's error display mechanisms.
+    /// Does nothing if the error was already reported at an inner redirection scope.
     ///
     /// # Arguments
     ///
-    /// * `file_table` - The open file table to use for any file descriptor references.
+    /// * `file` - The stream to write the formatted error to.
     /// * `err` - The error to display.
     pub fn display_error(
         &self,
@@ -89,6 +90,17 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         write!(file, "{str}")?;
 
         Ok(())
+    }
+
+    /// Displays `err` unless it has already been reported, and marks it reported
+    /// so outer scopes will not print it again.
+    pub(crate) fn report_error(
+        &self,
+        file: &mut impl std::io::Write,
+        err: error::Error,
+    ) -> error::Error {
+        let _ = self.display_error(file, &err);
+        err.into_reported()
     }
 
     /// Ends a subshell (a `( … )` command, or a pipeline stage that runs in a
