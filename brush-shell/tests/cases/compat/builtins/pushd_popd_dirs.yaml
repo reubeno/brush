@@ -65,7 +65,6 @@ cases:
       dirs
 
   - name: "Directory stack errors fail with status 1"
-    known_failure: true # TODO(dirs): brush treats them as usage errors, status 2
     ignore_stderr: true
     stdin: |
       pushd
@@ -118,13 +117,47 @@ cases:
       dirs
 
   - name: "dirs takes +N and -N"
-    known_failure: true # TODO(dirs): +N and -N are not implemented
     ignore_stderr: true
     stdin: |
       cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
       dirs -l +1; echo "rc=$?"
       dirs -l -0; echo "rc=$?"
       dirs -l +5; echo "rc=$?"
+
+  - name: "dirs +N and -N count from each end"
+    ignore_stderr: true
+    stdin: |
+      cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+      for i in +0 +1 +2 +3 -0 -1 -2 -3; do dirs $i; echo "$i rc=$?"; done
+      dirs -c
+      for i in +0 -0 +1 -1; do dirs $i; echo "$i rc=$?"; done
+
+  - name: "dirs +N and -N with options"
+    stdin: |
+      cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+      HOME=/usr
+      dirs +2; dirs -l +2; dirs +2 -l; dirs -p -0; dirs -v +1; dirs -0 -v
+      dirs -c +9; echo "rc=$?"; dirs
+
+  - name: "dirs uses the last of several indices"
+    ignore_stderr: true
+    stdin: |
+      cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+      dirs +1 -0; dirs -0 +1
+      dirs +9 +1; echo "rc=$?"
+      dirs +1 +9; echo "rc=$?"
+
+  - name: "dirs ignores words after --"
+    stdin: |
+      cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+      dirs -- +1; dirs -- -0; dirs -- foo bar; dirs +1 -- +2
+
+  - name: "dirs rejects other words"
+    ignore_stderr: true
+    stdin: |
+      cd /; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+      for i in 1 foo +foo -1x +; do dirs $i; echo "$i rc=$?"; done
+      dirs -c foo; echo "rc=$?"; dirs
 
   - name: "pushd takes +N and -N"
     known_failure: true # TODO(pushd): +N and -N are not implemented

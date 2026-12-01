@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use brush_core::{ExecutionResult, builtins};
+use winnow_args::value::Signed;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DirError {
@@ -47,7 +48,25 @@ pub(crate) struct DirsCommand {
     /// Print one directory per line with its index.
     #[arg(short = 'v')]
     print_one_per_line_with_index: bool,
-    // TODO(dirs): implement +N and -N
+
+    /// Show only one entry: `+N` from the left, `-N` from the right. If
+    /// repeated, the last one is used.
+    #[arg(positional, numeric, value_name = "INDEX")]
+    indices: Vec<Signed<usize>>,
+
+    /// Words after `--`, ignored as in bash.
+    #[arg(positional, double_dash = "required", value_name = "ARG", hide)]
+    _ignored: Vec<String>,
+}
+
+/// Returns the position that `index` refers to in a list of `len` directories,
+/// or `None` if it's out of range.
+const fn resolve(index: Signed<usize>, len: usize) -> Option<usize> {
+    match index {
+        Signed::Plus(n) if n < len => Some(n),
+        Signed::Minus(n) if n < len => Some(len - 1 - n),
+        _ => None,
+    }
 }
 
 brush_winnow_args_adapter::impl_parse_args!(DirsCommand);
@@ -74,10 +93,31 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DirsCommand {
                 )
                 .collect::<Vec<_>>();
 
+            // Like bash, only check the last index.
+            let shown = if let Some(&index) = self.indices.last() {
+                let Some(i) = resolve(index, dirs.len()) else {
+                    let (sign, n) = match index {
+                        Signed::Plus(n) => ('+', n),
+                        Signed::Minus(n) => ('-', n),
+                    };
+                    writeln!(
+                        context.stderr(),
+                        "{}: {sign}{n}: directory stack index out of range",
+                        context.command_name
+                    )?;
+                    return Ok(ExecutionResult::general_error());
+                };
+                i..i + 1
+            } else {
+                0..dirs.len()
+            };
+
             let one_per_line = self.print_one_per_line || self.print_one_per_line_with_index;
 
-            for (i, dir) in dirs.iter().enumerate() {
-                if !one_per_line && i > 0 {
+            for i in shown.clone() {
+                let dir = dirs[i];
+
+                if !one_per_line && i > shown.start {
                     write!(context.stdout(), " ")?;
                 }
 
@@ -93,7 +133,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DirsCommand {
 
                 write!(context.stdout(), "{dir_str}")?;
 
-                if one_per_line || i == dirs.len() - 1 {
+                if one_per_line || i + 1 == shown.end {
                     writeln!(context.stdout())?;
                 }
             }
