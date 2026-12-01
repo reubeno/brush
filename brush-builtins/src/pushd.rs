@@ -63,27 +63,25 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PushdCommand {
                     return Err(crate::dirs::DirError::StackIndexOutOfRange(spelling(index)));
                 };
 
-                // -n leaves the stack and the current directory alone.
+                let cwd = context.shell.working_dir().to_path_buf();
+                let mut full: Vec<std::path::PathBuf> = std::iter::once(cwd)
+                    .chain(context.shell.directory_stack().iter().rev().cloned())
+                    .collect();
+
+                full.rotate_left(i);
+                let new_cwd = full.remove(0);
+
+                // As in bash, the stack rotates even with -n or if changing
+                // directory then fails.
+                let stack = context.shell.directory_stack_mut();
+                stack.clear();
+                stack.extend(full.into_iter().rev());
+
                 if self.no_directory_change {
                     return Ok(ExecutionResult::success());
                 }
 
-                if i != 0 {
-                    let cwd = context.shell.working_dir().to_path_buf();
-                    let mut full: Vec<std::path::PathBuf> = std::iter::once(cwd)
-                        .chain(context.shell.directory_stack().iter().rev().cloned())
-                        .collect();
-
-                    full.rotate_left(i);
-                    let new_cwd = full.remove(0);
-
-                    // Change directory first so a failure leaves the stack intact.
-                    context.shell.set_working_dir(&new_cwd)?;
-
-                    let stack = context.shell.directory_stack_mut();
-                    stack.clear();
-                    stack.extend(full.into_iter().rev());
-                }
+                context.shell.set_working_dir(&new_cwd)?;
             }
             None => {
                 if let Some(dir) = self.path.as_deref().or(self.literal_dir.as_deref()) {

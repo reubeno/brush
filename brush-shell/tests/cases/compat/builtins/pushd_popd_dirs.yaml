@@ -134,6 +134,27 @@ cases:
       pushd -0 >/dev/null; echo "rc=$? $(dirs -l)"
       pushd +9 >/dev/null; echo "rc=$?"
 
+  - name: "pushd -n with +N and -N rotates the stack but stays put"
+    ignore_stderr: true
+    stdin: |
+      for i in +0 +1 +2 +3 -0 -1 -2 -3; do
+        cd /; dirs -c; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+        pushd -n $i; echo "$i rc=$? pwd=$PWD $(dirs -l)"
+      done
+
+  - name: "pushd +N rotates the stack even if the directory is gone"
+    ignore_stderr: true
+    stdin: |
+      mkdir gone; gone=$PWD/gone
+      cd /; pushd -n /usr >/dev/null; pushd -n "$gone" >/dev/null
+      rmdir "$gone"
+      pushd +1 >/dev/null; echo "rc=$? pwd=$PWD $(dirs -l)"
+
+  - name: "pushd +0 sets OLDPWD"
+    stdin: |
+      cd /usr; cd /
+      pushd +0 >/dev/null; echo "rc=$? pwd=$PWD OLDPWD=$OLDPWD"
+
   - name: "pushd treats +N and -N after -- as directory names"
     stdin: |
       mkdir -p sandbox; d=$PWD/sandbox; cd "$d"; mkdir -p '+1' ./-0
