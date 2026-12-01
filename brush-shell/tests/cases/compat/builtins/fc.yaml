@@ -119,6 +119,46 @@ cases:
       : cmd3
       fc -l 0
 
+  - name: "fc -l -0 means the current command"
+    args: ["-o", "history"]
+    env:
+      HISTFILE: "history-file.txt"
+    stdin: |
+      : cmd1
+      : cmd2
+      : cmd3
+      fc -l -0
+      fc -l -2 -0
+      fc -l -0 -2
+
+  - name: "fc -s -0 fails"
+    args: ["-o", "history"]
+    env:
+      HISTFILE: "history-file.txt"
+    ignore_stderr: true
+    stdin: |
+      echo cmd1
+      fc -s -0
+      echo "rc=$?"
+
+  - name: "fc takes +N as a string prefix, not a number"
+    args: ["-o", "history"]
+    env:
+      HISTFILE: "history-file.txt"
+    ignore_stderr: true
+    stdin: |
+      echo cmd1
+      echo cmd2
+      fc -l +1
+      echo "rc=$?"
+      fc -l 1 +2
+      echo "rc=$?"
+      fc -s +1
+      echo "rc=$?"
+      +1 x
+      fc -l +1 +1
+      echo "rc=$?"
+
   - name: "fc -l keeps a history number in 32 bits"
     known_failure: true # TODO(history): bash truncates the number to 32 bits, so 4294967295 is -1; brush reads all 64
     args: ["-o", "history"]
