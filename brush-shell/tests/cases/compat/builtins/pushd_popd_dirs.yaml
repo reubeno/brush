@@ -134,6 +134,47 @@ cases:
       pushd -0 >/dev/null; echo "rc=$? $(dirs -l)"
       pushd +9 >/dev/null; echo "rc=$?"
 
+  - name: "pushd -n with +N and -N rotates the stack but stays put"
+    ignore_stderr: true
+    stdin: |
+      for i in +0 +1 +2 +3 -0 -1 -2 -3; do
+        cd /; dirs -c; pushd -n /usr >/dev/null; pushd -n /tmp >/dev/null
+        pushd -n $i; echo "$i rc=$? pwd=$PWD $(dirs -l)"
+      done
+
+  - name: "pushd +N rotates the stack even if the directory is gone"
+    ignore_stderr: true
+    stdin: |
+      mkdir gone; gone=$PWD/gone
+      cd /; pushd -n /usr >/dev/null; pushd -n "$gone" >/dev/null
+      rmdir "$gone"
+      pushd +1 >/dev/null; echo "rc=$? pwd=$PWD $(dirs -l)"
+
+  - name: "pushd +0 sets OLDPWD"
+    stdin: |
+      cd /usr; cd /
+      pushd +0 >/dev/null; echo "rc=$? pwd=$PWD OLDPWD=$OLDPWD"
+
+  - name: "pushd treats +N and -N after -- as directory names"
+    stdin: |
+      mkdir -p sandbox; d=$PWD/sandbox; cd "$d"; mkdir -p '+1' ./-0
+      pushd -- +1 >/dev/null; echo "rc=$? pwd=${PWD##*/}"
+      cd "$d"; pushd -n -- +1 >/dev/null; echo "rc=$? pwd=${PWD##*/}"
+      cd "$d"; pushd -- -0 >/dev/null; echo "rc=$? pwd=${PWD##*/}"
+
+  - name: "pushd rejects directories on both sides of --"
+    ignore_stderr: true
+    stdin: |
+      mkdir -p sandbox/a sandbox/b; cd sandbox
+      if pushd a -- b >/dev/null; then echo "accepted"; else echo "rejected"; fi
+      echo "pwd=${PWD##*/}"
+      dirs -p | wc -l | tr -d ' '
+
+  - name: "pushd treats plain digits as a directory name"
+    stdin: |
+      mkdir -p sandbox; d=$PWD/sandbox; cd "$d"; mkdir -p 123
+      pushd 123 >/dev/null; echo "rc=$? pwd=${PWD##*/}"
+
   - name: "popd takes +N and -N"
     known_failure: true # TODO(popd): +N and -N are not implemented
     ignore_stderr: true
