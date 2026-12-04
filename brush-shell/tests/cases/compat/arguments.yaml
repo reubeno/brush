@@ -33,6 +33,12 @@ common_test_files:
         echo first
       fi; echo same-unit
       echo second
+  - path: "verbose-toggle.sh"
+    contents: |
+      set -v
+      echo visible
+      set +v
+      echo quiet
   - path: "input-comment.sh"
     contents: |
       # A comment is itself an input unit for -t.
@@ -628,6 +634,18 @@ cases:
         echo no-echo
         set -v
         echo last
+
+  - name: "set -v enables input echo inside a script"
+    args: ["verbose-toggle.sh"]
+
+  - name: "set -v enables input echo inside a command string"
+    args:
+      - "-c"
+      - |
+        set -v
+        echo visible
+        set +v
+        echo quiet
 
   - name: "-t runs the first complete unit of a script"
     args: ["-t", "input-units.sh"]
