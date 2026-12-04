@@ -1,5 +1,6 @@
 //! Execution support for shell.
 
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::Path;
 
 use crate::{
@@ -134,6 +135,22 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
+        let honor_onecmd = matches!(call_type, callstack::ScriptCallType::Run);
+        if self.options.print_shell_input_lines
+            || (honor_onecmd && self.options.exit_after_one_command)
+        {
+            let result = self
+                .enter_script(call_type, &source_info, args.map(Into::into))
+                .run_input_units(
+                    BufReader::new(opened_file),
+                    &source_info,
+                    params,
+                    honor_onecmd,
+                )
+                .await?;
+            return Ok(finish_script_result(result));
+        }
+
         let parse_result = self.parse(opened_file);
 
         self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
@@ -164,20 +181,78 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         parse_result: Result<P, brush_parser::ParseError>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let mut result = self
+        let result = self
             .enter_script(call_type, source_info, args.map(Into::into))
             .run_parsed_result(parse_result, source_info, params)
             .await?;
+        Ok(finish_script_result(result))
+    }
 
-        // A `return` that ended the script has been used up at the script's boundary. All
-        // other control flow is preserved.
-        if matches!(
-            result.next_control_flow,
-            ExecutionControlFlow::ReturnFromFunctionOrScript
-        ) {
-            result.next_control_flow = ExecutionControlFlow::Normal;
+    /// Echoes input read by the shell to standard error when verbose mode is on.
+    /// Failure to write the echo does not stop command execution.
+    pub fn echo_shell_input(&self, input: &str, params: &ExecutionParameters) {
+        if self.options.print_shell_input_lines && !input.is_empty() {
+            let mut stderr = params.stderr(self);
+            let _ = stderr.write_all(input.as_bytes());
+            if !input.ends_with('\n') {
+                let _ = stderr.write_all(b"\n");
+            }
+            let _ = stderr.flush();
         }
+    }
 
+    /// Reads one complete input unit at a time, so options applying to input
+    /// take effect before the next unit is read.
+    async fn run_input_units(
+        &mut self,
+        mut reader: impl BufRead,
+        source_info: &SourceInfo,
+        params: &ExecutionParameters,
+        honor_onecmd: bool,
+    ) -> Result<ExecutionResult, error::Error> {
+        let mut input = String::new();
+        let mut line = String::new();
+        let mut result = ExecutionResult::success();
+        let mut lines = 0;
+        loop {
+            line.clear();
+            let eof = reader.read_line(&mut line)? == 0;
+            if eof && input.is_empty() {
+                break;
+            }
+            let parsed = if eof {
+                self.parse_string(input.as_str())
+            } else {
+                self.echo_shell_input(&line, params);
+                lines += 1;
+                input.push_str(&line);
+                let Some(parsed) = self.parse_input_unit(&input) else {
+                    continue;
+                };
+                parsed
+            };
+            // An empty or comment-only unit may end -t input without affecting
+            // the last command's status.
+            if !parsed
+                .as_ref()
+                .is_ok_and(|program| program.complete_commands.is_empty())
+            {
+                let mut location = source_info.clone();
+                if let Some(frame) = self.call_stack().current_frame() {
+                    location.start = frame.adjusted_source_info().start;
+                }
+                result = self.run_parsed_result(parsed, &location, params).await?;
+            }
+            if eof
+                || !result.is_normal_flow()
+                || (honor_onecmd && self.options.exit_after_one_command)
+            {
+                break;
+            }
+            self.call_stack.increment_current_line_offset(lines);
+            lines = 0;
+            input.clear();
+        }
         Ok(result)
     }
 
@@ -215,12 +290,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<ExecutionResult, error::Error> {
         self.start_command_string_mode();
 
-        // Execute the command string.
+        // Treat the -c string as a single input for -t even when verbose mode
+        // reads it line by line.
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
-        let mut result = self.run_string(command, &source_info, &params).await?;
-
-        self.end_command_string_mode()?;
+        let result = if self.options.print_shell_input_lines {
+            let command = command.into();
+            self.run_input_units(command.as_bytes(), &source_info, &params, false)
+                .await
+        } else {
+            self.run_string(command, &source_info, &params).await
+        };
+        let ended = self.end_command_string_mode();
+        let mut result = result?;
+        ended?;
 
         // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
         // status; a failure there doesn't change the command's outcome.
@@ -316,4 +399,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
     }
+}
+
+const fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
+    if matches!(
+        result.next_control_flow,
+        ExecutionControlFlow::ReturnFromFunctionOrScript
+    ) {
+        result.next_control_flow = ExecutionControlFlow::Normal;
+    }
+    result
 }
