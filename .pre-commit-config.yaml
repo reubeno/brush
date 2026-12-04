@@ -136,7 +136,7 @@ repos:
   # .github/workflows/workflow-checks.yaml and is not redundant with it.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: 06a39750ec31860bb44f2acf67182c40016cd1e7 # frozen: v1.32.0
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # frozen: v1.33.1
     hooks:
       - id: zizmor
         alias: workflows
@@ -168,7 +168,7 @@ repos:
   # Cargo.toml or Cargo.lock is among the files.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/EmbarkStudios/cargo-deny
-    rev: 6d512893fcfea934e8e69c5df44132a4970c42d0 # frozen: 0.22.0
+    rev: adb895020813e70afbde054925a6686648deb0b5 # frozen: 0.22.1
     hooks:
       - id: cargo-deny
         alias: deps
