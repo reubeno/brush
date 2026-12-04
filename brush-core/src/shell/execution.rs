@@ -135,17 +135,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let honor_onecmd = matches!(call_type, callstack::ScriptCallType::Run);
-        if self.options.print_shell_input_lines
-            || (honor_onecmd && self.options.exit_after_one_command)
-        {
+        let is_top_level_script = matches!(call_type, callstack::ScriptCallType::Run);
+        // A top-level script can enable verbose input as it runs.
+        if is_top_level_script || self.options.print_shell_input_lines {
             let result = self
                 .enter_script(call_type, &source_info, args.map(Into::into))
                 .run_input_units(
                     BufReader::new(opened_file),
                     &source_info,
                     params,
-                    honor_onecmd,
+                    is_top_level_script,
                 )
                 .await?;
             return Ok(finish_script_result(result));
@@ -290,12 +289,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<ExecutionResult, error::Error> {
         self.start_command_string_mode();
 
-        // Treat the -c string as a single input for -t even when verbose mode
-        // reads it line by line.
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
-        let result = if self.options.print_shell_input_lines {
-            let command = command.into();
+        let command = command.into();
+        // A toggle can affect later physical lines. Treat the whole -c string
+        // as one input for -t regardless of how it is read.
+        let result = if self.options.print_shell_input_lines || command.contains('\n') {
             self.run_input_units(command.as_bytes(), &source_info, &params, false)
                 .await
         } else {
