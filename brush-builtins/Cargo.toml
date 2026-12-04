@@ -170,7 +170,7 @@ nix = { version = "0.32.0", features = [
     "term",
     "user",
 ] }
-rlimit = "0.11.0"
+rlimit = "0.12.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 procfs = { version = "0.18.0", default-features = false }
