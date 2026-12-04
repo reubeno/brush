@@ -153,17 +153,8 @@ fn saves_history_when_the_terminal_closes() -> anyhow::Result<()> {
             // Nothing holds the master open after this drop.
             drop(master);
 
-            let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
-            let status = loop {
-                if let Some(status) = child.try_wait()? {
-                    break status;
-                }
-                anyhow::ensure!(
-                    std::time::Instant::now() < deadline,
-                    "shell with {flags:?} hung after terminal close"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            };
+            let status = wait_for_exit(&mut child)
+                .with_context(|| format!("waiting for {flags:?} after terminal close"))?;
             assert_eq!(status.code(), Some(129), "{flags:?}: {status}");
             let saved = std::fs::read_to_string(history)
                 .with_context(|| format!("history file after closing terminal with {flags:?}"))?;
@@ -186,6 +177,103 @@ fn saves_history_when_the_terminal_closes() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// The exit path cannot depend on a foreground command accepting SIGHUP.
+#[test]
+#[cfg(feature = "minimal")]
+fn hangup_saves_history_while_a_foreground_command_ignores_it() -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let home = tempfile::tempdir()?;
+    let history = home.path().join("history");
+    let mut cmd = brush_command(&["--noediting"]);
+    cmd.current_dir(home.path())
+        .env("HOME", home.path())
+        .env("HISTFILE", &history);
+    let (mut master, mut child) = spawn_with_closable_master(&mut cmd)?;
+    let outcome = (|| -> anyhow::Result<()> {
+        let mut pending = Vec::new();
+        expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+        let command = r#"sh -c 'trap "" HUP; echo "$$" >foreground-pid; printf "child-%s\n" ready; exec sleep 30'"#;
+        writeln!(master, "{command}")?;
+        expect_from_master(&mut master, &mut pending, "child-ready")?;
+        send_hangup(&child)?;
+        assert_eq!(wait_for_exit(&mut child)?.code(), Some(129));
+        assert!(
+            std::fs::read_to_string(&history)?
+                .lines()
+                .any(|line| line == command)
+        );
+        Ok(())
+    })();
+    if let Ok(pid) = std::fs::read_to_string(home.path().join("foreground-pid"))
+        && let Ok(pid) = pid.trim().parse::<i32>()
+    {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::SIGKILL);
+    }
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+        child.wait()?;
+    }
+    outcome
+}
+
+/// A live HUP trap runs between commands. It neither kills the child that is
+/// reading the terminal nor leaves the shell unable to read another command.
+#[test]
+#[cfg(feature = "minimal")]
+fn hangup_trap_waits_for_the_foreground_command() -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let mut cmd = brush_command(&["--noediting"]);
+    let (mut master, mut child) = spawn_with_closable_master(&mut cmd)?;
+    let outcome = (|| -> anyhow::Result<()> {
+        let mut pending = Vec::new();
+        expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+        writeln!(
+            master,
+            r#"trap 'printf "action-%s\n" HUP' HUP; sh -c 'printf "child-%s\n" ready; read -r message; printf "child-%s\n" "$message"'"#
+        )?;
+        expect_from_master(&mut master, &mut pending, "child-ready")?;
+        send_hangup(&child)?;
+        writeln!(master, "finished")?;
+        expect_from_master(&mut master, &mut pending, "child-finished")?;
+        expect_from_master(&mut master, &mut pending, "action-HUP")?;
+        expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+        send_hangup(&child)?;
+        expect_from_master(&mut master, &mut pending, "action-HUP")?;
+        expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+        writeln!(master, "exit 7")?;
+        assert_eq!(wait_for_exit(&mut child)?.code(), Some(7));
+        Ok(())
+    })();
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+        child.wait()?;
+    }
+    outcome
+}
+
+#[cfg(feature = "minimal")]
+fn send_hangup(child: &std::process::Child) -> anyhow::Result<()> {
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id())?);
+    nix::sys::signal::kill(pid, nix::sys::signal::SIGHUP)?;
+    Ok(())
+}
+
+fn wait_for_exit(child: &mut std::process::Child) -> anyhow::Result<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "shell did not exit after hangup"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[allow(

@@ -82,6 +82,16 @@ impl JobManager {
         Self::default()
     }
 
+    /// Delivers a signal to each tracked job. A job that has already exited
+    /// may no longer accept a signal, so errors do not stop delivery to other jobs.
+    pub fn signal_jobs(&mut self, signal: traps::TrapSignal) {
+        for job in &mut self.jobs {
+            if !matches!(job.state, JobState::Done) {
+                let _ = job.kill(signal);
+            }
+        }
+    }
+
     /// Adds a job to the job manager and marks it as the current job;
     /// returns an immutable reference to the job.
     ///

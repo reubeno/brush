@@ -1,6 +1,10 @@
 //! Facilities for configuring trap handlers.
 
 use std::str::FromStr;
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{collections::HashMap, fmt::Display};
 
 use itertools::Itertools as _;
@@ -173,11 +177,23 @@ pub struct TrapHandler {
 }
 
 /// Configuration for trap handlers in the shell.
-#[derive(Clone, Default)]
+#[derive(Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    observers: HashMap<TrapSignal, Weak<AtomicBool>>,
+}
+
+impl Clone for TrapHandlerConfig {
+    fn clone(&self) -> Self {
+        // A subshell's registrations must not change its parent's signal watcher.
+        Self {
+            handlers: self.handlers.clone(),
+            observers: HashMap::new(),
+        }
+    }
 }
 
 impl TrapHandlerConfig {
@@ -202,6 +218,26 @@ impl TrapHandlerConfig {
         self.handlers.contains_key(&signal_type)
     }
 
+    /// Returns a live query for whether this configuration handles the signal.
+    ///
+    /// A host can read the result without taking its shell lock while a command runs.
+    /// A registered empty action counts as a handler because it ignores the signal.
+    pub fn observe_handler(
+        &mut self,
+        signal: TrapSignal,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let present = self
+            .observers
+            .get(&signal)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let present = Arc::new(AtomicBool::new(self.handles(signal)));
+                self.observers.insert(signal, Arc::downgrade(&present));
+                present
+            });
+        move || present.load(Ordering::Acquire)
+    }
+
     /// Registers a handler for a trap signal.
     ///
     /// # Arguments
@@ -222,6 +258,9 @@ impl TrapHandlerConfig {
                 source_info,
             },
         );
+        if let Some(present) = self.observers.get(&signal_type).and_then(Weak::upgrade) {
+            present.store(true, Ordering::Release);
+        }
     }
 
     /// Removes handlers for a trap signal.
@@ -231,5 +270,8 @@ impl TrapHandlerConfig {
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
         self.handlers.remove(&signal_type);
+        if let Some(present) = self.observers.get(&signal_type).and_then(Weak::upgrade) {
+            present.store(false, Ordering::Release);
+        }
     }
 }
