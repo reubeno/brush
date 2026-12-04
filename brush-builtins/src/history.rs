@@ -58,7 +58,6 @@ pub(crate) struct HistoryCommand {
 
 struct HistoryConfig {
     default_history_file_path: Option<PathBuf>,
-    working_dir: PathBuf,
     interactive: bool,
     time_format: Option<String>,
 }
@@ -75,7 +74,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
         // Retrieve the shell's history config while we still can.
         let config = HistoryConfig {
             default_history_file_path: context.shell.history_file_path(),
-            working_dir: context.shell.working_dir().to_path_buf(),
             interactive: context.shell.options().interactive,
             time_format: context.shell.history_time_format(),
         };
@@ -139,12 +137,7 @@ impl HistoryCommand {
 
         if self.write_session_to_file {
             if let Some(file_path) = self.history_file_path(config) {
-                history.flush(
-                    file_path,
-                    false,                        /* append? */
-                    false,                        /* unsaved items only? */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
+                context.shell.write_history_file(file_path, false)?;
             }
 
             return Ok(ExecutionResult::success());
@@ -152,7 +145,7 @@ impl HistoryCommand {
 
         // With -s, -p only expands the entry; history expansion isn't implemented.
         if self.append {
-            history.add(history::Item::new(self.args.join(" ")))?;
+            context.shell.record_history_entry(self.args.join(" "))?;
             return Ok(ExecutionResult::success());
         }
 
@@ -193,12 +186,7 @@ impl HistoryCommand {
         };
 
         let result = if self.append_session_to_file {
-            context.shell.history_mut_or_init().flush(
-                config.working_dir.join(file),
-                true,                         /* append? */
-                true,                         /* unsaved items only */
-                config.time_format.is_some(), /* write timestamps? */
-            )
+            context.shell.write_history_file(file, true)
         } else {
             context.shell.append_history_file(
                 file,
@@ -274,7 +262,6 @@ mod tests {
     fn test_parse_dash_a() -> Result<()> {
         let config = HistoryConfig {
             default_history_file_path: Some(PathBuf::from("default")),
-            working_dir: PathBuf::new(),
             interactive: false,
             time_format: None,
         };

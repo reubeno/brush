@@ -202,6 +202,38 @@ cases:
           #1750000000
           second
 
+  - name: "history files use the scoped comment byte from histchars"
+    args:
+      - "-c"
+      - |
+        histchars='!^@'
+        HISTTIMEFORMAT='%s '
+        history -r records
+        printf '%s\n' '@1750000000' 'new entry' 'continuation' >>records
+        history -n records
+        history -n records
+        history
+        write_local_history() {
+          local histchars='!^%'
+          history -w local-output
+          (history -c; history -s local-entry; history -a local-append)
+          head -c 1 local-append
+          rm local-append
+        }
+        write_local_history
+        # The original byte survives a shorter assignment and unset.
+        histchars='!^'
+        unset histchars
+        history -w output
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          @1700000000 recorded
+          old entry
+          continuation
+
   - name: "history -r keeps timestamped multiline entries with HISTTIMEFORMAT set"
     args:
       - "-c"

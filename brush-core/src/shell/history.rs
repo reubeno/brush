@@ -93,6 +93,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             skip_lines,
             time_format_set: self.env.is_set("HISTTIMEFORMAT"),
             multiline_files: self.history.as_ref().is_some_and(History::multiline_files),
+            timestamp_marker: self.env.history_comment(),
         }
     }
 
@@ -100,6 +101,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// This does not enable automatic history recording.
     pub fn history_mut_or_init(&mut self) -> &mut History {
         self.history.get_or_insert_with(History::default)
+    }
+
+    /// Records a history entry with the session's current timestamp marker.
+    pub fn record_history_entry(&mut self, command: impl Into<String>) -> Result<(), error::Error> {
+        let marker = self.env.history_comment();
+        self.history_mut_or_init()
+            .add_recorded(crate::history::Item::new(command), marker)
     }
 
     /// Returns the path to the history file used by the shell, if one is set.
@@ -114,21 +122,34 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         self.env_str("HISTTIMEFORMAT").map(|s| s.into_owned())
     }
 
+    /// Writes the session history using the current history file settings.
+    ///
+    /// When appending, only entries that the session has not already written are saved.
+    pub fn write_history_file(&mut self, path: &Path, append: bool) -> Result<(), error::Error> {
+        let path = self.absolute_path(path);
+        let marker = self.history_write_marker();
+        self.history_mut_or_init()
+            .flush_file(path, append, append, marker)
+    }
+
+    fn history_write_marker(&self) -> Option<u8> {
+        self.env
+            .is_set("HISTTIMEFORMAT")
+            .then(|| self.env.history_comment())
+    }
+
     /// Saves history back to any backing storage.
     pub fn save_history(&mut self) -> Result<(), error::Error> {
+        let marker = self.history_write_marker();
         if let Some(history_file_path) = self.history_file_path()
             && let Some(history) = &mut self.history
         {
-            // See if there's *any* time format configured. That triggers writing out
-            // timestamps.
-            let write_timestamps = self.env.is_set("HISTTIMEFORMAT");
-
             // TODO(history): Observe options.append_to_history_file
-            history.flush(
+            history.flush_file(
                 history_file_path,
                 true, /* append? */
                 true, /* unsaved items only? */
-                write_timestamps,
+                marker,
             )?;
         }
 
@@ -177,14 +198,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             history.retain(|item| item.command_line != command);
         }
 
-        history.add(crate::history::Item {
-            id: 0,
-            command_line: command.to_owned(),
-            timestamp: Some(crate::history::ItemTimestamp::now()),
-            dirty: true,
-        })?;
-
-        Ok(())
+        self.record_history_entry(command)
     }
 }
 
