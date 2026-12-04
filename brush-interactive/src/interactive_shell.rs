@@ -267,6 +267,10 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
     ) -> Result<InteractiveExecutionResult, ShellError> {
         let mut shell = self.shell.lock().await;
 
+        if user_input {
+            shell.echo_shell_input(&read_result, &shell.default_exec_params());
+        }
+
         // See if the the user interface has a non-empty read buffer.
         let buffer_info = self.input.get_read_buffer();
 
