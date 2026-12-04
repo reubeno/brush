@@ -70,7 +70,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
         // Retrieve the shell's history config while we still can.
         let config = HistoryConfig {
@@ -83,7 +83,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
         let stdout = context.stdout();
         let stderr = context.stderr();
 
-        self.execute_with_history(context.shell.history_mut_or_init(), &config, stdout, stderr)
+        self.execute_with_history(&mut context, &config, stdout, stderr)
     }
 }
 
@@ -93,11 +93,12 @@ impl HistoryCommand {
     #[expect(clippy::cast_sign_loss)]
     fn execute_with_history(
         &self,
-        history: &mut history::History,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
         config: &HistoryConfig,
         stdout: impl Write,
         mut stderr: impl Write,
     ) -> Result<ExecutionResult, brush_core::Error> {
+        let history = context.shell.history_mut_or_init();
         if self.clear_history {
             history.clear()?;
         }
@@ -133,7 +134,7 @@ impl HistoryCommand {
             || self.append_rest_of_file_to_session
             || self.append_file_to_session
         {
-            return self.update_history_file(history, config, stderr);
+            return self.update_history_file(context, config, stderr);
         }
 
         if self.write_session_to_file {
@@ -172,7 +173,7 @@ impl HistoryCommand {
 
     fn update_history_file(
         &self,
-        history: &mut history::History,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
         config: &HistoryConfig,
         mut stderr: impl Write,
     ) -> Result<ExecutionResult, brush_core::Error> {
@@ -191,18 +192,19 @@ impl HistoryCommand {
             });
         };
 
-        let path = config.working_dir.join(file);
         let result = if self.append_session_to_file {
-            history.flush(
-                path,
+            context.shell.history_mut_or_init().flush(
+                config.working_dir.join(file),
                 true,                         /* append? */
                 true,                         /* unsaved items only */
                 config.time_format.is_some(), /* write timestamps? */
             )
-        } else if self.append_rest_of_file_to_session {
-            history.append_new_from_file(&path)
         } else {
-            history.append_from_file(&path)
+            context.shell.append_history_file(
+                file,
+                &context.params,
+                self.append_rest_of_file_to_session,
+            )
         };
         match result {
             Ok(()) => Ok(ExecutionResult::success()),

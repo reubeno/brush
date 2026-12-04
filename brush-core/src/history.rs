@@ -27,6 +27,16 @@ pub struct History {
     /// This belongs to the session and survives clearing the in-memory list.
     #[cfg_attr(feature = "serde", serde(default))]
     file_lines_read: usize,
+    /// A timestamped read enabled multiline entries for this session.
+    #[cfg_attr(feature = "serde", serde(default))]
+    multiline_files: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HistoryFileRead {
+    pub(crate) skip_lines: usize,
+    pub(crate) time_format_set: bool,
+    pub(crate) multiline_files: bool,
 }
 
 impl History {
@@ -45,18 +55,25 @@ impl History {
     }
 
     /// Reads complete lines from a Bash history file, starting after `skip_lines` lines.
-    pub(crate) fn import_file(reader: impl Read, skip_lines: usize) -> Result<Self, error::Error> {
-        Self::import_lines(reader, Some(skip_lines))
+    pub(crate) fn import_file(
+        reader: impl Read,
+        file: HistoryFileRead,
+    ) -> Result<Self, error::Error> {
+        Self::import_lines(reader, Some(file))
     }
 
     // File reads use Bash's newline and timestamp boundaries. Stream imports
     // retain the existing format accepted by the public `import` method.
-    fn import_lines(reader: impl Read, file_skip: Option<usize>) -> Result<Self, error::Error> {
+    fn import_lines(
+        reader: impl Read,
+        file: Option<HistoryFileRead>,
+    ) -> Result<Self, error::Error> {
         let mut history = Self::default();
         let read_time = ItemTimestamp::now();
         let mut reader = std::io::BufReader::new(reader);
         let mut bytes = Vec::new();
-        let mut timestamped_file = None;
+        let mut starts_with_timestamp = None;
+        let mut command = None::<String>;
 
         let mut next_timestamp = None;
         loop {
@@ -72,22 +89,39 @@ impl History {
             }
             let line = if let Some(line) = bytes.strip_suffix(b"\n") {
                 line.strip_suffix(b"\r").unwrap_or(line)
-            } else if file_skip.is_some() {
+            } else if file.is_some() {
                 // Leave a partially written last line for the next incremental read.
                 break;
             } else {
                 &bytes
             };
 
-            let marker = if file_skip.is_some() {
-                // A history file uses timestamps if its first line is a marker.
-                // An ordinary '#' command in a plain file is a history entry.
+            let (marker, multiline) = if let Some(file) = file {
                 let has_marker = matches!(line, [b'#', b'0'..=b'9', ..]);
-                *timestamped_file.get_or_insert(has_marker) && has_marker
+                let starts_with_timestamp = *starts_with_timestamp.get_or_insert_with(|| {
+                    // A timestamped read with HISTTIMEFORMAT enables grouping for
+                    // subsequent reads, even if the variable is unset.
+                    history.multiline_files =
+                        file.multiline_files || (has_marker && file.time_format_set);
+                    has_marker
+                });
+                (
+                    has_marker
+                        && (starts_with_timestamp
+                            || file.time_format_set
+                            || history.multiline_files),
+                    history.multiline_files,
+                )
             } else {
-                line.starts_with(b"#")
+                (line.starts_with(b"#"), false)
             };
             if marker {
+                if let Some(command) = command.take() {
+                    history.add_imported_command(
+                        command,
+                        next_timestamp.take().unwrap_or(read_time),
+                    )?;
+                }
                 let Ok(value) = std::str::from_utf8(&line[1..]) else {
                     tracing::warn!("unreadable history line; invalid UTF-8");
                     continue;
@@ -101,43 +135,65 @@ impl History {
             }
 
             history.file_lines_read += 1;
-            if file_skip.is_some_and(|skip| history.file_lines_read <= skip || line.is_empty()) {
+            if file.is_some_and(|file| history.file_lines_read <= file.skip_lines) {
                 next_timestamp = None;
+                continue;
+            }
+            if file.is_some() && line.is_empty() && command.is_none() {
                 continue;
             }
             let Ok(line) = std::str::from_utf8(line) else {
                 tracing::warn!("unreadable history line; invalid UTF-8");
                 continue;
             };
-            let item = Item {
-                id: history.next_id,
-                command_line: line.to_owned(),
-                timestamp: Some(next_timestamp.take().unwrap_or(read_time)),
-                dirty: false,
-            };
-
-            history.add(item)?;
+            if multiline {
+                if let Some(command) = &mut command {
+                    command.push('\n');
+                    command.push_str(line);
+                } else {
+                    command = Some(line.to_owned());
+                }
+            } else {
+                history.add_imported_command(
+                    line.to_owned(),
+                    next_timestamp.take().unwrap_or(read_time),
+                )?;
+            }
+        }
+        if let Some(command) = command {
+            history.add_imported_command(command, next_timestamp.unwrap_or(read_time))?;
         }
 
         Ok(history)
     }
 
-    /// Appends the entries in a history file to this list, preserving their timestamps.
-    /// The imported entries are already on disk and won't be saved again by an append.
-    pub fn append_from_file(&mut self, path: &Path) -> Result<(), error::Error> {
-        self.append_file_lines(path, 0)
+    fn add_imported_command(
+        &mut self,
+        command_line: String,
+        timestamp: ItemTimestamp,
+    ) -> Result<(), error::Error> {
+        self.add(Item {
+            id: self.next_id,
+            command_line,
+            timestamp: Some(timestamp),
+            dirty: false,
+        })?;
+        Ok(())
     }
 
-    /// Appends lines beyond the session's saved read position, as with `history -n`.
-    ///
-    /// The line count carries across file names. Reading a shorter file sets the
-    /// position to its end, even if no entries were imported.
-    pub fn append_new_from_file(&mut self, path: &Path) -> Result<(), error::Error> {
-        self.append_file_lines(path, self.file_lines_read)
+    pub(crate) const fn file_lines_read(&self) -> usize {
+        self.file_lines_read
     }
 
-    fn append_file_lines(&mut self, path: &Path, skip_lines: usize) -> Result<(), error::Error> {
-        let imported = Self::read_file(path, skip_lines).inspect_err(|err| {
+    pub(crate) const fn multiline_files(&self) -> bool {
+        self.multiline_files
+    }
+
+    pub(crate) fn append_file_lines(
+        &mut self,
+        imported: Result<Self, error::Error>,
+    ) -> Result<(), error::Error> {
+        let imported = imported.inspect_err(|err| {
             if err.as_io_error().is_some() {
                 self.file_lines_read = 0;
             }
@@ -146,15 +202,8 @@ impl History {
             self.add(item)?;
         }
         self.file_lines_read = imported.file_lines_read;
+        self.multiline_files |= imported.multiline_files;
         Ok(())
-    }
-
-    fn read_file(path: &Path, skip_lines: usize) -> Result<Self, error::Error> {
-        let file = std::fs::File::open(path)?;
-        if file.metadata()?.len() > MAX_HISTORY_FILE_SIZE {
-            return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
-        }
-        Self::import_file(file, skip_lines)
     }
 
     /// Tries to retrieve a history item by its unique identifier. Returns `None` if no item is
@@ -1095,8 +1144,8 @@ mod tests {
         let path = dir.path().join("history");
         std::fs::write(&path, "#1700000000\nfirst\n\n#1750000000\nsecond\npartial")?;
 
-        let mut history = History::default();
-        history.append_from_file(&path)?;
+        let history =
+            History::import_file(std::fs::File::open(&path)?, HistoryFileRead::default())?;
 
         assert_eq!(command_lines(history.iter()), ["first", "second"]);
         assert_eq!(history.file_lines_read, 3);
