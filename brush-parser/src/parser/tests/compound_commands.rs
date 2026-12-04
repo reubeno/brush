@@ -371,3 +371,65 @@ fn parse_arith_and_non_arith_parens() -> Result<()> {
     });
     Ok(())
 }
+
+#[test]
+fn parse_for_and_arithmetic_for_brace_groups() -> Result<()> {
+    let configs = super::parser_configs();
+    let cases = [
+        (
+            "for b in 0 1 2; { echo $b; }",
+            "for b in 0 1 2; do echo $b; done",
+        ),
+        (
+            "for b in {0..9}; { echo $b; }",
+            "for b in {0..9}; do echo $b; done",
+        ),
+        ("for b; { echo $b; }", "for b; do echo $b; done"),
+        (
+            "for idx in \"${!source[@]}\"; {\n    target[\"${idx}\"]=\"${source[${idx}]}\"\n}",
+            "for idx in \"${!source[@]}\"; do\n    target[\"${idx}\"]=\"${source[${idx}]}\"\ndone",
+        ),
+        (
+            "for ((b=0; b<10; b++)); { echo $b; }",
+            "for ((b=0; b<10; b++)); do echo $b; done",
+        ),
+        (
+            "for ((b=0; b<10; b++)) { echo $b; }",
+            "for ((b=0; b<10; b++)); do echo $b; done",
+        ),
+    ];
+
+    for (brace_input, do_input) in cases {
+        for config in &configs {
+            let brace_ast = super::parse_with_config(brace_input, config)?;
+            let do_ast = super::parse_with_config(do_input, config)?;
+            pretty_assertions::assert_eq!(
+                brace_ast.to_string(),
+                do_ast.to_string(),
+                "input mismatch for: {brace_input}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn parse_for_brace_group_rejected_in_sh_mode_and_without_sep() {
+    let sh_options = crate::ParserOptions {
+        sh_mode: true,
+        ..Default::default()
+    };
+    let mut sh_parser = crate::Parser::new(
+        std::io::Cursor::new("for b in 0 1; { echo $b; }"),
+        &sh_options,
+    );
+    assert!(sh_parser.parse_program().is_err());
+
+    let bash_options = crate::ParserOptions::default();
+    let mut no_sep_parser = crate::Parser::new(
+        std::io::Cursor::new("for b in 0 1 { echo $b; }"),
+        &bash_options,
+    );
+    assert!(no_sep_parser.parse_program().is_err());
+}
