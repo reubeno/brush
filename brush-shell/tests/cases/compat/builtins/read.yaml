@@ -477,10 +477,57 @@ cases:
       read -t abc x <<< "hello"
       echo "read: $?"
 
-  - name: "read takes control characters from a pipe as data"
-    known_failure: true # TODO(signals): control characters are dropped from any input
+  - name: "read preserves control bytes from nonterminal input"
+    env:
+      LC_ALL: C
     stdin: |
-      printf 'a\003b\004c\n' | { read -r x; echo "rc=$? len=${#x}"; }
+      printf 'a\003b\004c\n' | {
+        IFS= read -r x
+        printf 'pipe status=%s bytes=<%s>\n' "$?" "$x"
+      }
+      IFS= read -r x <<< $'a\001b\033[0m\177'
+      printf 'here-string status=%s bytes=<%s>\n' "$?" "$x"
+      printf 'a\001b\003c\004d\033e\177\n' > input
+      exec 3<input
+      IFS= read -ru 3 x
+      printf 'file status=%s bytes=<%s>\n' "$?" "$x"
+
+  - name: "read skips NUL unless it is the delimiter"
+    stdin: |
+      printf 'a\000b\000c\n' | {
+        IFS= read -r -d '' first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -r rest
+        printf 'rest=%s status=%s\n' "$rest" "$?"
+      }
+      printf 'a\000bc\n' | {
+        IFS= read -r -N 2 first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -r rest
+        printf 'rest=%s status=%s\n' "$rest" "$?"
+      }
+
+  - name: "read consumes an escape when dropping a NUL"
+    stdin: |
+      # A NUL between the backslash and delimiter prevents continuation.
+      printf 'a\\\000\nb\n' | {
+        IFS= read first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read second
+        printf 'second=%s status=%s\n' "$second" "$?"
+      }
+      printf 'a\\\000:b:' | {
+        IFS= read -d : first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -d : second
+        printf 'second=%s status=%s\n' "$second" "$?"
+      }
+      printf 'a\\\000b\000c\000' | {
+        IFS= read -d '' first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -d '' second
+        printf 'second=%s status=%s\n' "$second" "$?"
+      }
 
   - name: "read options given more than once keep the last"
     stdin: |
