@@ -1,10 +1,14 @@
 //! History management for shells.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+};
 
 use crate::{
-    error,
-    history::{History, HistoryControl, MAX_HISTORY_FILE_SIZE},
+    ExecutionParameters, error,
+    history::{History, HistoryControl, HistoryFileRead, MAX_HISTORY_FILE_SIZE},
     openfiles,
 };
 
@@ -38,8 +42,58 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
         }
 
-        let history = History::import_file(history_file, 0)?;
+        let history = History::import_file(history_file, self.history_file_read_options(0))?;
         Ok(Some(history))
+    }
+
+    /// Appends history entries from a file resolved in the current shell context.
+    /// When `only_new` is set, the import skips lines before the session's read
+    /// position. That position carries across file names.
+    pub fn append_history_file(
+        &mut self,
+        path: &Path,
+        params: &ExecutionParameters,
+        only_new: bool,
+    ) -> Result<(), error::Error> {
+        let skip_lines = if only_new {
+            self.history.as_ref().map_or(0, History::file_lines_read)
+        } else {
+            0
+        };
+        let imported = self.read_history_file(path, params, skip_lines);
+        self.history_mut_or_init().append_file_lines(imported)
+    }
+
+    fn read_history_file(
+        &self,
+        path: &Path,
+        params: &ExecutionParameters,
+        skip_lines: usize,
+    ) -> Result<History, error::Error> {
+        let options = self.history_file_read_options(skip_lines);
+        let path = self.absolute_path(path);
+        if let Some(fd) = super::fs::shell_fd_path_to_fd(&path) {
+            let file = params
+                .try_fd(self, fd)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            let (reader, size) = crate::sys::fd::read_regular_file_from_start(&file)?;
+            return import_history_file(reader, size, options);
+        }
+
+        let file = std::fs::File::open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        }
+        import_history_file(file, metadata.len(), options)
+    }
+
+    fn history_file_read_options(&self, skip_lines: usize) -> HistoryFileRead {
+        HistoryFileRead {
+            skip_lines,
+            time_format_set: self.env.is_set("HISTTIMEFORMAT"),
+            multiline_files: self.history.as_ref().is_some_and(History::multiline_files),
+        }
     }
 
     /// Returns the list for an explicit history operation, creating it if necessary.
@@ -132,4 +186,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         Ok(())
     }
+}
+
+fn import_history_file(
+    reader: impl io::Read,
+    size: u64,
+    options: HistoryFileRead,
+) -> Result<History, error::Error> {
+    if size > MAX_HISTORY_FILE_SIZE {
+        return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
+    }
+    History::import_file(reader, options)
 }

@@ -202,6 +202,54 @@ cases:
           #1750000000
           second
 
+  - name: "history -r keeps timestamped multiline entries with HISTTIMEFORMAT set"
+    args:
+      - "-c"
+      - |
+        HISTTIMEFORMAT='%s '
+        history -r records
+        history 2
+        unset HISTTIMEFORMAT
+        history -cr records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          #1700000000
+          for item in a b; do
+            printf '%s\n' "$item"
+
+          done
+          #1750000000
+          last-entry
+
+  - name: "history -r opens files referred to by shell descriptors"
+    incompatible_platforms: ["windows", "wasi", "wasm"]
+    args:
+      - "-c"
+      - |
+        history -r /dev/fd/3 3<records
+        printf 'fd status=%s\n' "$?"
+        history
+        history -cr /dev/stdin <records
+        printf 'stdin status=%s\n' "$?"
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          first-on-disk
+          last-on-disk
+
+  - name: "history -r rejects a process substitution pipe"
+    incompatible_platforms: ["windows", "wasi", "wasm"]
+    args: ["-c", "history -r <(:); printf 'status=%s\\n' \"$?\"; history"]
+    env:
+      HISTFILE: ""
+
   - name: "history -r fails for a missing file"
     args: ["-c", "history -r missing; echo status=$?"]
     env:
@@ -237,6 +285,46 @@ cases:
         unset HISTFILE
     env:
       HISTFILE: "history-file.txt"
+
+  - name: "history -n skips this session's appends after HISTTIMEFORMAT is set"
+    args:
+      - "-c"
+      - |
+        HISTFILE=records
+        history -s first
+        history -a
+        HISTTIMEFORMAT=''
+        history -s second
+        history -a
+        history -n
+        history
+        printf '%s\n' '#1700000000' third fourth >> records
+        history -n
+        history -n
+        history
+        rm records
+    env:
+      HISTFILE: ""
+
+  - name: "history -n imports new timestamped multiline entries once"
+    args:
+      - "-c"
+      - |
+        HISTTIMEFORMAT='%s '
+        history -r records
+        history -c
+        printf '%s\n' '#1750000000' 'new entry' 'continuation' >>records
+        history -n records
+        history -n records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          #1700000000
+          old entry
+          continuation
 
   - name: "history -a and -n agree on a named file in the shell directory"
     args:
