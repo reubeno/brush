@@ -174,3 +174,130 @@ cases:
   - name: ". --help prints what help . prints"
     stdin: |
       [[ "$(. --help; echo .)" == "$(help .; echo .)" ]] && echo "same"
+
+  - name: "Source finds a slash-free name in PATH"
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "sourced from PATH: $@"
+    stdin: |
+      PATH="$PWD/bin:$PATH"
+      source lib.sh a b
+      echo "rc=$?"
+      . lib.sh c
+
+  - name: "Source searches PATH before the working directory"
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "from PATH"
+      - path: "lib.sh"
+        contents: |
+          echo "from cwd"
+    stdin: |
+      PATH="$PWD/bin:$PATH"
+      source lib.sh
+
+  - name: "Source falls back to the working directory"
+    test_files:
+      - path: "bin/.keep"
+      - path: "lib.sh"
+        contents: |
+          echo "from cwd"
+    stdin: |
+      PATH="$PWD/bin:$PATH"
+      source lib.sh
+      PATH=/nonexistent
+      source lib.sh
+      unset PATH
+      source lib.sh
+
+  - name: "Source does not require the PATH file to be executable"
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "not executable"
+    stdin: |
+      PATH="$PWD/bin"
+      [[ -x bin/lib.sh ]] && echo "executable" || echo "not executable"
+      source lib.sh
+
+  - name: "Source skips directories in PATH"
+    test_files:
+      - path: "dir1/lib.sh/.keep"
+      - path: "dir2/lib.sh"
+        contents: |
+          echo "from dir2"
+    stdin: |
+      PATH="$PWD/dir1:$PWD/dir2"
+      source lib.sh
+
+  - name: "Source honors an empty PATH entry and relative PATH entries"
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "from bin"
+      - path: "other.sh"
+        contents: |
+          echo "from cwd"
+    stdin: |
+      PATH="bin"
+      source lib.sh
+      PATH=":$PWD/nonexistent"
+      source other.sh
+
+  - name: "Source with a slash in the name does not search PATH"
+    ignore_stderr: true
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "from PATH"
+    stdin: |
+      PATH="$PWD/bin"
+      source ./lib.sh
+      echo "rc=$?"
+      source sub/lib.sh
+      echo "rc=$?"
+
+  - name: "Source of a missing name fails when PATH has no match"
+    ignore_stderr: true
+    test_files:
+      - path: "bin/.keep"
+    stdin: |
+      PATH="$PWD/bin"
+      source lib.sh
+      echo "rc=$?"
+
+  - name: "Source with sourcepath off uses only the working directory"
+    ignore_stderr: true
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "from PATH"
+      - path: "cwd.sh"
+        contents: |
+          echo "from cwd"
+    stdin: |
+      PATH="$PWD/bin"
+      shopt -u sourcepath
+      source lib.sh
+      echo "rc=$?"
+      source cwd.sh
+      echo "rc=$?"
+
+  - name: "Source in posix mode searches PATH but not the working directory"
+    ignore_stderr: true
+    test_files:
+      - path: "bin/lib.sh"
+        contents: |
+          echo "from PATH"
+      - path: "cwd.sh"
+        contents: |
+          echo "from cwd"
+    stdin: |
+      set -o posix
+      PATH="$PWD/bin"
+      source lib.sh
+      echo "rc=$?"
+      source cwd.sh
+      echo "rc=$?"
