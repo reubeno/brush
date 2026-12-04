@@ -11,6 +11,9 @@ use crate::error;
 /// Represents a unique identifier for a history item.
 type ItemId = i64;
 
+/// File size limit for history imports.
+pub(crate) const MAX_HISTORY_FILE_SIZE: u64 = 1024 * 1024 * 1024;
+
 /// Interface for querying and manipulating the shell's recorded history of commands.
 // TODO(history): support maximum item count
 #[derive(Clone, Default)]
@@ -20,6 +23,10 @@ pub struct History {
     /// finds an item by ID (by binary search) without a separate map from IDs to items.
     items: rpds::VectorSync<Item>,
     next_id: ItemId,
+    /// Position in the last file read, in complete lines excluding timestamp markers.
+    /// This belongs to the session and survives clearing the in-memory list.
+    #[cfg_attr(feature = "serde", serde(default))]
+    file_lines_read: usize,
 }
 
 impl History {
@@ -34,43 +41,75 @@ impl History {
     ///
     /// * `reader` - The readable stream to import history from.
     pub fn import(reader: impl Read) -> Result<Self, error::Error> {
+        Self::import_lines(reader, None)
+    }
+
+    /// Reads complete lines from a Bash history file, starting after `skip_lines` lines.
+    pub(crate) fn import_file(reader: impl Read, skip_lines: usize) -> Result<Self, error::Error> {
+        Self::import_lines(reader, Some(skip_lines))
+    }
+
+    fn import_lines(reader: impl Read, file_skip: Option<usize>) -> Result<Self, error::Error> {
         let mut history = Self::default();
         let read_time = ItemTimestamp::now();
-
-        let buf_reader = std::io::BufReader::new(reader);
+        let mut reader = std::io::BufReader::new(reader);
+        let mut bytes = Vec::new();
+        let mut timestamped_file = None;
 
         let mut next_timestamp = None;
-        for line_result in buf_reader.lines() {
-            let line = match line_result {
-                Ok(line) => line,
-                // If we couldn't decode the line due to invalid data (perhaps it wasn't
-                // valid UTF8?), skip it and make a best-effort attempt to proceed on.
-                // We'll later warn the user.
+        loop {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) => break,
+                Ok(_) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
                     tracing::warn!("unreadable history line; {err}");
                     continue;
                 }
-                // In the event of other kinds of errors, return an error result. We don't
-                // want to get stuck in a failing I/O loop.
-                Err(err) => {
-                    return Err(err.into());
-                }
+                Err(err) => return Err(err.into()),
+            }
+            let line = if let Some(line) = bytes.strip_suffix(b"\n") {
+                line.strip_suffix(b"\r").unwrap_or(line)
+            } else if file_skip.is_some() {
+                // Leave a partially written last line for the next incremental read.
+                break;
+            } else {
+                &bytes
             };
 
-            // Look for timestamp comments; ignore other comment lines.
-            if let Some(comment) = line.strip_prefix("#") {
-                if let Ok(seconds_since_epoch) = comment.trim().parse() {
-                    next_timestamp = ItemTimestamp::from_unix_seconds(seconds_since_epoch);
-                } else {
-                    next_timestamp = None;
-                }
-
+            let marker = if file_skip.is_some() {
+                // A history file uses timestamps if its first line is a marker.
+                // An ordinary '#' command in a plain file is a history entry.
+                let has_marker = matches!(line, [b'#', b'0'..=b'9', ..]);
+                *timestamped_file.get_or_insert(has_marker) && has_marker
+            } else {
+                line.starts_with(b"#")
+            };
+            if marker {
+                let Ok(value) = std::str::from_utf8(&line[1..]) else {
+                    tracing::warn!("unreadable history line; invalid UTF-8");
+                    continue;
+                };
+                next_timestamp = value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .and_then(ItemTimestamp::from_unix_seconds);
                 continue;
             }
 
+            history.file_lines_read += 1;
+            if file_skip.is_some_and(|skip| history.file_lines_read <= skip || line.is_empty()) {
+                next_timestamp = None;
+                continue;
+            }
+            let Ok(line) = std::str::from_utf8(line) else {
+                tracing::warn!("unreadable history line; invalid UTF-8");
+                continue;
+            };
             let item = Item {
                 id: history.next_id,
-                command_line: line,
+                command_line: line.to_owned(),
                 timestamp: Some(next_timestamp.take().unwrap_or(read_time)),
                 dirty: false,
             };
@@ -79,6 +118,21 @@ impl History {
         }
 
         Ok(history)
+    }
+
+    /// Appends the entries in a history file to this list, preserving their timestamps.
+    /// The imported entries are already on disk and won't be saved again by an append.
+    pub fn append_from_file(&mut self, path: &Path) -> Result<(), error::Error> {
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() > MAX_HISTORY_FILE_SIZE {
+            return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
+        }
+        let imported = Self::import_file(file, 0)?;
+        for item in imported.iter().cloned() {
+            self.add(item)?;
+        }
+        self.file_lines_read = imported.file_lines_read;
+        Ok(())
     }
 
     /// Tries to retrieve a history item by its unique identifier. Returns `None` if no item is
@@ -999,6 +1053,25 @@ mod tests {
 
         assert!(History::import(&b""[..])?.is_empty());
 
+        Ok(())
+    }
+
+    #[test]
+    fn file_import_preserves_timestamps_and_counts_empty_lines() -> Result<(), error::Error> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history");
+        std::fs::write(&path, "#1700000000\nfirst\n\n#1750000000\nsecond\npartial")?;
+
+        let mut history = History::default();
+        history.append_from_file(&path)?;
+
+        assert_eq!(command_lines(history.iter()), ["first", "second"]);
+        assert_eq!(history.file_lines_read, 3);
+        assert!(history.iter().all(|item| !item.dirty));
+        assert_eq!(
+            history.get(1).and_then(|item| item.timestamp),
+            ItemTimestamp::from_unix_seconds(1_750_000_000)
+        );
         Ok(())
     }
 
