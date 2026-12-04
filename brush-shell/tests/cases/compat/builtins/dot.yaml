@@ -232,6 +232,31 @@ cases:
       PATH="$PWD/dir1:$PWD/dir2"
       source lib.sh
 
+  # Root can read any file, so this case only exercises the skip when run unprivileged.
+  - name: "Source skips unreadable files in PATH"
+    ignore_stderr: true
+    test_files:
+      - path: "dir1/lib.sh"
+        contents: |
+          echo "from dir1"
+      - path: "dir2/lib.sh"
+        contents: |
+          echo "from dir2"
+      - path: "cwd/lib.sh"
+        contents: |
+          echo "from cwd"
+    stdin: |
+      PATH="$PWD/dir1:$PWD/dir2"
+      chmod 000 dir1/lib.sh
+      source lib.sh
+      PATH="$PWD/dir1"
+      cd cwd
+      source lib.sh
+      cd ..
+      cd dir2
+      PATH="$PWD/../dir1"
+      source lib.sh
+
   - name: "Source honors an empty PATH entry and relative PATH entries"
     test_files:
       - path: "bin/lib.sh"
