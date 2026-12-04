@@ -55,6 +55,13 @@ pub enum WordPiece {
     ParameterExpansion(ParameterExpr),
     /// A command substitution.
     CommandSubstitution(String),
+    /// Substitution evaluated in the caller, capturing stdout or the local REPLY.
+    CurrentShellCommandSubstitution {
+        /// Shell command list.
+        command: String,
+        /// Whether to expand REPLY instead of captured stdout.
+        reply: bool,
+    },
     /// A backquoted command substitution.
     BackquotedCommandSubstitution(String),
     /// An escape sequence.
@@ -1339,12 +1346,26 @@ peg::parser! {
             $(!['0'..='9'] ['_' | '0'..='9' | 'a'..='z' | 'A'..='Z']+)
 
         pub(crate) rule command_substitution() -> WordPiece =
+            "${|" c:current_shell_command_substitution_body() "}" {
+                WordPiece::CurrentShellCommandSubstitution { command: c.to_owned(), reply: true }
+            } /
+            "${" &[' ' | '\t' | '\n'] c:current_shell_command_substitution_body() "}" {
+                WordPiece::CurrentShellCommandSubstitution { command: c.to_owned(), reply: false }
+            } /
             "$(" c:command_substitution_body() ")" { WordPiece::CommandSubstitution(c.to_owned()) } /
             "`" c:backquoted_command() "`" { WordPiece::BackquotedCommandSubstitution(c) }
 
         // The tokenizer already has the logic to find where the command ends (e.g., skipping
         // over here-doc bodies), so we leverage it here. `pos` and `body.len()` are both
         // byte offsets.
+        rule current_shell_command_substitution_body() -> &'input str = #{|input, pos| {
+            let rest = input.split_at(pos).1;
+            match crate::tokenizer::current_shell_command_substitution_body(rest, &parser_options.tokenizer_options()) {
+                Ok(body) => peg::RuleResult::Matched(pos + body.len(), body),
+                Err(_) => peg::RuleResult::Failed,
+            }
+        }}
+
         rule command_substitution_body() -> &'input str = #{|input, pos| {
             let rest = input.split_at(pos).1;
             match crate::tokenizer::command_substitution_body(rest, &parser_options.tokenizer_options()) {

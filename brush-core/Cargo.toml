@@ -40,6 +40,7 @@ rpds = "1.2.0"
 serde = { version = "1.0.228", optional = true, features = ["derive"] }
 strum = "0.28.0"
 strum_macros = "0.28.0"
+tempfile = "3.27.0"
 thiserror = "2.0.18"
 tracing = "0.1.44"
 
@@ -90,5 +91,4 @@ uuid = { version = "1", features = ["js"] }
 [dev-dependencies]
 anyhow = "1.0.102"
 pretty_assertions = { version = "1.4.1", features = ["unstable"] }
-tempfile = "3.27.0"
 tokio = { version = "1.52.3", features = ["time"] }
