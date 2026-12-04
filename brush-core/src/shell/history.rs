@@ -2,12 +2,14 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
-use crate::{error, history::HistoryControl, openfiles};
+use crate::{
+    error,
+    history::{History, HistoryControl, MAX_HISTORY_FILE_SIZE},
+    openfiles,
+};
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     pub(super) fn load_history(&self) -> Result<Option<crate::history::History>, error::Error> {
-        const MAX_FILE_SIZE_FOR_HISTORY_IMPORT: u64 = 1024 * 1024 * 1024; // 1 GiB
-
         let Some(history_path) = self.history_file_path() else {
             return Ok(None);
         };
@@ -31,13 +33,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
 
             // Bail if the file is unrealistically large. For now we just refuse to import it.
-            if file_size > MAX_FILE_SIZE_FOR_HISTORY_IMPORT {
+            if file_size > MAX_HISTORY_FILE_SIZE {
                 return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
             }
         }
 
-        let history = crate::history::History::import(history_file)?;
+        let history = History::import_file(history_file, 0)?;
         Ok(Some(history))
+    }
+
+    /// Returns the list for an explicit history operation, creating it if necessary.
+    /// This does not enable automatic history recording.
+    pub fn history_mut_or_init(&mut self) -> &mut History {
+        self.history.get_or_insert_with(History::default)
     }
 
     /// Returns the path to the history file used by the shell, if one is set.
@@ -81,6 +89,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// - `ignoreboth`: both of those.
     /// - `erasedups`: first remove any earlier entries the same as it.
     pub fn add_to_history(&mut self, command: &str) -> Result<(), error::Error> {
+        if !self.options.enable_command_history {
+            return Ok(());
+        }
         let controls = if self.options.interactive {
             self.env_str("HISTCONTROL")
                 .map(|value| HistoryControl::parse_list(&value))
@@ -89,9 +100,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             BTreeSet::new()
         };
 
-        let Some(history) = &mut self.history else {
-            return Ok(());
-        };
+        let history = self.history_mut_or_init();
 
         if controls.contains(&HistoryControl::IgnoreSpace) && command.starts_with(' ') {
             return Ok(());

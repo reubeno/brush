@@ -58,6 +58,8 @@ pub(crate) struct HistoryCommand {
 
 struct HistoryConfig {
     default_history_file_path: Option<PathBuf>,
+    working_dir: PathBuf,
+    interactive: bool,
     time_format: Option<String>,
 }
 
@@ -73,17 +75,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
         // Retrieve the shell's history config while we still can.
         let config = HistoryConfig {
             default_history_file_path: context.shell.history_file_path(),
+            working_dir: context.shell.working_dir().to_path_buf(),
+            interactive: context.shell.options().interactive,
             time_format: context.shell.history_time_format(),
         };
 
         let stdout = context.stdout();
         let stderr = context.stderr();
 
-        if let Some(history) = context.shell.history_mut() {
-            self.execute_with_history(history, &config, stdout, stderr)
-        } else {
-            Err(brush_core::ErrorKind::HistoryNotEnabled.into())
-        }
+        self.execute_with_history(context.shell.history_mut_or_init(), &config, stdout, stderr)
     }
 }
 
@@ -147,7 +147,26 @@ impl HistoryCommand {
         }
 
         if self.append_file_to_session {
-            return error::unimp("history -r is not yet implemented");
+            let path = match self.history_file_path(config) {
+                Some(path) if path.as_os_str().is_empty() => Err("empty filename"),
+                Some(path) => Ok(path),
+                None => Err("HISTFILE: parameter null or not set"),
+            };
+            return match path {
+                Ok(path) => match history.append_from_file(&config.working_dir.join(path)) {
+                    Ok(()) => Ok(ExecutionResult::success()),
+                    Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
+                    Err(err) => Err(err),
+                },
+                Err(diagnostic) => {
+                    writeln!(stderr, "history: {diagnostic}")?;
+                    Ok(if config.interactive {
+                        ExecutionResult::success()
+                    } else {
+                        ExecutionResult::general_error()
+                    })
+                }
+            };
         }
 
         if self.write_session_to_file {
@@ -245,6 +264,8 @@ mod tests {
     fn test_parse_dash_a() -> Result<()> {
         let config = HistoryConfig {
             default_history_file_path: Some(PathBuf::from("default")),
+            working_dir: PathBuf::new(),
+            interactive: false,
             time_format: None,
         };
 

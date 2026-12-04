@@ -155,6 +155,74 @@ cases:
       echo "[histfile after second -w]"
       cat $HISTFILE
 
+  - name: "history -r appends the configured file without recording its entries again"
+    args:
+      - "-o"
+      - "history"
+      - "-c"
+      - |
+        history -s local-entry
+        history -a local-history.txt
+        history -r
+        history
+        history -a
+        cat "$HISTFILE"
+        unset HISTFILE
+    env:
+      HISTFILE: "history-file.txt"
+    test_files:
+      - path: "history-file.txt"
+        contents: |
+          first-on-disk
+          second-on-disk
+
+  - name: "history -cr uses an explicit file relative to the shell directory"
+    args:
+      - "-c"
+      - |
+        history -s discarded
+        cd nested
+        history -cr records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "nested/records"
+        contents: "from-file\n\n# comment entered at the prompt\nlast-complete\npartial"
+
+  - name: "history -r reads command lines from a timestamped file"
+    args: ["-c", "history -r records; history"]
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          #1700000000
+          first
+          #1750000000
+          second
+
+  - name: "history -r fails for a missing file"
+    args: ["-c", "history -r missing; echo status=$?"]
+    env:
+      HISTFILE: ""
+
+  - name: "history -r reports an empty filename or HISTFILE"
+    args:
+      - "-c"
+      - |
+        history -r '' 2>diagnostic
+        echo "status=$?"
+        grep -q 'empty filename' diagnostic
+        echo "diagnostic=$?"
+        history -r 2>diagnostic
+        echo "status=$?"
+        grep -q 'HISTFILE: parameter null or not set' diagnostic
+        echo "diagnostic=$?"
+        rm diagnostic
+    env:
+      HISTFILE: ""
+
   - name: "history -w with explicit file"
     args: ["-o", "history"]
     env:
@@ -610,7 +678,6 @@ cases:
     stdin: ": same\n: same \n : same\n: other\n: same\nhistory\n"
 
   - name: "set +o history stops recording"
-    known_failure: true # brush keeps recording after `set +o history`
     ignore_stderr: true # Ignore job control warnings from interactive shell without a tty
     args: ["-i"]
     env:
