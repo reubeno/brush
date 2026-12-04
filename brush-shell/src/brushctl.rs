@@ -156,14 +156,19 @@ impl CallCommand {
     ) -> Result<brush_core::ExecutionResult, brush_core::Error> {
         match self {
             Self::ShowCallStack { detailed } => {
-                let Some(mut stdout) = context.try_fd(brush_core::openfiles::OpenFiles::STDOUT_FD)
-                else {
-                    return Ok(ExecutionResult::success());
-                };
-
-                let depth = Depth::detect(stdout.is_terminal());
+                // `try_fd` is only asked whether stdout is a terminal: the
+                // write goes through `context.stdout()`, which fails when
+                // stdout is closed.
+                let is_terminal = context
+                    .try_fd(brush_core::openfiles::OpenFiles::STDOUT_FD)
+                    .is_some_and(|f| f.is_terminal());
+                // The shell's variables, not the process environment, so
+                // that `NO_COLOR=1 brushctl ...` and `unset NO_COLOR` count.
+                let depth = Depth::detect_with(is_terminal, |name| {
+                    context.shell.env_str(name).map(|v| v.into_owned().into())
+                });
                 let text = paint_call_stack(context.shell.call_stack(), *detailed, depth);
-                stdout.write_all(text.as_bytes())?;
+                context.stdout().write_all(text.as_bytes())?;
 
                 Ok(ExecutionResult::success())
             }
