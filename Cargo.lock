@@ -641,7 +641,6 @@ dependencies = [
  "brush-test-harness",
  "brush-winnow-args-adapter",
  "clap",
- "color-print",
  "colored",
  "const_format",
  "criterion",
