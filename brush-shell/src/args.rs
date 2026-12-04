@@ -3,6 +3,8 @@
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use brush_core::namedoptions::ShellOptionKind;
+
 use crate::{events, productinfo};
 
 pub(crate) const VERSION: &str = const_format::concatcp!(
@@ -65,9 +67,8 @@ pub struct CommandLineArgs {
     #[arg(long = "no-config", help_heading = "Configuration options")]
     pub no_config: bool,
 
-    /// Enable `noclobber` shell option.
-    #[arg(short = 'C', help_heading = "Standard shell options")]
-    pub disallow_overwriting_regular_files_via_output_redirection: bool,
+    #[arg(sequence)]
+    pub(crate) startup_options: Vec<StartupOption>,
 
     /// Execute the command given as the first operand and then exit.
     // Only an input to parsing: `parse_shell_args` moves the command string into
@@ -81,14 +82,6 @@ pub struct CommandLineArgs {
     /// sit between the two, as in `bash -c -l 'echo hi'`.
     #[arg(skip)]
     pub command: Option<String>,
-
-    /// Enable error-on-exit behavior.
-    #[arg(short = 'e', help_heading = "Standard shell options")]
-    pub exit_on_nonzero_command_exit: bool,
-
-    /// Disable pathname expansion (also known as filename globbing).
-    #[arg(short = 'f', help_heading = "Standard shell options")]
-    pub disable_pathname_expansion: bool,
 
     /// Run in interactive mode.
     #[arg(short = 'i', help_heading = "Standard shell options")]
@@ -105,10 +98,6 @@ pub struct CommandLineArgs {
     /// Make shell act as if it had been invoked as a login shell.
     #[arg(short = 'l', long = "login", help_heading = "Standard shell options")]
     pub login: bool,
-
-    /// Do not execute commands.
-    #[arg(short = 'n', help_heading = "Standard shell options")]
-    pub do_not_execute_commands: bool,
 
     /// Don't use readline for input.
     #[arg(long = "noediting", help_heading = "Standard shell options")]
@@ -127,44 +116,6 @@ pub struct CommandLineArgs {
     #[arg(long = "noenv", help_heading = "Standard shell options")]
     pub do_not_inherit_env: bool,
 
-    /// Enable option (`set -o` option).
-    #[arg(
-        short = 'o',
-        value_name = "OPTION",
-        help_heading = "Standard shell options"
-    )]
-    pub enabled_options: Vec<String>,
-
-    /// Disable option (`set -o` option).
-    #[arg(
-        plus = 'o',
-        value_name = "OPTION",
-        hide,
-        help_heading = "Standard shell options"
-    )]
-    pub disabled_options: Vec<String>,
-
-    /// Enable `shopt` option.
-    #[arg(
-        short = 'O',
-        value_name = "SHOPT_OPTION",
-        help_heading = "Standard shell options"
-    )]
-    pub enabled_shopt_options: Vec<String>,
-
-    /// Disable `shopt` option.
-    #[arg(
-        plus = 'O',
-        value_name = "SHOPT_OPTION",
-        hide,
-        help_heading = "Standard shell options"
-    )]
-    pub disabled_shopt_options: Vec<String>,
-
-    /// Disable non-POSIX extensions.
-    #[arg(long = "posix", help_heading = "Standard shell options")]
-    pub posix: bool,
-
     /// Path to the rc file to load in interactive shells (instead of `bash.bashrc` and
     /// `~/.bashrc`).
     #[arg(
@@ -178,26 +129,6 @@ pub struct CommandLineArgs {
     /// Read commands from standard input.
     #[arg(short = 's', help_heading = "Standard shell options")]
     pub read_commands_from_stdin: bool,
-
-    /// Run in `sh` compatibility mode, as if run as `/bin/sh`.
-    #[arg(long = "sh")]
-    pub sh_mode: bool,
-
-    /// Run only one command and then exit.
-    #[arg(short = 't', help_heading = "Standard shell options")]
-    pub exit_after_one_command: bool,
-
-    /// Treat expansion of an unset variable as an error.
-    #[arg(short = 'u', help_heading = "Standard shell options")]
-    pub treat_unset_variables_as_error: bool,
-
-    /// Print input when it's processed.
-    #[arg(short = 'v', long = "verbose", help_heading = "Standard shell options")]
-    pub verbose: bool,
-
-    /// Print commands as they execute.
-    #[arg(short = 'x', help_heading = "Standard shell options")]
-    pub print_commands_and_arguments: bool,
 
     /// Enable xtrace and configure for the given output file.
     #[arg(
@@ -282,11 +213,129 @@ pub struct CommandLineArgs {
     pub disabled_events: Vec<events::TraceEvent>,
 
     /// Path and arguments for script to execute (optional).
+    // Once the first operand is read, even "--" is a literal argument.
     #[arg(positional, stop_flags, value_name = "SCRIPT_PATH [SCRIPT_ARGS]...")]
     pub script_args: Vec<String>,
 }
 
+/// One startup setting in command-line order. Short flags and named options
+/// share the sequence so either spelling can override the other.
+#[derive(Clone, winnow_args::Occurrence)]
+pub(crate) enum StartupOption {
+    /// Export variables as they are assigned.
+    #[arg(short = 'a', plus = 'a')]
+    Allexport(bool),
+    /// Report completed jobs immediately.
+    #[arg(short = 'b', plus = 'b')]
+    Notify(bool),
+    /// Cache command locations.
+    #[arg(short = 'h', plus = 'h')]
+    Hashall(bool),
+    /// Export all assignment arguments for a command.
+    #[arg(short = 'k', plus = 'k')]
+    Keyword(bool),
+    /// Enable job control.
+    #[arg(short = 'm', plus = 'm')]
+    Monitor(bool),
+    /// Run in privileged mode.
+    #[arg(short = 'p', plus = 'p')]
+    Privileged(bool),
+    /// Enable brace expansion.
+    #[arg(short = 'B', plus = 'B')]
+    Braceexpand(bool),
+    /// Inherit ERR traps.
+    #[arg(short = 'E', plus = 'E')]
+    Errtrace(bool),
+    /// Enable history expansion.
+    #[arg(short = 'H', plus = 'H')]
+    Histexpand(bool),
+    /// Use physical directories.
+    #[arg(short = 'P', plus = 'P')]
+    Physical(bool),
+    /// Inherit DEBUG and RETURN traps.
+    #[arg(short = 'T', plus = 'T')]
+    Functrace(bool),
+    /// Enable or disable the noclobber option.
+    #[arg(short = 'C', plus = 'C')]
+    Noclobber(bool),
+    /// Exit on nonzero command status.
+    #[arg(short = 'e', plus = 'e')]
+    Errexit(bool),
+    /// Disable pathname expansion.
+    #[arg(short = 'f', plus = 'f')]
+    Noglob(bool),
+    /// Parse commands without executing them.
+    #[arg(short = 'n', plus = 'n')]
+    Noexec(bool),
+    /// Run one command and then exit.
+    #[arg(short = 't', plus = 't')]
+    Onecmd(bool),
+    /// Treat expansions of unset variables as errors.
+    #[arg(short = 'u', plus = 'u')]
+    Nounset(bool),
+    /// Print input when it is read.
+    #[arg(short = 'v', plus = 'v', long = "verbose")]
+    Verbose(bool),
+    /// Print commands as they execute.
+    #[arg(short = 'x', plus = 'x')]
+    Xtrace(bool),
+    /// Set a named shell option, or list them if no name is supplied.
+    #[arg(short = 'o', plus = 'o', value_name = "OPTION", allow_hyphen_values)]
+    Named(bool, String),
+    /// Set a shopt option, or list them if no name is supplied.
+    #[arg(
+        short = 'O',
+        plus = 'O',
+        value_name = "SHOPT_OPTION",
+        allow_hyphen_values
+    )]
+    Shopt(bool, String),
+    /// Disable non-POSIX extensions.
+    #[arg(long = "posix")]
+    Posix,
+    /// Run in `sh` compatibility mode and enable POSIX mode.
+    #[arg(long = "sh")]
+    Sh,
+}
+
+impl StartupOption {
+    pub(crate) fn setting(&self) -> (ShellOptionKind, &str, bool) {
+        use ShellOptionKind::{Set, SetO, Shopt};
+
+        match self {
+            Self::Allexport(on) => (Set, "a", *on),
+            Self::Notify(on) => (Set, "b", *on),
+            Self::Hashall(on) => (Set, "h", *on),
+            Self::Keyword(on) => (Set, "k", *on),
+            Self::Monitor(on) => (Set, "m", *on),
+            Self::Privileged(on) => (Set, "p", *on),
+            Self::Braceexpand(on) => (Set, "B", *on),
+            Self::Errtrace(on) => (Set, "E", *on),
+            Self::Histexpand(on) => (Set, "H", *on),
+            Self::Physical(on) => (Set, "P", *on),
+            Self::Functrace(on) => (Set, "T", *on),
+            Self::Noclobber(on) => (Set, "C", *on),
+            Self::Errexit(on) => (Set, "e", *on),
+            Self::Noglob(on) => (Set, "f", *on),
+            Self::Noexec(on) => (Set, "n", *on),
+            Self::Onecmd(on) => (Set, "t", *on),
+            Self::Nounset(on) => (Set, "u", *on),
+            Self::Verbose(on) => (Set, "v", *on),
+            Self::Xtrace(on) => (Set, "x", *on),
+            Self::Named(on, name) => (SetO, name, *on),
+            Self::Shopt(on, name) => (Shopt, name, *on),
+            Self::Posix | Self::Sh => (SetO, "posix", true),
+        }
+    }
+}
+
 impl CommandLineArgs {
+    pub(crate) fn sh_mode(&self) -> bool {
+        self.startup_options
+            .iter()
+            .any(|option| matches!(option, StartupOption::Sh))
+    }
+
     /// Returns a `CommandLineArgs` with all of its declared default values.
     ///
     /// This is useful for detecting which CLI arguments were explicitly provided
@@ -453,6 +502,7 @@ mod tests {
         for flag in flags {
             let names: Vec<_> = [
                 flag.short.map(|short| format!("-{short}")),
+                flag.plus.map(|plus| format!("+{plus}")),
                 flag.long.map(|long| format!("--{long}")),
             ]
             .into_iter()
