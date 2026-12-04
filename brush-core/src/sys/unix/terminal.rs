@@ -96,6 +96,11 @@ pub fn get_foreground_pid() -> Option<sys::process::ProcessId> {
         .map(|pgid| pgid.as_raw())
 }
 
+/// Returns whether standard error is connected to the process's controlling terminal.
+pub fn stderr_has_controlling_terminal() -> bool {
+    nix::unistd::tcgetpgrp(std::io::stderr()).is_ok()
+}
+
 /// Move the specified process to the foreground of the attached terminal.
 pub fn move_to_foreground(pid: sys::process::ProcessId) -> Result<(), error::Error> {
     nix::unistd::tcsetpgrp(std::io::stdin(), nix::unistd::Pid::from_raw(pid))?;

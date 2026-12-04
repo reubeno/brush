@@ -75,6 +75,8 @@ mod kill;
 mod let_;
 #[cfg(feature = "builtin.mapfile")]
 mod mapfile;
+mod option_listing;
+pub use option_listing::write_shell_option_settings;
 #[cfg(feature = "builtin.popd")]
 mod popd;
 #[cfg(all(feature = "builtin.printf", any(unix, windows, target_os = "wasi")))]

@@ -1,7 +1,6 @@
 //! Implements the command-line interface for the `brush` shell.
 
-use crate::args::CommandLineArgs;
-use crate::args::InputBackendType;
+use crate::args::{CommandLineArgs, InputBackendType, StartupOption};
 use crate::brushctl::ShellBuilderBrushBuiltinExt as _;
 use crate::bundled;
 use crate::config;
@@ -9,6 +8,7 @@ use crate::error_formatter;
 use crate::events;
 use crate::productinfo;
 use brush_builtins::ShellBuilderExt as _;
+use brush_core::namedoptions::options as named_options;
 #[cfg(feature = "experimental-builtins")]
 use brush_experimental_builtins::ShellBuilderExt as _;
 use std::io::IsTerminal;
@@ -18,14 +18,15 @@ use std::{path::Path, sync::Arc};
 use tokio::sync::Mutex;
 use winnow_args::Args as _;
 
+mod argv;
+
 static TRACE_EVENT_CONFIG: LazyLock<Arc<tokio::sync::Mutex<Option<events::TraceEventConfig>>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(None)));
 
 type BrushShellExtensions = brush_core::extensions::ShellExtensionsImpl<error_formatter::Formatter>;
 type BrushShell = brush_core::Shell<BrushShellExtensions>;
 
-/// A command-line failure, already rendered. Help and version requests use
-/// exit code 0; every other failure uses 2.
+/// A rendered command-line diagnostic and its process exit code.
 #[derive(Debug)]
 pub(crate) struct ParseError {
     pub(crate) message: String,
@@ -40,47 +41,8 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parses `args`, splitting off `--` and everything after it first.
-///
-/// Returns the parsed value plus the `--` separator and the words that followed
-/// it, or `None` if no separator was present. The first word is the program name
-/// and is not an argument.
-fn try_parse_known(
-    args: impl IntoIterator<Item = String>,
-) -> Result<(CommandLineArgs, Option<Vec<String>>), ParseError> {
-    let args: Vec<String> = args.into_iter().collect();
-    let words = args.split_first().map_or(&[][..], |(_, rest)| rest);
-
-    let mut before = Vec::new();
-    let mut hyphen = None;
-    let mut after = Vec::new();
-    for word in words {
-        if hyphen.is_none() && word == "--" {
-            hyphen = Some(word.clone());
-            continue;
-        }
-        if hyphen.is_some() {
-            after.push(word.clone());
-        } else {
-            before.push(word.clone());
-        }
-    }
-
-    let parsed = parse_words(&before)?;
-    let raw = hyphen.map(|marker| {
-        let mut tail = vec![marker];
-        tail.extend(after);
-        tail
-    });
-    Ok((parsed, raw))
-}
-
-fn parse_words(words: &[String]) -> Result<CommandLineArgs, ParseError> {
-    CommandLineArgs::parse_words(&winnow_args::words(words)).map_err(|err| render_parse_error(&err))
-}
-
-fn render_parse_error(err: &winnow_args::Error) -> ParseError {
-    // Help goes to stdout with status 0; every other failure to stderr with 2.
+fn render_parse_error(err: &winnow_args::Error, usage_error_status: u8) -> ParseError {
+    // Help goes to stdout with status 0. Usage errors go to stderr.
     // Colored when the stream each goes to is a terminal that shows color.
     use std::io::IsTerminal as _;
     use winnow_args::{color::Theme, help::Style};
@@ -95,17 +57,20 @@ fn render_parse_error(err: &winnow_args::Error) -> ParseError {
         },
         None => ParseError {
             message: err.render(Style::themed(&THEME, std::io::stderr().is_terminal())),
-            exit_code: 2,
+            exit_code: usage_error_status,
         },
     }
 }
 
 impl CommandLineArgs {
-    /// Parses the shell command line, including brush's `--` handling.
+    /// Parses the shell command line, with the program name as the first word.
     pub(crate) fn parse_shell_args(
         itr: impl IntoIterator<Item = String>,
     ) -> Result<Self, ParseError> {
-        let (mut this, script_args) = try_parse_known(itr)?;
+        let args = argv::normalize(itr.into_iter().skip(1))?;
+        let words = winnow_args::words(&args.words);
+        let mut this = Self::parse_words(&words)
+            .map_err(|err| render_parse_error(&err, args.usage_error_status))?;
 
         if this.version {
             return Err(ParseError {
@@ -117,21 +82,6 @@ impl CommandLineArgs {
         // Highlighting is always on in experimental builds.
         this.enable_highlighting |= DEFAULT_ENABLE_HIGHLIGHTING;
 
-        // Collect any args from after `--` (handled by try_parse_known) into
-        // script_args, which become positional parameters ($0, $1, ...).
-        if let Some(args) = script_args {
-            let mut args = args.into_iter().peekable();
-
-            // Bash stops option parsing at the first non-option word: a script path
-            // or the `-c` command string. A `--` seen before either is the option
-            // terminator and is dropped (`bash -s -- a`, `bash -- script.sh`); one
-            // seen after is an ordinary positional (`bash script.sh -- a`).
-            if this.script_args.is_empty() {
-                args.next_if(|a| a == "--");
-            }
-            this.script_args.extend(args);
-        }
-
         // With `-c`, bash takes the command string from the first operand; the
         // operands after it keep their usual meaning, so the next one sets `$0`
         // and the rest become positional parameters.
@@ -139,7 +89,7 @@ impl CommandLineArgs {
             if this.script_args.is_empty() {
                 return Err(ParseError {
                     message: "brush: -c: option requires an argument".to_owned(),
-                    exit_code: 2,
+                    exit_code: args.usage_error_status,
                 });
             }
             this.command = Some(this.script_args.remove(0));
@@ -527,13 +477,14 @@ async fn instantiate_shell_from_args(
 ) -> Result<BrushShell, brush_interactive::ShellError> {
     // Compute login flag.
     let login = args.login || cli_args.first().is_some_and(|argv0| argv0.starts_with('-'));
+    let sh_mode = args.sh_mode();
 
     // Compute shell name.
     let shell_name = if args.command.is_some() && !args.script_args.is_empty() {
         Some(args.script_args[0].clone())
     } else if !cli_args.is_empty() {
         Some(cli_args[0].clone())
-    } else if args.sh_mode {
+    } else if sh_mode {
         // Simulate having been run as "sh".
         Some(String::from("sh"))
     } else {
@@ -553,7 +504,7 @@ async fn instantiate_shell_from_args(
     // -c or as a positional argument).
     let read_commands_from_stdin = args.will_read_commands_from_stdin();
 
-    let builtin_set = if args.sh_mode {
+    let builtin_set = if sh_mode {
         brush_builtins::BuiltinSet::ShMode
     } else {
         brush_builtins::BuiltinSet::BashMode
@@ -581,15 +532,6 @@ async fn instantiate_shell_from_args(
     // NOTE: We skip loading profile and rc files here; that will be handled later after we've
     // fully instantiated everything we want set before running any code.
     let shell = brush_core::Shell::builder_with_extensions::<BrushShellExtensions>()
-        .disable_options(args.disabled_options.clone())
-        .disable_shopt_options(args.disabled_shopt_options.clone())
-        .disallow_overwriting_regular_files_via_output_redirection(
-            args.disallow_overwriting_regular_files_via_output_redirection,
-        )
-        .enable_options(args.enabled_options.clone())
-        .enable_shopt_options(args.enabled_shopt_options.clone())
-        .do_not_execute_commands(args.do_not_execute_commands)
-        .exit_after_one_command(args.exit_after_one_command)
         .login(login)
         .interactive(args.is_interactive())
         .command_string_mode(args.command.is_some())
@@ -599,16 +541,10 @@ async fn instantiate_shell_from_args(
         .do_not_inherit_env(args.do_not_inherit_env)
         .fds(fds)
         .maybe_shell_args(shell_args)
-        .posix(args.posix || args.sh_mode)
-        .print_commands_and_arguments(args.print_commands_and_arguments)
         .read_commands_from_stdin(read_commands_from_stdin)
         .maybe_shell_name(shell_name)
         .shell_product_display_str(productinfo::get_product_display_str())
-        .sh_mode(args.sh_mode)
-        .treat_unset_variables_as_error(args.treat_unset_variables_as_error)
-        .exit_on_nonzero_command_exit(args.exit_on_nonzero_command_exit)
-        .disable_pathname_expansion(args.disable_pathname_expansion)
-        .verbose(args.verbose)
+        .sh_mode(sh_mode)
         .parser(parser_impl)
         .error_formatter(new_error_behavior(args))
         .shell_version(env!("CARGO_PKG_VERSION").to_string());
@@ -621,7 +557,37 @@ async fn instantiate_shell_from_args(
     let shell = shell.experimental_builtins();
 
     // Build the shell.
-    let mut shell = shell.build().await?;
+    let mut listings = Ok(());
+    let mut shell = shell
+        .build_with_runtime_options(|options| {
+            for (kind, name, on) in args.startup_options.iter().map(StartupOption::setting) {
+                if name == argv::LIST_OPTIONS {
+                    if listings.is_ok() {
+                        listings = brush_builtins::write_shell_option_settings(
+                            options,
+                            kind,
+                            on,
+                            &mut std::io::stdout().lock(),
+                        );
+                    }
+                } else if let Some(definition) = named_options(kind).get(name) {
+                    definition.set(options, on);
+                }
+            }
+        })
+        .await?;
+    listings?;
+
+    // Noninteractive startup can enable monitor mode only with a controlling
+    // terminal on stderr. Option listings above still show the requested setting.
+    #[cfg(unix)]
+    if !args.is_interactive()
+        && shell.options().enable_job_control
+        && !brush_core::sys::terminal::stderr_has_controlling_terminal()
+    {
+        let _ = writeln!(shell.stderr(), "brush: no job control in this shell");
+        shell.options_mut().enable_job_control = false;
+    }
 
     // Make adjustments.
     if let Some(xtrace_file_path) = &args.xtrace_file_path {
@@ -746,21 +712,33 @@ mod tests {
         strs.iter().map(|s| s.to_string()).collect()
     }
 
+    fn startup_settings(args: &CommandLineArgs) -> Vec<(&str, bool)> {
+        args.startup_options
+            .iter()
+            .map(|option| {
+                let (_, name, enabled) = option.setting();
+                (name, enabled)
+            })
+            .collect()
+    }
+
     #[test]
     fn plus_options_are_options_only_before_operands() -> Result<()> {
         let parsed = CommandLineArgs::parse_shell_args(args(&[
             "brush", "+o", "errexit", "-o", "nounset", "+O", "extglob", "script", "+o", "+Oz",
         ]))?;
-        assert_eq!(parsed.disabled_options, ["errexit"]);
-        assert_eq!(parsed.enabled_options, ["nounset"]);
-        assert_eq!(parsed.disabled_shopt_options, ["extglob"]);
+        assert_eq!(
+            startup_settings(&parsed),
+            [("errexit", false), ("nounset", true), ("extglob", false)]
+        );
         assert_eq!(parsed.script_args, ["script", "+o", "+Oz"]);
 
         let parsed = CommandLineArgs::parse_shell_args(args(&[
-            "brush", "-xc", "echo", "arg0", "+o", "--", "+o",
+            "brush", "-xc", "echo", "arg0", "+o", "--", "--posix", "+O",
         ]))?;
+        assert_eq!(startup_settings(&parsed), [("x", true)]);
         assert_eq!(parsed.command.as_deref(), Some("echo"));
-        assert_eq!(parsed.script_args, ["arg0", "+o", "--", "+o"]);
+        assert_eq!(parsed.script_args, ["arg0", "+o", "--", "--posix", "+O"]);
         Ok(())
     }
 
@@ -828,7 +806,7 @@ mod tests {
         let parsed_args =
             CommandLineArgs::parse_shell_args(args(&["brush", "-ec", "--", "echo hello", "arg0"]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
-        assert!(parsed_args.exit_on_nonzero_command_exit);
+        assert_eq!(startup_settings(&parsed_args), [("e", true)]);
         assert_eq!(parsed_args.script_args, ["arg0"]);
         Ok(())
     }
@@ -865,7 +843,7 @@ mod tests {
             "echo hello",
         ]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
-        assert_eq!(parsed_args.enabled_options, ["errexit"]);
+        assert_eq!(startup_settings(&parsed_args), [("errexit", true)]);
         assert_eq!(parsed_args.script_args, Vec::<String>::new());
         Ok(())
     }
@@ -876,7 +854,7 @@ mod tests {
         let parsed_args =
             CommandLineArgs::parse_shell_args(args(&["brush", "-ec", "-l", "echo hello"]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
-        assert!(parsed_args.exit_on_nonzero_command_exit);
+        assert_eq!(startup_settings(&parsed_args), [("e", true)]);
         assert!(parsed_args.login);
         Ok(())
     }
@@ -887,7 +865,7 @@ mod tests {
             CommandLineArgs::parse_shell_args(args(&["brush", "-c", "-l", "-x", "echo hello"]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
         assert!(parsed_args.login);
-        assert!(parsed_args.print_commands_and_arguments);
+        assert_eq!(startup_settings(&parsed_args), [("x", true)]);
         assert_eq!(parsed_args.script_args, Vec::<String>::new());
         Ok(())
     }
@@ -905,7 +883,7 @@ mod tests {
             "echo hello",
         ]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
-        assert_eq!(parsed_args.enabled_options, ["errexit"]);
+        assert_eq!(startup_settings(&parsed_args), [("errexit", true)]);
         assert!(parsed_args.login);
         Ok(())
     }
@@ -995,27 +973,75 @@ mod tests {
     }
 
     #[test]
-    fn parse_o_with_double_dash_is_not_transformed() {
-        // Unlike -c, bash's -o consumes -- as its literal value (invalid option
-        // name), not as an option terminator.
-        let result = CommandLineArgs::parse_shell_args(args(&["brush", "-o", "--"]));
-        // try_parse_known splits at --, so -o ends up
-        // without a value and parsing correctly fails. The key assertion is
-        // that we MUST NOT reinterpret -- as an option terminator for -o and
-        // then take any later argument as its value.
-        assert!(result.is_err());
+    fn invalid_startup_option_names_are_rejected() -> Result<()> {
+        // Named flags consume the following word even when it looks like a
+        // switch or the end-of-options marker.
+        for value in ["-c", "+e", "--", "", "nosuch"] {
+            for (flag, diagnostic) in [
+                ("-o", "invalid option name"),
+                ("+o", "invalid option name"),
+                ("-O", "invalid shell option name"),
+                ("+O", "invalid shell option name"),
+            ] {
+                let result =
+                    CommandLineArgs::parse_shell_args(args(&["brush", flag, value, "-c", ":"]));
+                let error = result
+                    .err()
+                    .ok_or_else(|| anyhow::anyhow!("{flag} unexpectedly accepted {value:?}"))?;
+                assert_eq!(error.exit_code, 2);
+                assert_eq!(error.message, format!("brush: {value}: {diagnostic}"));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_sh_and_posix_options_apply_in_order() -> Result<()> {
+        for (flags, sh, posix) in [
+            (&["--sh"][..], true, true),
+            (&["+o", "posix", "--sh"][..], true, true),
+            (&["--sh", "+o", "posix"][..], true, false),
+            (&["+o", "posix", "-o", "posix"][..], false, true),
+            (&["--posix", "+o", "posix"][..], false, false),
+        ] {
+            let mut argv = args(&["brush"]);
+            argv.extend(args(flags));
+            argv.extend(args(&["-c", ":"]));
+            let parsed = CommandLineArgs::parse_shell_args(argv.clone())?;
+            let shell = instantiate_shell_from_args(&parsed, &argv).await?;
+            assert_eq!(
+                (shell.options().sh_mode, shell.options().posix_mode),
+                (sh, posix),
+                "for {flags:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_history_option_takes_effect_during_shell_initialization() -> Result<()> {
+        // History storage is created during initialization, using the final
+        // setting from the command line.
+        let argv = args(&["brush", "+o", "history", "-o", "history", "-c", ":"]);
+        let parsed = CommandLineArgs::parse_shell_args(argv.clone())?;
+        let shell = instantiate_shell_from_args(&parsed, &argv).await?;
+        assert!(shell.history().is_some());
+        Ok(())
     }
 
     #[test]
-    fn parse_oc_is_o_with_an_attached_value() -> Result<()> {
-        // To brush's parser, -oc is -o with attached value "c", not -o flag + -c
-        // flag, so the -- is an ordinary option terminator here. NOTE: bash instead
-        // takes the *next* word as -o's option name; see the known-failure compat
-        // case "-oc with -- takes its option name from the next word".
-        let parsed_args = CommandLineArgs::parse_shell_args(args(&["brush", "-oc", "--", "echo"]))?;
-        // -o consumed "c" as its value; -- ended the options; no -c command.
-        assert!(parsed_args.command.is_none());
-        assert_eq!(parsed_args.script_args, ["echo"]);
+    fn parse_o_in_a_short_option_bundle() -> Result<()> {
+        let parsed_args =
+            CommandLineArgs::parse_shell_args(args(&["brush", "-eo", "errexit", "-c", ":"]))?;
+        assert_eq!(
+            startup_settings(&parsed_args),
+            [("e", true), ("errexit", true)]
+        );
+        assert_eq!(parsed_args.command.as_deref(), Some(":"));
+
+        // An option name always occupies its own argument, even inside a bundle.
+        let error = CommandLineArgs::parse_shell_args(args(&["brush", "-oerrexit", "--", "echo"]));
+        assert!(matches!(error, Err(ParseError { exit_code: 2, .. })));
         Ok(())
     }
 
@@ -1026,7 +1052,7 @@ mod tests {
         let parsed_args =
             CommandLineArgs::parse_shell_args(args(&["brush", "-e", "--", "-c", "echo"]))?;
         assert!(parsed_args.command.is_none());
-        assert!(parsed_args.exit_on_nonzero_command_exit);
+        assert_eq!(startup_settings(&parsed_args), [("e", true)]);
         assert_eq!(parsed_args.script_args, ["-c", "echo"]);
         Ok(())
     }
@@ -1050,8 +1076,8 @@ mod tests {
 
     #[test]
     fn parse_c_with_double_dash_and_later_double_dash() -> Result<()> {
-        // After removing the first --, -c gets "echo". The second -- is
-        // handled by try_parse_known and appears in script_args.
+        // The first -- ends option parsing. The second reaches the command
+        // as a literal argument.
         let parsed_args =
             CommandLineArgs::parse_shell_args(args(&["brush", "-c", "--", "echo", "--", "more"]))?;
         assert_eq!(parsed_args.command, Some("echo".to_string()));
@@ -1061,15 +1087,15 @@ mod tests {
 
     #[test]
     fn parse_c_flag_group_edge_cases() -> Result<()> {
-        // `-C` is a different flag, and `-oc` is `-o` with the value "c", so
-        // neither puts the shell in command mode.
+        // `-C` is a different flag.
         let parsed_args = CommandLineArgs::parse_shell_args(args(&["brush", "-C", "script.sh"]))?;
         assert!(!parsed_args.command_string_mode);
         assert!(parsed_args.command.is_none());
 
-        let parsed_args = CommandLineArgs::parse_shell_args(args(&["brush", "-oc", "script.sh"]))?;
-        assert!(!parsed_args.command_string_mode);
-        assert_eq!(parsed_args.enabled_options, ["c"]);
+        // `-oc` is `-o` with an invalid option name, so it fails instead of
+        // enabling command-string mode.
+        let result = CommandLineArgs::parse_shell_args(args(&["brush", "-oc", "script.sh"]));
+        assert!(matches!(result, Err(ParseError { exit_code: 2, .. })));
         Ok(())
     }
 
