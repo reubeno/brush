@@ -1,5 +1,6 @@
 use brush_core::{ExecutionResult, sys};
 use std::io::Write;
+use winnow_args::color::{Ansi, Depth, Paint};
 
 use crate::events;
 
@@ -155,18 +156,81 @@ impl CallCommand {
     ) -> Result<brush_core::ExecutionResult, brush_core::Error> {
         match self {
             Self::ShowCallStack { detailed } => {
-                let stack = context.shell.call_stack();
-                let format_options = brush_core::callstack::FormatOptions {
-                    show_args: *detailed,
-                    show_entry_points: *detailed,
+                let Some(mut stdout) = context.try_fd(brush_core::openfiles::OpenFiles::STDOUT_FD)
+                else {
+                    return Ok(ExecutionResult::success());
                 };
 
-                write!(context.stdout(), "{}", stack.format(&format_options))?;
+                let depth = Depth::detect(stdout.is_terminal());
+                let text = paint_call_stack(context.shell.call_stack(), *detailed, depth);
+                stdout.write_all(text.as_bytes())?;
 
                 Ok(ExecutionResult::success())
             }
         }
     }
+}
+
+/// Lays out `stack` as `CallStack`'s `Display` does, painted for `depth`.
+fn paint_call_stack(
+    stack: &brush_core::callstack::CallStack,
+    detailed: bool,
+    depth: Depth,
+) -> String {
+    const PLAIN: Paint = Paint::NONE;
+    const DIM: Paint = Paint::NONE.dim();
+    const BAR: Paint = Paint::ansi(Ansi::Yellow);
+    const SOURCE: Paint = Paint::NONE.bold();
+    const POSITION: Paint = Paint::ansi(Ansi::Cyan);
+    const ARG_NAME: Paint = Paint::ansi(Ansi::Yellow);
+    const ARG_VALUE: Paint = Paint::ansi(Ansi::Blue);
+
+    let mut out = String::new();
+    if stack.is_empty() {
+        return out;
+    }
+    let mut put = |paint: Paint, text: &str| paint.write(&mut out, depth, text);
+
+    put(Paint::NONE.underline(), "Call stack (most recent first):");
+    put(PLAIN, "\n");
+    for (index, frame) in stack.iter().enumerate() {
+        let si = frame.current_pos_as_source_info();
+        put(PLAIN, "   ");
+        put(DIM, &format!("#{index}"));
+        put(BAR, "|");
+        put(PLAIN, " ");
+        put(SOURCE, si.source.as_str());
+        if let Some(pos) = &si.start {
+            put(PLAIN, ":");
+            put(POSITION, &pos.line.to_string());
+            put(PLAIN, ",");
+            put(POSITION, &pos.column.to_string());
+        }
+        put(PLAIN, " (");
+        put(DIM, &frame.frame_type.to_string());
+        if detailed
+            && let Some(entry_si) = frame.entry_pos_as_source_info()
+            && let Some(entry_start) = &entry_si.start
+        {
+            put(PLAIN, " ");
+            put(
+                DIM,
+                &format!("entered at {}:{entry_start}", entry_si.source),
+            );
+        }
+        put(PLAIN, ")\n");
+
+        if detailed {
+            for (i, arg) in frame.args.iter().enumerate() {
+                put(PLAIN, "     ");
+                put(ARG_NAME, &format!("${}", i + 1));
+                put(PLAIN, ": ");
+                put(ARG_VALUE, arg);
+                put(PLAIN, "\n");
+            }
+        }
+    }
+    out
 }
 
 impl CompleteCommand {
