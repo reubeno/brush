@@ -8,6 +8,16 @@ use crate::{
     arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
 };
 
+const MIN_SOURCE_LOOKAHEAD: usize = 8 * 1024;
+const MAX_SOURCE_LOOKAHEAD: usize = 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum InputKind {
+    CommandString,
+    Script,
+    Source,
+}
+
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns the default execution parameters for this shell.
     pub fn default_exec_params(&self) -> ExecutionParameters {
@@ -69,10 +79,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// script's call frame, with `args` as its positional parameters. A library sourced by
     /// many scripts then needs parsing only once.
     ///
-    /// Parsing is the caller's job. A parse error never reaches this function, so it is not
-    /// reported as fatal the way [`Self::source_script`] reports one. The program also keeps
-    /// the [`Self::parser_options`] it was parsed with (e.g., extended globbing), so a cache
-    /// of parsed programs should be keyed on them.
+    /// Parsing is the caller's job. The program keeps the [`Self::parser_options`] it was
+    /// parsed with (e.g., extended globbing), so a cache of parsed programs should be keyed
+    /// on them.
     ///
     /// # Arguments
     ///
@@ -135,25 +144,33 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let is_top_level_script = matches!(call_type, callstack::ScriptCallType::Run);
-        // A top-level script can enable verbose input as it runs.
-        if is_top_level_script || self.options.print_shell_input_lines {
-            let result = self
-                .enter_script(call_type, &source_info, args.map(Into::into))
-                .run_input_units(
-                    BufReader::new(opened_file),
-                    &source_info,
-                    params,
-                    is_top_level_script,
-                )
-                .await?;
-            return Ok(finish_script_result(result));
-        }
-
-        let parse_result = self.parse(opened_file);
-
-        self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
-            .await
+        let kind = match call_type {
+            callstack::ScriptCallType::Run => InputKind::Script,
+            callstack::ScriptCallType::Source => InputKind::Source,
+        };
+        let reader = match (&opened_file, kind) {
+            (openfiles::OpenFile::File(file), InputKind::Source)
+                if !self.options.print_shell_input_lines =>
+            {
+                let length = file
+                    .metadata()
+                    .ok()
+                    .filter(std::fs::Metadata::is_file)
+                    .and_then(|metadata| usize::try_from(metadata.len()).ok())
+                    .unwrap_or(0);
+                if length >= MIN_SOURCE_LOOKAHEAD {
+                    BufReader::with_capacity(length.min(MAX_SOURCE_LOOKAHEAD), opened_file)
+                } else {
+                    BufReader::new(opened_file)
+                }
+            }
+            _ => BufReader::new(opened_file),
+        };
+        let result = self
+            .enter_script(call_type, &source_info, args.map(Into::into))
+            .run_input_units(reader, &source_info, params, kind)
+            .await?;
+        Ok(finish_script_result(result))
     }
 
     /// Runs a script's program in a new call frame for the script, as every way of running
@@ -207,28 +224,40 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         mut reader: impl BufRead,
         source_info: &SourceInfo,
         params: &ExecutionParameters,
-        honor_onecmd: bool,
+        kind: InputKind,
     ) -> Result<ExecutionResult, error::Error> {
+        let is_source = matches!(kind, InputKind::Source);
+        let mut first_unit = if is_source && !self.options.print_shell_input_lines {
+            self.read_buffered_source_unit(&mut reader)?
+        } else {
+            None
+        };
         let mut input = String::new();
-        let mut line = String::new();
         let mut result = ExecutionResult::success();
         let mut lines = 0;
+        let mut ran_command = false;
         loop {
-            line.clear();
-            let eof = reader.read_line(&mut line)? == 0;
-            if eof && input.is_empty() {
-                break;
-            }
-            let parsed = if eof {
-                self.parse_string(input.as_str())
+            let (parsed, eof) = if let Some((program, line_count)) = first_unit.take() {
+                lines = line_count;
+                (Ok(program), false)
             } else {
-                self.echo_shell_input(&line, params);
-                lines += 1;
-                input.push_str(&line);
-                let Some(parsed) = self.parse_input_unit(&input) else {
+                let offset = input.len();
+                let eof = reader.read_line(&mut input)? == 0;
+                if eof && input.is_empty() {
+                    break;
+                }
+                if !eof {
+                    self.echo_shell_input(input.get(offset..).unwrap_or_default(), params);
+                    lines += 1;
+                }
+                let parsed = if eof {
+                    self.parse_string(input.as_str())
+                } else if let Some(parsed) = self.parse_input_unit(&input) {
+                    parsed
+                } else {
                     continue;
                 };
-                parsed
+                (parsed, eof)
             };
             // An empty or comment-only unit may end -t input without affecting
             // the last command's status.
@@ -240,11 +269,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 if let Some(frame) = self.call_stack().current_frame() {
                     location.start = frame.adjusted_source_info().start;
                 }
+                let parse_error = parsed.is_err();
                 result = self.run_parsed_result(parsed, &location, params).await?;
+                if is_source && parse_error {
+                    // A POSIX source is fatal on a syntax error before its first command.
+                    if !self.options.posix_mode || ran_command {
+                        result.next_control_flow = ExecutionControlFlow::Normal;
+                    }
+                    break;
+                }
+                ran_command = true;
             }
             if eof
                 || !result.is_normal_flow()
-                || (honor_onecmd && self.options.exit_after_one_command)
+                || (matches!(kind, InputKind::Script) && self.options.exit_after_one_command)
             {
                 break;
             }
@@ -253,6 +291,37 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             input.clear();
         }
         Ok(result)
+    }
+
+    /// Avoid reparsing every prefix of a large compound command. A buffered unit
+    /// must end on the last buffered line so later input observes option changes.
+    fn read_buffered_source_unit(
+        &self,
+        reader: &mut impl BufRead,
+    ) -> std::io::Result<Option<(brush_parser::ast::Program, usize)>> {
+        use brush_parser::ast::SourceLocation as _;
+
+        let bytes = reader.fill_buf()?;
+        if bytes.len() < MIN_SOURCE_LOOKAHEAD || !bytes.ends_with(b"\n") {
+            return Ok(None);
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Ok(None);
+        };
+        let Some(Ok(program)) = self.parse_input_unit(text) else {
+            return Ok(None);
+        };
+        let count = text.lines().count();
+        if let [command] = program.complete_commands.as_slice()
+            && command
+                .location()
+                .is_some_and(|span| span.end.line == count)
+        {
+            let consumed = bytes.len();
+            reader.consume(consumed);
+            return Ok(Some((program, count)));
+        }
+        Ok(None)
     }
 
     /// Executes the given string as a shell program, returning the resulting exit status.
@@ -295,8 +364,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // A toggle can affect later physical lines. Treat the whole -c string
         // as one input for -t regardless of how it is read.
         let result = if self.options.print_shell_input_lines || command.contains('\n') {
-            self.run_input_units(command.as_bytes(), &source_info, &params, false)
-                .await
+            self.run_input_units(
+                command.as_bytes(),
+                &source_info,
+                &params,
+                InputKind::CommandString,
+            )
+            .await
         } else {
             self.run_string(command, &source_info, &params).await
         };
@@ -408,4 +482,30 @@ const fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
         result.next_control_flow = ExecutionControlFlow::Normal;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn source_lookahead_does_not_consume_later_input() -> std::io::Result<()> {
+        let shell: crate::Shell = crate::Shell::default();
+        let comment = " ".repeat(MIN_SOURCE_LOOKAHEAD);
+        let unit = format!("{{\n  #{comment}\n  :\n}}\n");
+        let mut reader = std::io::Cursor::new(&unit);
+        assert_eq!(
+            shell
+                .read_buffered_source_unit(&mut reader)?
+                .map(|(_, lines)| lines),
+            Some(4)
+        );
+        for tail in ["# later input\n", ": later command\n", "if\n"] {
+            let mut reader = std::io::Cursor::new(format!("{unit}{tail}"));
+            assert!(shell.read_buffered_source_unit(&mut reader)?.is_none());
+            assert_eq!(reader.position(), 0);
+        }
+        Ok(())
+    }
 }
