@@ -54,6 +54,8 @@ impl reedline::EditMode for MutableEditMode {
 pub(crate) struct UpdatableBindings {
     bindings: reedline::Keybindings,
     edit_mode: Box<dyn reedline::EditMode>,
+    /// Whether a native navigation key may have recalled the current line.
+    native_history: bool,
     /// Trie for raw byte sequences. Supports both exact lookups and prefix matching
     /// during macro resolution.
     raw_mappings: Trie<Vec<u8>, interfaces::KeyAction>,
@@ -69,6 +71,7 @@ impl UpdatableBindings {
         Self {
             bindings,
             edit_mode,
+            native_history: false,
             raw_mappings: Trie::new(),
             macros: HashMap::new(),
         }
@@ -87,7 +90,41 @@ impl UpdatableBindings {
 
 impl reedline::EditMode for UpdatableBindings {
     fn parse_event(&mut self, event: reedline::ReedlineRawEvent) -> reedline::ReedlineEvent {
-        self.edit_mode.parse_event(event)
+        use reedline::{EditCommand, ReedlineEvent};
+
+        let event = self.edit_mode.parse_event(event);
+        if let ReedlineEvent::ExecuteHostCommand(command) = &event
+            && let HostCommand::SearchHistory(direction, _) = HostCommand::decode(command)
+        {
+            return HostCommand::SearchHistory(direction, self.native_history).into_event();
+        }
+
+        if is_history_navigation(&event) {
+            self.native_history = true;
+        } else {
+            match &event {
+                ReedlineEvent::Edit(commands) => {
+                    // Moving within a recalled line just changes the search prefix.
+                    self.native_history &= commands.iter().all(|command| {
+                        matches!(
+                            command,
+                            EditCommand::MoveLeft { .. }
+                                | EditCommand::MoveRight { .. }
+                                | EditCommand::MoveToStart { .. }
+                                | EditCommand::MoveToEnd { .. }
+                                | EditCommand::MoveToLineStart { .. }
+                                | EditCommand::MoveToLineEnd { .. }
+                        )
+                    });
+                }
+                ReedlineEvent::Enter | ReedlineEvent::Submit | ReedlineEvent::CtrlC => {
+                    self.native_history = false;
+                }
+                _ => {}
+            }
+        }
+
+        event
     }
 
     fn edit_mode(&self) -> reedline::PromptEditMode {
@@ -381,11 +418,62 @@ fn translate_key_sequence_to_reedline(
     Some((modifiers, key_code))
 }
 
+fn is_history_navigation(event: &reedline::ReedlineEvent) -> bool {
+    use reedline::ReedlineEvent;
+    match event {
+        ReedlineEvent::Up
+        | ReedlineEvent::Down
+        | ReedlineEvent::PreviousHistory
+        | ReedlineEvent::NextHistory => true,
+        ReedlineEvent::UntilFound(events) => events.iter().any(is_history_navigation),
+        _ => false,
+    }
+}
+
+/// Events that Reedline hands back to the host while editing a line.
+pub(super) enum HostCommand<'a> {
+    Shell(&'a str),
+    SearchHistory(reedline::SearchDirection, bool),
+}
+
+impl<'a> HostCommand<'a> {
+    pub(super) fn decode(command: &'a str) -> Self {
+        match command {
+            "history-backward" => Self::SearchHistory(reedline::SearchDirection::Backward, false),
+            "history-forward" => Self::SearchHistory(reedline::SearchDirection::Forward, false),
+            "history-backward-recalled" => {
+                Self::SearchHistory(reedline::SearchDirection::Backward, true)
+            }
+            "history-forward-recalled" => {
+                Self::SearchHistory(reedline::SearchDirection::Forward, true)
+            }
+            _ => Self::Shell(command.strip_prefix("shell:").unwrap_or(command)),
+        }
+    }
+
+    fn into_event(self) -> reedline::ReedlineEvent {
+        let command = match self {
+            Self::Shell(command) => format!("shell:{command}"),
+            Self::SearchHistory(reedline::SearchDirection::Backward, false) => {
+                "history-backward".into()
+            }
+            Self::SearchHistory(reedline::SearchDirection::Forward, false) => {
+                "history-forward".into()
+            }
+            Self::SearchHistory(reedline::SearchDirection::Backward, true) => {
+                "history-backward-recalled".into()
+            }
+            Self::SearchHistory(reedline::SearchDirection::Forward, true) => {
+                "history-forward-recalled".into()
+            }
+        };
+        reedline::ReedlineEvent::ExecuteHostCommand(command)
+    }
+}
+
 fn translate_action_to_reedline_event(action: &KeyAction) -> Option<reedline::ReedlineEvent> {
     match action {
-        KeyAction::ShellCommand(cmd) => {
-            Some(reedline::ReedlineEvent::ExecuteHostCommand(cmd.to_owned()))
-        }
+        KeyAction::ShellCommand(cmd) => Some(HostCommand::Shell(cmd).into_event()),
         KeyAction::DoInputFunction(func) => translate_input_function_to_reedline_event(func),
         KeyAction::Sequence(actions) => {
             // Convert each action in the sequence to a reedline event.
@@ -451,7 +539,13 @@ fn translate_input_function_to_reedline_event(
         InputFunction::Undo => Some(ReedlineEvent::Edit(vec![EditCommand::Undo])),
         InputFunction::ClearScreen => Some(ReedlineEvent::ClearScreen),
         InputFunction::AcceptLine => Some(ReedlineEvent::Enter),
-        InputFunction::HistorySearchBackward => Some(ReedlineEvent::SearchHistory),
+        InputFunction::ReverseSearchHistory => Some(ReedlineEvent::SearchHistory),
+        InputFunction::HistorySearchBackward => Some(
+            HostCommand::SearchHistory(reedline::SearchDirection::Backward, false).into_event(),
+        ),
+        InputFunction::HistorySearchForward => {
+            Some(HostCommand::SearchHistory(reedline::SearchDirection::Forward, false).into_event())
+        }
         InputFunction::RedrawCurrentLine => Some(ReedlineEvent::Repaint),
         InputFunction::Complete => Some(ReedlineEvent::Edit(vec![EditCommand::Complete])),
         InputFunction::BrushAcceptHint => Some(ReedlineEvent::HistoryHintComplete),
@@ -617,7 +711,7 @@ fn translate_reedline_event_to_action(event: &reedline::ReedlineEvent) -> Option
             Some(KeyAction::DoInputFunction(InputFunction::NextScreenLine))
         }
         reedline::ReedlineEvent::SearchHistory => Some(KeyAction::DoInputFunction(
-            InputFunction::HistorySearchBackward,
+            InputFunction::ReverseSearchHistory,
         )),
         reedline::ReedlineEvent::Repaint => {
             Some(KeyAction::DoInputFunction(InputFunction::RedrawCurrentLine))
@@ -683,9 +777,15 @@ fn translate_reedline_event_to_action(event: &reedline::ReedlineEvent) -> Option
                 None
             }
         }
-        reedline::ReedlineEvent::ExecuteHostCommand(cmd) => {
-            Some(KeyAction::ShellCommand(cmd.to_owned()))
-        }
+        reedline::ReedlineEvent::ExecuteHostCommand(cmd) => Some(match HostCommand::decode(cmd) {
+            HostCommand::Shell(cmd) => KeyAction::ShellCommand(cmd.to_owned()),
+            HostCommand::SearchHistory(reedline::SearchDirection::Backward, _) => {
+                KeyAction::DoInputFunction(InputFunction::HistorySearchBackward)
+            }
+            HostCommand::SearchHistory(reedline::SearchDirection::Forward, _) => {
+                KeyAction::DoInputFunction(InputFunction::HistorySearchForward)
+            }
+        }),
         evt => {
             // TODO(input): Handle more?
             tracing::debug!(target: trace_categories::INPUT, "unhandled event: {evt:?}");
