@@ -223,6 +223,148 @@ cases:
     env:
       HISTFILE: ""
 
+  - name: "history -n skips this session's entries after history -a"
+    args:
+      - "-o"
+      - "history"
+      - "-c"
+      - |
+        history -s local-entry
+        history -a
+        history -n
+        history
+        cat "$HISTFILE"
+        unset HISTFILE
+    env:
+      HISTFILE: "history-file.txt"
+
+  - name: "history -a and -n agree on a named file in the shell directory"
+    args:
+      - "-c"
+      - |
+        mkdir nested
+        cd nested
+        history -s local-entry
+        history -a records
+        history -n records
+        history
+        cat records
+    env:
+      HISTFILE: ""
+
+  - name: "history -n uses the startup read position with a prompt hook"
+    pty: true
+    ignore_stdout: true # Prompt and input echo differ.
+    env:
+      HISTFILE: "history-file.txt"
+      HISTCONTROL: "ignorespace"
+    test_files:
+      - path: "history-file.txt"
+        contents: |
+          from-startup
+    # Compare the prompt hook's file writes before the shell's exit-time save.
+    stdin: |
+      #expect-prompt
+       PROMPT_COMMAND='history -a; history -n'
+      #send:Enter
+      #expect-prompt
+      : typed-once
+      #send:Enter
+      #expect-prompt
+       printf '%s\n' from-another-writer >> "$HISTFILE"
+      #send:Enter
+      #expect-prompt
+       unset PROMPT_COMMAND HISTFILE; history >snapshot
+      #send:Enter
+      #expect-prompt
+      #send:Ctrl+D
+
+  - name: "history -n preserves the consumed position after history -c"
+    args:
+      - "-c"
+      - |
+        history -r records
+        history -c
+        printf '%s\n' first-new second-new >>records
+        history -n records
+        history -n records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: "one\n\ntwo\n"
+
+  - name: "history -n carries the consumed line count across named files"
+    args: ["-c", "history -n first; history -n shorter; history -n last; history"]
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "first"
+        contents: "one\n\ntwo\n"
+      - path: "shorter"
+        contents: "short-one\nshort-two\n"
+      - path: "last"
+        contents: "last-one\nlast-two\nlast-three\nlast-four\n"
+
+  - name: "history -n waits for a partial line and handles truncation"
+    args:
+      - "-c"
+      - |
+        history -n records
+        printf '%s\n' '-complete' >>records
+        history -n records
+        printf '%s\n' shorter >records
+        history -n records
+        printf '%s\n' new-tail >>records
+        history -n records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: "one\npartial"
+
+  - name: "history -n starts at the beginning after a history file read fails"
+    args:
+      - "-c"
+      - |
+        history -n first
+        history -n missing
+        echo "status=$?"
+        history -n last
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "first"
+        contents: "one\ntwo\n"
+      - path: "last"
+        contents: "last-one\nlast-two\nlast-three\n"
+
+  - name: "history -a with no new entries leaves an absent file alone"
+    args: ["-c", "history -a missing; echo status=$?; test ! -e missing"]
+    env:
+      HISTFILE: ""
+
+  - name: "history -a and -n report an empty filename or HISTFILE"
+    args:
+      - "-c"
+      - |
+        for option in -a -n; do
+          history "$option" '' 2>diagnostic
+          echo "status=$?"
+          grep -q 'empty filename' diagnostic
+          echo "diagnostic=$?"
+          history "$option" 2>diagnostic
+          echo "status=$?"
+          grep -q 'HISTFILE: parameter null or not set' diagnostic
+          echo "diagnostic=$?"
+        done
+        rm diagnostic
+    env:
+      HISTFILE: ""
+
   - name: "history -w with explicit file"
     args: ["-o", "history"]
     env:

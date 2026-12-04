@@ -129,44 +129,11 @@ impl HistoryCommand {
             return Ok(ExecutionResult::success());
         }
 
-        if self.append_session_to_file {
-            if let Some(file_path) = self.history_file_path(config) {
-                history.flush(
-                    file_path,
-                    true,                         /* append? */
-                    true,                         /* unsaved items only */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
-            }
-
-            return Ok(ExecutionResult::success());
-        }
-
-        if self.append_rest_of_file_to_session {
-            return error::unimp("history -n is not yet implemented");
-        }
-
-        if self.append_file_to_session {
-            let path = match self.history_file_path(config) {
-                Some(path) if path.as_os_str().is_empty() => Err("empty filename"),
-                Some(path) => Ok(path),
-                None => Err("HISTFILE: parameter null or not set"),
-            };
-            return match path {
-                Ok(path) => match history.append_from_file(&config.working_dir.join(path)) {
-                    Ok(()) => Ok(ExecutionResult::success()),
-                    Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
-                    Err(err) => Err(err),
-                },
-                Err(diagnostic) => {
-                    writeln!(stderr, "history: {diagnostic}")?;
-                    Ok(if config.interactive {
-                        ExecutionResult::success()
-                    } else {
-                        ExecutionResult::general_error()
-                    })
-                }
-            };
+        if self.append_session_to_file
+            || self.append_rest_of_file_to_session
+            || self.append_file_to_session
+        {
+            return self.update_history_file(history, config, stderr);
         }
 
         if self.write_session_to_file {
@@ -201,6 +168,47 @@ impl HistoryCommand {
         display_history(history, config, max_entries, stdout, stderr)?;
 
         Ok(ExecutionResult::success())
+    }
+
+    fn update_history_file(
+        &self,
+        history: &mut history::History,
+        config: &HistoryConfig,
+        mut stderr: impl Write,
+    ) -> Result<ExecutionResult, brush_core::Error> {
+        let file = self.history_file_path(config);
+        let Some(file) = file.filter(|path| !path.as_os_str().is_empty()) else {
+            let diagnostic = if file.is_some() {
+                "empty filename"
+            } else {
+                "HISTFILE: parameter null or not set"
+            };
+            writeln!(stderr, "history: {diagnostic}")?;
+            return Ok(if config.interactive {
+                ExecutionResult::success()
+            } else {
+                ExecutionResult::general_error()
+            });
+        };
+
+        let path = config.working_dir.join(file);
+        let result = if self.append_session_to_file {
+            history.flush(
+                path,
+                true,                         /* append? */
+                true,                         /* unsaved items only */
+                config.time_format.is_some(), /* write timestamps? */
+            )
+        } else if self.append_rest_of_file_to_session {
+            history.append_new_from_file(&path)
+        } else {
+            history.append_from_file(&path)
+        };
+        match result {
+            Ok(()) => Ok(ExecutionResult::success()),
+            Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
+            Err(err) => Err(err),
+        }
     }
 
     /// The file named by the first argument, or else the shell's history file.

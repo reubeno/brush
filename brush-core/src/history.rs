@@ -49,6 +49,8 @@ impl History {
         Self::import_lines(reader, Some(skip_lines))
     }
 
+    // File reads use Bash's newline and timestamp boundaries. Stream imports
+    // retain the existing format accepted by the public `import` method.
     fn import_lines(reader: impl Read, file_skip: Option<usize>) -> Result<Self, error::Error> {
         let mut history = Self::default();
         let read_time = ItemTimestamp::now();
@@ -123,16 +125,36 @@ impl History {
     /// Appends the entries in a history file to this list, preserving their timestamps.
     /// The imported entries are already on disk and won't be saved again by an append.
     pub fn append_from_file(&mut self, path: &Path) -> Result<(), error::Error> {
-        let file = std::fs::File::open(path)?;
-        if file.metadata()?.len() > MAX_HISTORY_FILE_SIZE {
-            return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
-        }
-        let imported = Self::import_file(file, 0)?;
+        self.append_file_lines(path, 0)
+    }
+
+    /// Appends lines beyond the session's saved read position, as with `history -n`.
+    ///
+    /// The line count carries across file names. Reading a shorter file sets the
+    /// position to its end, even if no entries were imported.
+    pub fn append_new_from_file(&mut self, path: &Path) -> Result<(), error::Error> {
+        self.append_file_lines(path, self.file_lines_read)
+    }
+
+    fn append_file_lines(&mut self, path: &Path, skip_lines: usize) -> Result<(), error::Error> {
+        let imported = Self::read_file(path, skip_lines).inspect_err(|err| {
+            if err.as_io_error().is_some() {
+                self.file_lines_read = 0;
+            }
+        })?;
         for item in imported.iter().cloned() {
             self.add(item)?;
         }
         self.file_lines_read = imported.file_lines_read;
         Ok(())
+    }
+
+    fn read_file(path: &Path, skip_lines: usize) -> Result<Self, error::Error> {
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() > MAX_HISTORY_FILE_SIZE {
+            return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
+        }
+        Self::import_file(file, skip_lines)
     }
 
     /// Tries to retrieve a history item by its unique identifier. Returns `None` if no item is
@@ -258,6 +280,16 @@ impl History {
         unsaved_items_only: bool,
         write_timestamps: bool,
     ) -> Result<(), error::Error> {
+        let mut entries = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !unsaved_items_only || item.dirty)
+            .peekable();
+        if append && unsaved_items_only && entries.peek().is_none() {
+            return Ok(());
+        }
+
         // Open the file
         let mut file_options = std::fs::File::options();
 
@@ -271,11 +303,7 @@ impl History {
             std::io::BufWriter::new(file_options.create(true).open(history_file_path.as_ref())?);
 
         let mut written = Vec::new();
-        for (index, item) in self.items.iter().enumerate() {
-            if unsaved_items_only && !item.dirty {
-                continue;
-            }
-
+        for (index, item) in entries {
             if write_timestamps && let Some(timestamp) = item.timestamp {
                 writeln!(file, "#{}", timestamp.as_unix_seconds())?;
             }
@@ -291,6 +319,11 @@ impl History {
         // stay unsaved, so a later flush retries them.
         file.into_inner()
             .map_err(std::io::IntoInnerError::into_error)?;
+        if append {
+            // Like Bash's history -a, advance by the session entries written.
+            // A subsequent -n can then skip them in the usual single-session case.
+            self.file_lines_read = self.file_lines_read.saturating_add(written.len());
+        }
         for index in written {
             if let Some(item) = self.items.get_mut(index) {
                 item.dirty = false;
