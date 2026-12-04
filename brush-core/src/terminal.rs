@@ -1,6 +1,31 @@
 //! Terminal control utilities.
 
 use crate::{error, openfiles, sys};
+use std::sync::atomic::{AtomicI32, Ordering};
+
+static FOREGROUND_JOB: AtomicI32 = AtomicI32::new(0);
+
+/// Returns the job group being waited on after the terminal has been revoked.
+#[doc(hidden)]
+pub fn foreground_job_group() -> Option<i32> {
+    let group = FOREGROUND_JOB.load(Ordering::Acquire);
+    (group > 0).then_some(group)
+}
+
+pub(crate) struct ForegroundJob(i32);
+
+impl ForegroundJob {
+    pub(crate) fn track(group: Option<i32>) -> Option<Self> {
+        let group = group.filter(|&group| group > 0)?;
+        Some(Self(FOREGROUND_JOB.swap(group, Ordering::AcqRel)))
+    }
+}
+
+impl Drop for ForegroundJob {
+    fn drop(&mut self) {
+        FOREGROUND_JOB.store(self.0, Ordering::Release);
+    }
+}
 
 /// Encapsulates the state of a controlled terminal.
 pub struct TerminalControl {
