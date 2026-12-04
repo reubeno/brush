@@ -405,6 +405,7 @@ async fn run_in_shell(
     // a script named among them is *not* run), or nothing to run was specified.
     } else if read_commands_from_stdin {
         brush_interactive::InteractiveShell::new(shell_ref, input_backend, &interactive_options)?
+            .with_terminal_hangup()
             .run_interactively()
             .await?;
 

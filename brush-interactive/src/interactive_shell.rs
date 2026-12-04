@@ -62,7 +62,9 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brush_core::ShellExtension
     /// Terminal integration utility; inert if integration is off or unsupported.
     terminal_integration: crate::term_integration::TerminalIntegration,
     /// Terminal-control guard, held for the lifetime of the interactive shell.
-    _terminal_control: Option<brush_core::terminal::TerminalControl>,
+    terminal_control: Option<brush_core::terminal::TerminalControl>,
+    /// Whether this standalone session owns process signal handling.
+    handle_terminal_hangup: bool,
     /// Options.
     options: InteractiveOptions,
 }
@@ -102,9 +104,20 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             shell: shell.clone(),
             input,
             terminal_integration,
-            _terminal_control: terminal_control,
+            terminal_control,
+            handle_terminal_hangup: false,
             options: options.clone(),
         })
+    }
+
+    /// Enables orderly shutdown and history saving on hangup of the native terminal.
+    ///
+    /// Standalone shells that own process signal handling can enable this on Unix.
+    /// Embedders can leave signal handling with their host process.
+    #[must_use]
+    pub const fn with_terminal_hangup(mut self) -> Self {
+        self.handle_terminal_hangup = true;
+        self
     }
 
     /// Runs the interactive shell loop, reading commands from standard input and writing
@@ -114,6 +127,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let mut shell = self.shell.lock().await;
 
         let mut announce_exit = shell.options().interactive;
+        let watch_terminal =
+            self.handle_terminal_hangup && announce_exit && self.terminal_control.is_some();
+        let _hangup = crate::hangup::watch(watch_terminal)?;
 
         shell.start_interactive_session()?;
 
@@ -122,10 +138,16 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // Run commands until the shell exits or input ends. The loop yields its result
         // rather than returning early on an error, so that the session still ends below.
         let looped = loop {
+            if crate::hangup::requested() {
+                break Ok(());
+            }
             let result = match self.run_interactively_once().await {
                 Ok(result) => result,
                 Err(err) => break Err(err),
             };
+            if crate::hangup::requested() {
+                break Ok(());
+            }
             match result {
                 InteractiveExecutionResult::Executed(result) if result.is_exit() => {
                     break Ok(());
@@ -162,11 +184,18 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // End the session whether or not the loop failed. If both failed, the loop's error
         // is the one to report.
         let ended = shell.end_interactive_session();
-        looped?;
-        ended?;
+        let hung_up = crate::hangup::requested();
+        if hung_up {
+            // A closed terminal can make input, terminal restoration, or the EXIT
+            // trap fail. None of those errors should keep history from being saved.
+            let _ = shell.on_exit().await;
+        } else {
+            looped?;
+            ended?;
 
-        if announce_exit {
-            writeln!(shell.stderr(), "exit")?;
+            if announce_exit {
+                writeln!(shell.stderr(), "exit")?;
+            }
         }
 
         if let Err(e) = shell.save_history() {
@@ -175,8 +204,12 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             tracing::debug!("couldn't save history: {e}");
         }
 
-        // Give the shell an opportunity to perform any on-exit operations.
-        shell.on_exit().await?;
+        if hung_up {
+            // Report 128 + SIGHUP after history and exit handling complete.
+            shell.set_last_exit_status(129);
+        } else {
+            shell.on_exit().await?;
+        }
 
         drop(shell);
 
