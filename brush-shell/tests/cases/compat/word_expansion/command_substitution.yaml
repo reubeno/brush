@@ -402,9 +402,102 @@ cases:
       echo "${#v}"
 
   - name: "Function substitution"
-    known_failure: true # TODO(expansion): #931: ${ cmd; } (bash 5.3) is not implemented
+    min_oracle_version: "5.3"
     stdin: |
       ${ false; }
       echo "rc=$?"
       x=${ echo hi; }
       echo "x=$x"
+
+  - name: "A standalone empty current-shell substitution keeps the command status"
+    min_oracle_version: "5.3"
+    stdin: |
+      ${ false; }
+      printf 'status=%s\n' "$?"
+      ${ true; }
+      printf 'status=%s\n' "$?"
+
+  - name: "Current-shell substitution preserves state and separates REPLY from stdout"
+    min_oracle_version: "5.3"
+    stdin: |
+      x=original
+      saved=${ x=changed; printf 'one\n\n'; }
+      printf '%s:%s\n' "$x" "$saved"
+      REPLY=outer
+      saved=${| printf 'uncaptured\n'; test -z "${REPLY+x}" || exit 9; REPLY=$'two\n\n'; }
+      printf '<%s>:%s\n' "$saved" "$REPLY"
+      saved=${| REPLY="${ printf nested; }"; }
+      printf '%s\n' "$saved"
+      saved=${| false; }
+      printf '%s:<%s>\n' "$?" "$saved"
+
+  - name: "Current-shell substitution recognizes grouped quoted and embedded braces"
+    min_oracle_version: "5.3"
+    stdin: |
+      value="${ { printf '%s' '}' a}b; }; }tail"
+      printf '%s\n' "$value"
+      value="${|REPLY=x; }"
+      printf '%s\n' "$value"
+
+  - name: "Current-shell substitution owns locals and return but not positional parameters"
+    min_oracle_version: "5.3"
+    stdin: |
+      value=global
+      run() {
+        result=${ local value=temporary; set -- after; printf '%s' "$value"; return 7; printf unreachable; }
+        printf '%s:%s:%s:%s\n' "$?" "$result" "$value" "$1"
+      }
+      run before
+      result=${| local value=hidden; REPLY=$value; return 4; }
+      printf '%s:%s:%s\n' "$?" "$result" "$value"
+
+  - name: "Current-shell substitution propagates explicit script exit"
+    min_oracle_version: "5.3"
+    stdin: |
+      printf 'before\n'
+      value=${ exit 7; }
+      printf 'unreachable\n'
+
+  - name: "Current-shell substitution propagates loop control"
+    min_oracle_version: "5.3"
+    stdin: |
+      for item in one two; do
+        printf '%s-before\n' "$item"
+        value=${ if test "$item" = one; then continue; else break; fi; }
+        printf 'unreachable\n'
+      done
+      printf 'after\n'
+
+  - name: "Current-shell substitution accepts nested conditional groups and heredocs"
+    min_oracle_version: "5.3"
+    stdin: |
+      printf '%s\n' "${ if { true; }; then { printf group; }; fi; }"
+      printf '%s\n' "${ case '}' in (\}) printf matched ;; esac; }tail"
+      printf '%s\n' "${
+        cat <<'END'
+      }
+      END
+      }"
+
+  - name: "Current-shell substitution rejects a missing list terminator"
+    min_oracle_version: "5.3"
+    ignore_stderr: true # Exact syntax wording differs.
+    stdin: |
+      printf '%s\n' "${ printf missing }"
+      printf 'unreachable\n'
+
+  - name: "Current-shell syntax leaves parameter expansion unchanged"
+    min_oracle_version: "5.3"
+    stdin: |
+      value=abc
+      printf '%s:%s:%s:%s\n' "${value}" "${#value}" "${value: 1}" "${missing:-fallback}"
+
+  - name: "Current-shell substitution accepts function definitions"
+    min_oracle_version: "5.3"
+    stdin: |
+      printf '<%s>\n' "${ f-name() { printf posix-form; }; f-name; }"
+      printf '<%s>\n' "${ function g { printf keyword; }; g; }"
+      printf '<%s>\n' "${ function h()
+        { { printf nested; }; }
+        h
+      }"

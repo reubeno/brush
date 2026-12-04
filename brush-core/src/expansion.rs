@@ -1250,6 +1250,30 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             brush_parser::word::WordPiece::ParameterExpansion(p) => {
                 self.expand_parameter_expr(p, context).await?
             }
+            brush_parser::word::WordPiece::CurrentShellCommandSubstitution { command, reply } => {
+                let mut output = if self.disable_command_substitutions {
+                    String::new()
+                } else {
+                    commands::invoke_command_in_current_shell(
+                        self.shell,
+                        self.params,
+                        command,
+                        reply,
+                    )
+                    .await?
+                };
+                if !reply {
+                    if output.contains('\0') {
+                        writeln!(
+                            self.params.stderr(self.shell),
+                            "warning: command substitution: ignored null byte in input",
+                        )?;
+                        output.retain(|c| c != '\0');
+                    }
+                    output.truncate(output.trim_end_matches('\n').len());
+                }
+                Expansion::from(ExpansionPiece::Splittable(output))
+            }
             brush_parser::word::WordPiece::BackquotedCommandSubstitution(s)
             | brush_parser::word::WordPiece::CommandSubstitution(s) => {
                 let mut cmd_output = if !self.disable_command_substitutions {

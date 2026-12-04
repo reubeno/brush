@@ -52,6 +52,7 @@ pub(crate) async fn expand_prompt(
             // and shown as it was before this expansion. It's done here, not in the callers,
             // because every prompt (PS0-PS2, PS4, `${x@P}`) wants it and only here is the
             // unexpanded text at hand.
+            Err(err) if err.expansion_control_flow().is_some() => return Err(err),
             Err(err) => {
                 let _ = shell.display_error(&mut params.stderr(shell), &err);
             }
