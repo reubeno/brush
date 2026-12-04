@@ -595,6 +595,19 @@ async fn wait_for_pipeline_processes_and_update_status(
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
     let mut result = ExecutionResult::success();
+    // Keep the process group available to interactive hangup handling even
+    // after closing the terminal makes tcgetpgrp fail.
+    let _foreground = if shell.options().interactive && !shell.is_subshell() {
+        crate::terminal::ForegroundJob::track(process_spawn_results.iter().find_map(|stage| {
+            if let ExecutionSpawnResult::StartedProcess(child) = stage {
+                child.pgid()
+            } else {
+                None
+            }
+        }))
+    } else {
+        None
+    };
     let mut stopped_children = vec![];
     let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
 

@@ -59,6 +59,10 @@ impl MinimalInputBackend {
 
             // Nothing more is coming; run what we have and let the parser complain if
             // it's still incomplete.
+            #[cfg(unix)]
+            if prompt.is_some() && !crate::hangup::wait_for_stdin()? {
+                return Ok(ReadResult::Eof);
+            }
             let Some(line) = Self::read_input_line(reader)? else {
                 break;
             };
