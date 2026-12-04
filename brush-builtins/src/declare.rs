@@ -124,7 +124,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand {
             _ => DeclareVerb::Declare,
         };
 
-        if matches!(verb, DeclareVerb::Local) && !context.shell.in_function() {
+        if matches!(verb, DeclareVerb::Local) && !context.shell.has_local_variable_scope() {
             writeln!(context.stderr(), "can only be used in a function")?;
             return Ok(ExecutionResult::general_error());
         }
@@ -258,7 +258,7 @@ impl DeclareCommand {
     ) -> Result<bool, brush_core::Error> {
         let create_var_local = matches!(verb, DeclareVerb::Local)
             || (matches!(verb, DeclareVerb::Declare)
-                && context.shell.in_function()
+                && context.shell.has_local_variable_scope()
                 && !self.create_global);
 
         if (self.function_names_or_defs_only || self.function_names_only)
