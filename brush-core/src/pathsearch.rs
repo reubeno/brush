@@ -155,6 +155,33 @@ where
     first_non_executable
 }
 
+/// Searches the provided directories for a regular file with the given name, as the `source`
+/// builtin does. Unlike [`search_for_executable`], the file need not be executable.
+///
+/// Returns the first match in search order, in the form it was searched for: joined onto its
+/// directory entry, which may be relative. Directories and files that can't be read are skipped. A directory entry is
+/// resolved against `working_dir` when it is relative.
+///
+/// # Arguments
+///
+/// * `paths` - An iterator over the directories to search.
+/// * `filename` - The name of the file to search for.
+/// * `working_dir` - The directory that relative entries in `paths` are relative to.
+pub fn search_for_file<P, PI, N>(paths: P, filename: N, working_dir: &Path) -> Option<PathBuf>
+where
+    P: IntoIterator<Item = PI>,
+    PI: AsRef<Path>,
+    N: AsRef<Path>,
+{
+    paths.into_iter().find_map(|dir| {
+        let path = dir.as_ref().join(filename.as_ref());
+        let full_path = working_dir.join(&path);
+        // A file that can't be opened for reading is skipped, as the shell does, so that a
+        // later match (or the working-directory fallback) can still be used.
+        (full_path.is_file() && std::fs::File::open(&full_path).is_ok()).then_some(path)
+    })
+}
+
 pub(crate) fn search_for_executable_with_prefix<P, PI>(
     paths: P,
     filename_prefix: &str,
@@ -204,6 +231,54 @@ mod tests {
 
         // ...and a directory is never yielded as an executable at all.
         assert_eq!(search_for_executable(paths.iter(), "prog").next(), None);
+
+        Ok(())
+    }
+
+    /// A file to be sourced need not be executable, directories are skipped, and a relative
+    /// entry is looked up from the given working directory.
+    #[test]
+    fn search_for_file_finds_non_executable_files() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        std::fs::create_dir_all(scratch.path().join("first/lib.sh"))?;
+        std::fs::create_dir_all(scratch.path().join("second"))?;
+        std::fs::write(scratch.path().join("second/lib.sh"), "")?;
+
+        let paths = [PathBuf::from("first"), PathBuf::from("second")];
+        assert_eq!(
+            search_for_file(&paths, "lib.sh", scratch.path()),
+            Some(PathBuf::from("second/lib.sh"))
+        );
+        assert_eq!(search_for_file(&paths, "missing.sh", scratch.path()), None);
+
+        Ok(())
+    }
+
+    /// A file that can't be read is skipped in favor of a later readable match.
+    #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
+    #[test]
+    fn search_for_file_skips_unreadable_files() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = tempfile::tempdir()?;
+        std::fs::create_dir_all(scratch.path().join("first"))?;
+        std::fs::create_dir_all(scratch.path().join("second"))?;
+        let unreadable = scratch.path().join("first/lib.sh");
+        std::fs::write(&unreadable, "")?;
+        std::fs::write(scratch.path().join("second/lib.sh"), "")?;
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))?;
+
+        // Root can read anything, so there is nothing to skip.
+        if std::fs::File::open(&unreadable).is_ok() {
+            return Ok(());
+        }
+
+        let paths = [PathBuf::from("first"), PathBuf::from("second")];
+        assert_eq!(
+            search_for_file(&paths, "lib.sh", scratch.path()),
+            Some(PathBuf::from("second/lib.sh"))
+        );
+        assert_eq!(search_for_file(&paths[..1], "lib.sh", scratch.path()), None);
 
         Ok(())
     }
