@@ -1226,8 +1226,8 @@ cases:
       declare -t zztr=2
       declare -rt zzboth=3
       zzplain=4
-      echo "-r:"; declare -pr | grep zz | sort
-      echo "-t:"; declare -pt | grep zz | sort
+      echo "-r:"; declare -pr | grep -E '^declare -[^ ]+ zz' | sort
+      echo "-t:"; declare -pt | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Display filtered by several attributes lists any that match"
     # A shell combines attribute filters as a union: `declare -rt` lists variables that are
@@ -1237,22 +1237,25 @@ cases:
       declare -r zzro=1
       declare -t zztr=2
       declare -rt zzboth=3
-      declare -prt | grep zz | sort
+      declare -prt | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Display is not filtered by a plus attribute option"
     stdin: |
       declare -x zzex=1
       zzplain=2
-      declare +x | grep zz | sort
+      declare +x | grep -E '^zz[^ =]*=' | sort
 
   - name: "Display is filtered by -X, not +X, when both are given"
+    # Give PWD the fixture prefix to exercise filtering by variable name.
     stdin: |
+      mkdir zz-directory
+      cd zz-directory
       declare -x zzex=1
       declare -i zzint=2
       zzplain=3
-      declare -p -x +x | grep zz
-      declare -p +x -x | grep zz
-      declare -p -i +x | grep zz
+      declare -p -x +x | grep -E '^declare -[^ ]+ zz'
+      declare -p +x -x | grep -E '^declare -[^ ]+ zz'
+      declare -p -i +x | grep -E '^declare -[^ ]+ zz'
 
   - name: "Combining -a and -A is rejected"
     # A shell treats `-a` and `-A` together as an invalid option combination. brush accepts it and
@@ -1303,8 +1306,8 @@ cases:
       declare -A zzemptyA
       declare -a zzfull=(1)
       declare -A zzfullA=([k]=v)
-      echo "-a:"; declare -pa | grep zz | sort
-      echo "-A:"; declare -pA | grep zz | sort
+      echo "-a:"; declare -pa | grep -E '^declare -[^ ]+ zz' | sort
+      echo "-A:"; declare -pA | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Declaration diagnostics name the builtin and quote the operand"
     known_failure: true # TODO: declare improvements required
