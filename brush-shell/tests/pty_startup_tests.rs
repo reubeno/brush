@@ -61,6 +61,31 @@ fn default_backend_interactive_flag_starts_promptly() -> anyhow::Result<()> {
 
 #[cfg(feature = "minimal")]
 #[test]
+fn a_hup_trap_runs_after_the_foreground_command_with_the_pty_open() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brush_command(&["--noediting", "-i"]))?;
+    session.expect(DEFAULT_PROMPT)?;
+    // Have the job deliver HUP itself while the test keeps the PTY open.
+    // Split the output markers so the echoed command cannot satisfy an expect.
+    session.send_line(
+        r#"trap 'printf "trap-%s\n" HUP' HUP; sh -c 'kill -HUP "$PPID"; printf "child-%s\n" finished'; printf "next-%s\n" command"#,
+    )?;
+    session
+        .expect("child-finished\r\n")
+        .context("waiting for the foreground child")?;
+    session
+        .expect("trap-HUP\r\n")
+        .context("waiting for the deferred trap")?;
+    session
+        .expect("next-command\r\n")
+        .context("waiting for the next command")?;
+    session.expect(DEFAULT_PROMPT)?;
+    session.send_line("exit")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[cfg(feature = "minimal")]
+#[test]
 fn noediting_reads_commands_without_starting_the_terminal_editor() -> anyhow::Result<()> {
     let mut session = spawn_shell(brush_command(&["--noediting", "-i"]))?;
     // Answering a cursor-position query would let the editor reach the prompt
