@@ -41,14 +41,14 @@ cases:
       n=0; trap 'n=$((n + 1)); [ $n -lt 20 ] && kill -USR1 $$' USR1; kill -USR1 $$; echo "n=$n"
 
   - name: "trapped signal interrupts wait"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo got' USR1
-      sleep 3 &
-      sh -c 'sleep 0.3; kill -USR1 $PPID' &
+      sleep 1 &
+      sh -c 'sleep 0.2; kill -USR1 "$PPID"' &
       wait %1
       echo "wait=$?"
-      kill %1
+      # Reap the background job without depending on kill's job-spec handling.
+      wait %1
       echo done
 
   # The process substitution signals the shell while `read` waits for its line.
@@ -197,18 +197,39 @@ cases:
       echo "after=$?"
 
   - name: "INT trap runs though the program handled SIGINT"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo int-trap' INT
       sh -c 'trap "" INT; sleep 0.1; kill -INT $PPID; echo child-done'
       echo "after=$?"
 
   - name: "INT trap runs when the program died of SIGINT"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo int-trap' INT
       sh -c 'kill -INT $PPID; kill -INT $$'
       echo "after=$?"
+
+  - name: "INT trap catches a child that signals its parent and exits immediately"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' INT
+      sh -c 'kill -INT "$PPID"; echo child-done'
+      printf 'after=%s\n' "$?"
+
+  - name: "a numeric exit 130 alone does not invoke an INT trap"
+    stdin: |
+      trap 'echo unexpected' INT
+      sh -c 'exit 130'
+      printf 'after=%s\n' "$?"
+
+  - name: "INT interrupts wait while leaving the job waitable"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' INT
+      sh -c 'n=0; while [ ! -e "$1/release" ] && [ "$n" -lt 100 ]; do n=$((n + 1)); sleep .02; done; exit 7' worker "$PWD" &
+      sh -c 'sleep .1; kill -INT "$PPID"' &
+      wait %1
+      printf 'interrupted=%s\n' "$?"
+      : >release
+      wait %1
+      printf 'completed=%s\n' "$?"
 
   - name: "Programs inherit an ignored SIGINT after the shell first waits for one"
     skip: true # TODO(signals): flaky; tokio's SIGINT listener replaces the inherited ignore, but a wait for a program sets it up only once its select! polls it (in random order), so the ignore survives when the first program has already exited
@@ -227,7 +248,6 @@ cases:
   # runs once the subshell is done. (Untrapped, a non-interactive shell dies of a SIGINT
   # that arrives before it begins to wait.)
   - name: "signal sent to the shell isn't the subshell's"
-    known_failure: true # TODO(signals): a subshell shares its parent's signals
     stdin: |
       trap 'echo T' INT
       ( trap 'echo sub-int' INT; kill -INT $$; echo sub-after )
@@ -525,7 +545,6 @@ cases:
       #send:Ctrl+D
 
   - name: "INT trap runs and the loop goes on"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     pty: true
     ignore_stdout: true
     ignore_whitespace: true
@@ -609,3 +628,10 @@ cases:
       #expect:S[130]
       #expect-prompt
       #send:Ctrl+D
+
+  - name: "INT trap preserves the negated pipeline result and stages"
+    stdin: |
+      set -m
+      trap 'printf "trap=%s stages=%s\n" "$?" "${PIPESTATUS[*]}"' INT
+      ! sh -c 'sleep .1; kill -INT "$PPID"; exit 7'
+      printf 'after=%s stages=%s\n' "$?" "${PIPESTATUS[*]}"
