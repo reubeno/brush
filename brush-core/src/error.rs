@@ -256,6 +256,10 @@ pub enum ErrorKind {
     #[error("interrupted")]
     Interrupted,
 
+    /// A foreground interrupt ended the current input unit.
+    #[error("input interrupted")]
+    InputAbortedByInterrupt,
+
     /// Maximum function call depth was exceeded.
     #[error("maximum function call depth exceeded")]
     MaxFunctionCallDepthExceeded,
@@ -368,6 +372,7 @@ impl From<&ErrorKind> for results::ExecutionExitCode {
     fn from(value: &ErrorKind) -> Self {
         match value {
             ErrorKind::CommandNotFound(..) => Self::NotFound,
+            ErrorKind::InputAbortedByInterrupt => Self::Interrupted,
             ErrorKind::Unimplemented(..) => Self::Unimplemented,
             ErrorKind::ParseError(..) => Self::InvalidUsage,
             ErrorKind::FunctionParseError(..) => Self::InvalidUsage,
@@ -426,6 +431,17 @@ impl Error {
     /// Returns a reference to the error kind.
     pub fn kind(&self) -> &ErrorKind {
         &self.kind
+    }
+
+    /// Whether the input loop can discard the interrupted input and read the next command.
+    pub fn is_input_aborted_by_interrupt(&self) -> bool {
+        match self.kind() {
+            ErrorKind::InputAbortedByInterrupt => true,
+            ErrorKind::BuiltinError(inner, _) => (inner.as_ref() as &dyn std::error::Error)
+                .downcast_ref::<Self>()
+                .is_some_and(Self::is_input_aborted_by_interrupt),
+            _ => false,
+        }
     }
 
     /// Try to extract a reference to the underlying `std::io::Error`, if any.

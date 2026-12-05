@@ -107,7 +107,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         let mut params = params.clone();
-        params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+        params.set_process_group_policy(ProcessGroupPolicy::SameProcessGroup);
 
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
         self.enter_trap_handler(signal, Some(&handler))
