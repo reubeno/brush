@@ -396,6 +396,11 @@ impl Execute for ast::Pipeline {
             .then(timing::start_timing)
             .transpose()?;
 
+        let hangup = if shell.is_subshell() {
+            None
+        } else {
+            shell.traps().watch_process_signal("HUP")?
+        };
         let mut params = params.clone();
 
         // If this pipeline is negated, suppress errexit for commands within it
@@ -419,6 +424,21 @@ impl Execute for ast::Pipeline {
 
         // Update exit status.
         shell.set_last_exit_status(result.exit_code.into());
+
+        if result.is_normal_flow()
+            && let Some(signal) = hangup.as_ref().and_then(sys::signal::ScopedSignal::take)
+        {
+            shell.set_last_exit_status(result.exit_code.into());
+            // The trap runs at the pipeline boundary. Its own commands must
+            // not replace the pipeline statuses visible to the caller.
+            let stages = shell.last_pipeline_statuses().to_vec();
+            let trap = shell.invoke_trap_handler(signal, &params).await;
+            *shell.last_pipeline_statuses_mut() = stages;
+            let trap = trap?;
+            if !trap.is_normal_flow() {
+                return Ok(trap);
+            }
+        }
 
         // Fire the ERR trap if the pipeline failed in a non-conditional context.
         // We reuse `suppress_errexit` here because bash suppresses the ERR trap in
