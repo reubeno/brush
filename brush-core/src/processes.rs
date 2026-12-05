@@ -103,7 +103,7 @@ impl ChildProcess {
                         break Ok(ProcessWaitResult::Stopped);
                     }
                 },
-                _ = sys::signal::await_ctrl_c() => {
+                _ = sys::signal::await_child_interrupt() => {
                     // SIGINT got thrown. Handle it and continue looping. The child should
                     // have received it as well, and either handled it or ended up getting
                     // terminated (in which case we'll see the child exit).
