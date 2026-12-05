@@ -266,25 +266,29 @@ impl From<ExecutionResult> for ExecutionSpawnResult {
 impl ExecutionSpawnResult {
     /// Waits for the command to complete.
     pub async fn wait(self) -> Result<ExecutionWaitResult, error::Error> {
-        let result = match self {
+        self.wait_with_signal().await.map(|(result, _)| result)
+    }
+
+    pub(crate) async fn wait_with_signal(
+        self,
+    ) -> Result<(ExecutionWaitResult, Option<i32>), error::Error> {
+        match self {
             Self::StartedProcess(mut child) => {
-                // Wait for the process to exit or for a relevant signal, whichever happens
-                // first.
-                match child.wait().await? {
+                let (result, signal) = child.wait_with_signal().await?;
+                let result = match result {
                     processes::ProcessWaitResult::Completed(result) => {
                         ExecutionWaitResult::Completed(result)
                     }
                     processes::ProcessWaitResult::Stopped => ExecutionWaitResult::Stopped(child),
-                }
+                };
+                Ok((result, signal))
             }
-            Self::Completed(result) => ExecutionWaitResult::Completed(result),
+            Self::Completed(result) => Ok((ExecutionWaitResult::Completed(result), None)),
             Self::StartedTask(join_handle) => {
                 let result = join_handle.await?;
-                ExecutionWaitResult::Completed(result?)
+                Ok((ExecutionWaitResult::Completed(result?), None))
             }
-        };
-
-        Ok(result)
+        }
     }
 
     pub(crate) async fn poll(self) -> Result<ExecutionWaitResult, error::Error> {

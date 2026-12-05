@@ -130,14 +130,20 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let watch_terminal =
             self.handle_terminal_hangup && announce_exit && self.terminal_control.is_some();
         let hangup = crate::hangup::watch(watch_terminal, shell.traps_mut())?;
-
         shell.start_interactive_session()?;
+        let previous_check = hangup.as_ref().map(|watch| {
+            shell.traps_mut().set_foreground_hangup_checker(Some((
+                watch.signal,
+                crate::hangup::take_foreground_request,
+            )))
+        });
 
         drop(shell);
 
         // Run commands until the shell exits or input ends. The loop yields its result
         // rather than returning early on an error, so that the session still ends below.
         let mut hung_up = false;
+        let mut terminal_closed = false;
         let looped = loop {
             let outcome = if let Some(watch) = &hangup {
                 tokio::select! {
@@ -158,6 +164,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     break Ok(());
                 }
 
+                if !std::io::stdin().is_terminal() {
+                    terminal_closed = true;
+                    break Ok(());
+                }
+
                 // A trapped hangup can interrupt the editor without closing the
                 // terminal. Run the action between commands and then resume input.
                 let params = shell.default_exec_params();
@@ -170,7 +181,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     Err(error) => break Err(error.into()),
                 }
                 drop(shell);
-                if matches!(outcome, Ok(InteractiveExecutionResult::Eof)) {
+                if matches!(outcome, Ok(InteractiveExecutionResult::Eof) | Err(_)) {
                     continue;
                 }
             }
@@ -210,11 +221,29 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         };
 
         let mut shell = self.shell.lock().await;
+        if let Some(previous_check) = previous_check {
+            shell
+                .traps_mut()
+                .set_foreground_hangup_checker(previous_check);
+        }
 
+        let result =
+            Self::finish_session(&mut shell, looped, announce_exit, hung_up, terminal_closed).await;
+        drop(shell);
+        result
+    }
+
+    async fn finish_session(
+        shell: &mut brush_core::Shell<SE>,
+        looped: Result<(), ShellError>,
+        announce_exit: bool,
+        hung_up: bool,
+        terminal_closed: bool,
+    ) -> Result<(), ShellError> {
         // End the session whether or not the loop failed. If both failed, the loop's error
         // is the one to report.
         let ended = shell.end_interactive_session();
-        if hung_up {
+        if hung_up || terminal_closed {
             // A closed terminal can make input, terminal restoration, or the EXIT
             // trap fail. None of those errors should keep history from being saved.
             let _ = shell.on_exit().await;
@@ -236,11 +265,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         if hung_up {
             // Report 128 + SIGHUP after history and exit handling complete.
             shell.set_last_exit_status(129);
-        } else {
+        } else if !terminal_closed {
             shell.on_exit().await?;
         }
-
-        drop(shell);
 
         Ok(())
     }

@@ -98,6 +98,36 @@ pub(crate) fn chld_signal_listener() -> Result<FakeSignal, error::Error> {
     Ok(FakeSignal::new())
 }
 
+pub(crate) const fn interrupt_trap() -> Option<crate::traps::TrapSignal> {
+    None
+}
+
+pub(crate) struct ForegroundInterrupt;
+
+impl ForegroundInterrupt {
+    pub(crate) const fn is_watching() -> bool {
+        false
+    }
+
+    pub(crate) const fn take_for_wait() -> bool {
+        false
+    }
+
+    pub(crate) const fn suppress_async_listener() -> bool {
+        false
+    }
+
+    #[allow(clippy::unnecessary_wraps, reason = "shares the Unix signature")]
+    pub(crate) const fn watch() -> std::io::Result<Option<Self>> {
+        Ok(None)
+    }
+
+    #[allow(clippy::unused_self, reason = "shares the Unix signature")]
+    pub(crate) const fn take(&self) -> bool {
+        false
+    }
+}
+
 /// Waits for Ctrl-C; on this platform, it never arrives.
 pub async fn await_ctrl_c() -> std::io::Result<()> {
     FakeSignal::new().recv().await;

@@ -118,3 +118,9 @@ impl CommandFgControlExt for std::process::Command {
         // NOTE: This is a no-op.
     }
 }
+
+pub(crate) fn ignore_signals(
+    _command: &mut std::process::Command,
+    _signals: Vec<crate::traps::TrapSignal>,
+) {
+}

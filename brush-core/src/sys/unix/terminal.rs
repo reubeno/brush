@@ -105,13 +105,26 @@ pub fn move_to_foreground(pid: sys::process::ProcessId) -> Result<(), error::Err
 /// Moves the current process to the foreground of the attached terminal.
 // This function needs to return `std::io::Error` so that the OS error code can be recovered.
 pub fn move_self_to_foreground() -> Result<(), std::io::Error> {
-    if std::io::stdin().is_terminal() {
-        let pgid = nix::unistd::getpgid(None)?;
+    use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 
-        // TODO(jobs): This sometimes fails with ENOTTY even though we checked that stdin is a
-        // terminal. We should investigate why this is happening.
-        let _ = nix::unistd::tcsetpgrp(std::io::stdin(), pgid);
-    }
+    let stdin = std::io::stdin();
+    let stderr = std::io::stderr();
+    let fd = if stdin.is_terminal() {
+        stdin.as_fd()
+    } else if stderr.is_terminal() {
+        stderr.as_fd()
+    } else {
+        return Ok(());
+    };
+    let pgid = nix::unistd::getpgid(None)?;
+    // The caller may already be in the new background group. Block SIGTTOU
+    // during the handoff so the child cannot stop before it execs.
+    let mut blocked = SigSet::empty();
+    blocked.add(Signal::SIGTTOU);
+    let mut previous = SigSet::empty();
+    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&blocked), Some(&mut previous))?;
+    let _ = nix::unistd::tcsetpgrp(fd, pgid);
+    pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&previous), None)?;
 
     Ok(())
 }

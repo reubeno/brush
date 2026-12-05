@@ -31,7 +31,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
         if self.wait_for_terminate {
             return error::unimp("wait -f");
@@ -43,6 +43,50 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             return error::unimp("wait -p");
         }
 
+        let Some(pending) = context.shell.traps().foreground_wait_interrupt() else {
+            return self.wait_for_jobs(&mut context).await;
+        };
+        let signal = async {
+            loop {
+                if let Some(signal) = pending() {
+                    break signal;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let interrupted = tokio::select! {
+            biased;
+            signal = signal => signal,
+            result = self.wait_for_jobs(&mut context) => match pending() {
+                Some(signal) => signal,
+                None => return result,
+            },
+        };
+
+        // A trapped signal interrupts the wait, not the background jobs. Run
+        // the trap after the wait has released its borrow of the job table.
+        let exit_code = i32::try_from(interrupted)
+            .ok()
+            .and_then(|number| u8::try_from(128 + number).ok())
+            .ok_or_else(|| error::ErrorKind::InvalidSignal(interrupted.to_string()))?;
+        context.shell.set_last_exit_status(exit_code);
+        let result = context
+            .shell
+            .invoke_trap_handler(interrupted, &context.params)
+            .await?;
+        if result.is_normal_flow() {
+            Ok(ExecutionResult::new(exit_code))
+        } else {
+            Ok(result)
+        }
+    }
+}
+
+impl WaitCommand {
+    async fn wait_for_jobs<SE: brush_core::ShellExtensions>(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, SE>,
+    ) -> Result<ExecutionResult, brush_core::Error> {
         let mut result = ExecutionResult::success();
 
         if !self.ids.is_empty() {

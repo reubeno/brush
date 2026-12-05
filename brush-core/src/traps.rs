@@ -184,6 +184,8 @@ pub struct TrapHandlerConfig {
     handlers: HashMap<TrapSignal, TrapHandler>,
     #[cfg_attr(feature = "serde", serde(skip))]
     observers: HashMap<TrapSignal, Weak<AtomicBool>>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    foreground_hangup: Option<(TrapSignal, fn() -> bool)>,
 }
 
 impl Clone for TrapHandlerConfig {
@@ -192,6 +194,7 @@ impl Clone for TrapHandlerConfig {
         Self {
             handlers: self.handlers.clone(),
             observers: HashMap::new(),
+            foreground_hangup: None,
         }
     }
 }
@@ -236,6 +239,42 @@ impl TrapHandlerConfig {
                 present
             });
         move || present.load(Ordering::Acquire)
+    }
+
+    /// Sets the native frontend's checker for a pending hangup after a foreground command.
+    ///
+    /// The checker must consume the notification when it returns true. The foreground
+    /// interpreter only calls it when a HUP handler is registered. The frontend retains
+    /// responsibility for default hangups and idle input.
+    pub fn set_foreground_hangup_checker(
+        &mut self,
+        checker: Option<(TrapSignal, fn() -> bool)>,
+    ) -> Option<(TrapSignal, fn() -> bool)> {
+        std::mem::replace(&mut self.foreground_hangup, checker)
+    }
+
+    pub(crate) fn take_foreground_hangup(&self) -> Option<TrapSignal> {
+        let (signal, check) = self.foreground_hangup?;
+        (self.handles(signal) && check()).then_some(signal)
+    }
+
+    /// Borrows no shell state while waiting for an actionable signal. Builtin
+    /// `wait` uses this to interrupt its job wait before running a trap.
+    pub fn foreground_wait_interrupt(&self) -> Option<impl Fn() -> Option<TrapSignal> + use<>> {
+        use crate::sys::signal::{ForegroundInterrupt, interrupt_trap};
+        let actionable = |signal| {
+            self.get_handler(signal)
+                .is_some_and(|handler| !handler.command.is_empty())
+        };
+        let int = interrupt_trap()
+            .filter(|&signal| ForegroundInterrupt::is_watching() && actionable(signal));
+        let hup = self
+            .foreground_hangup
+            .filter(|(signal, _)| actionable(*signal));
+        (int.is_some() || hup.is_some()).then_some(move || {
+            int.filter(|_| ForegroundInterrupt::take_for_wait())
+                .or_else(|| hup.and_then(|(signal, pending)| pending().then_some(signal)))
+        })
     }
 
     /// Registers a handler for a trap signal.

@@ -11,7 +11,8 @@ use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
 use crate::openfiles::{OpenFile, OpenFiles};
 use crate::results::{
-    ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
+    ExecutionControlFlow, ExecutionExitCode, ExecutionResult, ExecutionSpawnResult,
+    ExecutionWaitResult,
 };
 use crate::shell::Shell;
 use crate::variables::{
@@ -403,14 +404,35 @@ impl Execute for ast::Pipeline {
             params.suppress_errexit = true;
         }
 
+        let observe_int = sys::signal::interrupt_trap()
+            .is_some_and(|signal| !shell.is_subshell() && shell.traps().handles(signal));
+        // A child may signal the shell and exit before its wait future is polled.
+        let interrupt = if observe_int {
+            sys::signal::ForegroundInterrupt::watch()?
+        } else {
+            None
+        };
+
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
         // as needed.
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
 
         // Wait for the processes. This also has a side effect of updating pipeline status.
-        let mut result =
+        let (mut result, monitored_interrupt) =
             wait_for_pipeline_processes_and_update_status(self, spawn_results, shell, &params)
                 .await?;
+
+        if let Some(trap) = dispatch_foreground_traps(
+            shell,
+            &params,
+            &result,
+            interrupt.as_ref(),
+            monitored_interrupt,
+        )
+        .await?
+        {
+            return Ok(trap);
+        }
 
         // Invert the exit code if requested.
         if self.bang {
@@ -478,6 +500,61 @@ impl Execute for ast::Pipeline {
 
         Ok(result)
     }
+}
+
+/// Runs deferred signal actions before a conditional or the next command can
+/// observe the completed pipeline's status.
+async fn dispatch_foreground_traps(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    result: &ExecutionResult,
+    interrupt: Option<&sys::signal::ForegroundInterrupt>,
+    monitored_interrupt: bool,
+) -> Result<Option<ExecutionResult>, error::Error> {
+    if !result.is_normal_flow() {
+        return Ok(None);
+    }
+
+    if let Some(signal) = sys::signal::interrupt_trap() {
+        if interrupt.is_some_and(sys::signal::ForegroundInterrupt::take) {
+            // Without job control Bash gives the INT trap the first stage's status.
+            let status = if shell.options().enable_job_control {
+                result.exit_code.into()
+            } else {
+                shell
+                    .last_pipeline_statuses()
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| result.exit_code.into())
+            };
+            shell.set_last_exit_status(status);
+            let trap = shell.invoke_trap_handler(signal, params).await?;
+            if !trap.is_normal_flow() {
+                return Ok(Some(trap));
+            }
+        } else if monitored_interrupt {
+            // In a noninteractive job-control shell Bash exits when only the
+            // foreground group was interrupted. A configured INT trap changes
+            // the exit status to 1. That trap requires delivery to the shell.
+            let exit_code = if shell.traps().handles(signal) {
+                ExecutionExitCode::GeneralError
+            } else {
+                ExecutionExitCode::Interrupted
+            };
+            return Ok(Some(ExecutionResult {
+                next_control_flow: ExecutionControlFlow::ExitShell,
+                exit_code,
+            }));
+        }
+    }
+    if let Some(signal) = shell.traps().take_foreground_hangup() {
+        shell.set_last_exit_status(result.exit_code.into());
+        let trap = shell.invoke_trap_handler(signal, params).await?;
+        if !trap.is_normal_flow() {
+            return Ok(Some(trap));
+        }
+    }
+    Ok(None)
 }
 
 async fn spawn_pipeline_processes(
@@ -593,7 +670,10 @@ async fn wait_for_pipeline_processes_and_update_status(
     mut process_spawn_results: VecDeque<ExecutionSpawnResult>,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
-) -> Result<ExecutionResult, error::Error> {
+) -> Result<(ExecutionResult, bool), error::Error> {
+    let mut foreground_group = false;
+    let mut interrupted_child = false;
+    let int_signal = sys::signal::interrupt_trap().and_then(|signal| i32::try_from(signal).ok());
     let mut result = ExecutionResult::success();
     let mut stopped_children = vec![];
     let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
@@ -602,10 +682,15 @@ async fn wait_for_pipeline_processes_and_update_status(
     shell.last_pipeline_statuses_mut().clear();
 
     while let Some(child) = process_spawn_results.pop_front() {
-        let wait_result = if !stopped_children.is_empty() {
-            child.poll().await?
+        if let ExecutionSpawnResult::StartedProcess(process) = &child {
+            foreground_group |= process.pgid().is_some();
+        }
+        let wait_result = if stopped_children.is_empty() {
+            let (result, signal) = child.wait_with_signal().await?;
+            interrupted_child |= signal.is_some() && signal == int_signal;
+            result
         } else {
-            child.wait().await?
+            child.poll().await?
         };
 
         match wait_result {
@@ -640,7 +725,7 @@ async fn wait_for_pipeline_processes_and_update_status(
         }
     }
 
-    if shell.options().interactive {
+    if shell.options().interactive || (foreground_group && !shell.is_subshell()) {
         sys::terminal::move_self_to_foreground()?;
     }
 
@@ -659,7 +744,13 @@ async fn wait_for_pipeline_processes_and_update_status(
         writeln!(params.stderr(shell), "\r{formatted}")?;
     }
 
-    Ok(result)
+    let monitored_interrupt = interrupted_child
+        && foreground_group
+        && shell.options().enable_job_control
+        && !shell.options().interactive
+        && !shell.is_subshell()
+        && sys::terminal::get_foreground_pid().is_some();
+    Ok((result, monitored_interrupt))
 }
 
 #[async_trait::async_trait]

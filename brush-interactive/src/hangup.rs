@@ -1,5 +1,8 @@
 //! Coordinates shutdown when the process's terminal hangs up.
 
+#[cfg(unix)]
+use std::io::IsTerminal as _;
+
 use brush_core::traps::{TrapHandlerConfig, TrapSignal};
 
 #[cfg(unix)]
@@ -89,7 +92,7 @@ impl Watch {
                 for _ in signals.forever() {
                     // A trap runs after the foreground command returns. The default
                     // action must wake the shell immediately, even if the child ignores HUP.
-                    if requested() && !handled() {
+                    if pending_request() && !handled() {
                         signal_foreground_job(signal);
                         wake.notify_one();
                     }
@@ -137,7 +140,7 @@ impl Drop for Watch {
 }
 
 #[cfg(unix)]
-fn requested() -> bool {
+fn pending_request() -> bool {
     REQUESTED.load(Ordering::Acquire)
 }
 
@@ -148,6 +151,22 @@ pub(crate) fn take_request() -> bool {
 
 #[cfg(not(unix))]
 pub(crate) const fn take_request() -> bool {
+    false
+}
+
+#[cfg(unix)]
+pub(crate) fn take_foreground_request() -> bool {
+    // A closed terminal must go through the input loop's hangup cleanup.
+    if !pending_request() || !std::io::stdin().is_terminal() || !take_request() {
+        return false;
+    }
+    #[cfg(reedline_backend)]
+    editor_break_flag().store(false, Ordering::Release);
+    true
+}
+
+#[cfg(not(unix))]
+pub(crate) const fn take_foreground_request() -> bool {
     false
 }
 
@@ -163,9 +182,9 @@ pub(crate) fn wait_for_stdin() -> std::io::Result<bool> {
     }
 
     let input = OpenFile::from(std::io::stdin());
-    while !requested() {
+    while !pending_request() {
         if poll_for_input(&input, Duration::from_millis(100))? {
-            return Ok(!requested());
+            return Ok(!pending_request());
         }
     }
     Ok(false)

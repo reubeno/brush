@@ -197,21 +197,85 @@ cases:
       echo "after=$?"
 
   - name: "INT trap runs though the program handled SIGINT"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo int-trap' INT
       sh -c 'trap "" INT; sleep 0.1; kill -INT $PPID; echo child-done'
       echo "after=$?"
 
   - name: "INT trap runs when the program died of SIGINT"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo int-trap' INT
       sh -c 'kill -INT $PPID; kill -INT $$'
       echo "after=$?"
 
+  - name: "INT trap catches a foreground pipeline that exits immediately"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' INT
+      sh -c 'kill -INT "$PPID"; kill -INT "$$"' | cat
+      printf 'after=%s\n' "$?"
+
+  # Send INT during the wait so Bash has finished setting up the pipeline.
+  - name: "INT trap sees the first stage status without job control"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' INT
+      sh -c 'sleep .1; kill -INT "$PPID"; exit 5' | sh -c 'sleep .25; exit 17'
+      printf 'after=%s\n' "$?"
+      sh -c 'exit 7' | sh -c 'sleep .1; kill -INT "$PPID"; kill -INT "$$"'
+      printf 'after=%s\n' "$?"
+
+  - name: "INT trap sees the whole pipeline status with job control"
+    stdin: |
+      set -m
+      trap 'printf "trap=%s\n" "$?"' INT
+      sh -c 'exit 7' | sh -c 'sleep .1; kill -INT "$PPID"; exit 17'
+      printf 'after=%s\n' "$?"
+
+  - name: "a numeric exit 130 alone does not invoke an INT trap"
+    stdin: |
+      trap 'echo unexpected' INT
+      sh -c 'exit 130'
+      printf 'after=%s\n' "$?"
+
+  - name: "INT trap observes a signal from a synchronous builtin"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' INT
+      kill -INT "$$"
+      printf 'after=%s\n' "$?"
+
+  - name: "SIGINT interrupts explicit wait before the job finishes"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' INT
+      workdir=$PWD
+      sh -c 'n=0; while [ ! -e "$1/release" ] && [ "$n" -lt 100 ]; do n=$((n + 1)); sleep .02; done; exit 7' worker "$workdir" &
+      sh -c 'sleep .1; kill -INT "$PPID"' &
+      wait %1
+      printf 'interrupted=%s\n' "$?"
+      : >release
+      wait %1
+      printf 'completed=%s\n' "$?"
+
+  - name: "an INT trap fires once across a function's nested pipelines"
+    stdin: |
+      trap 'echo trapped' INT
+      f() { kill -INT "$$"; echo inside; }
+      f
+      printf 'after=%s\n' "$?"
+
+  - name: "clearing an INT trap restores the default disposition"
+    stdin: |
+      trap 'echo trapped' INT
+      kill -INT "$$"
+      trap - INT
+      kill -INT "$$"
+      echo unexpected
+
+  - name: "foreground programs inherit an explicitly ignored INT"
+    stdin: |
+      trap '' INT
+      sh -c 'kill -INT "$$"; echo survived'
+      printf 'after=%s\n' "$?"
+
   - name: "Programs inherit an ignored SIGINT after the shell first waits for one"
-    skip: true # TODO(signals): flaky; tokio's SIGINT listener replaces the inherited ignore, but a wait for a program sets it up only once its select! polls it (in random order), so the ignore survives when the first program has already exited
     # The shell starts another one ignoring SIGINT; that one waits for one program, and then
     # another sends itself SIGINT.
     stdin: |
@@ -227,7 +291,6 @@ cases:
   # runs once the subshell is done. (Untrapped, a non-interactive shell dies of a SIGINT
   # that arrives before it begins to wait.)
   - name: "signal sent to the shell isn't the subshell's"
-    known_failure: true # TODO(signals): a subshell shares its parent's signals
     stdin: |
       trap 'echo T' INT
       ( trap 'echo sub-int' INT; kill -INT $$; echo sub-after )
@@ -451,7 +514,6 @@ cases:
   # Dispositions programs inherit (read from /proc, so Linux only)
   #
   - name: "programs inherit the signals the shell ignores"
-    known_failure: true # TODO(signals): programs inherit dispositions from the process
     incompatible_platforms: ["macos"]
     stdin: |
       show() {
@@ -488,8 +550,8 @@ cases:
       show "$line" coproc
 
   - name: "programs of substitutions ignore stop signals with job control"
-    incompatible_platforms: ["macos"]
     known_failure: true # TODO(signals): programs inherit dispositions from the process
+    incompatible_platforms: ["macos"]
     stdin: |
       set -m
       show() {
@@ -525,7 +587,6 @@ cases:
       #send:Ctrl+D
 
   - name: "INT trap runs and the loop goes on"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     pty: true
     ignore_stdout: true
     ignore_whitespace: true

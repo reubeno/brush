@@ -72,6 +72,42 @@ fn noediting_reads_commands_without_starting_the_terminal_editor() -> anyhow::Re
     expect_responsive_shell(session, /* expect_prompt */ false)
 }
 
+#[test]
+fn monitored_command_string_restores_its_terminal() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brush_command(&[
+        "-o",
+        "monitor",
+        "-c",
+        r#"sh -c 'printf "child-%s\n" ready'; read -r word; printf "read=%s\n" "$word""#,
+    ]))?;
+    session.expect("child-ready")?;
+    session.send_line("terminal-data")?;
+    session.expect("read=terminal-data")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[test]
+fn monitored_shell_distinguishes_a_killed_child_from_exit_130() -> anyhow::Result<()> {
+    // With a real controlling terminal, the monitored job has its own process
+    // group. Only a SIGINT sent to the shell itself can run its INT trap.
+    for (command, expected) in [
+        (r#"sh -c 'kill -INT "$$"' | true"#, "exit:1\r\n"),
+        ("sh -c 'exit 130'", "after:130\r\nexit:0\r\n"),
+        (
+            r#"sh -c 'kill -INT "$PPID"; kill -INT "$$"'"#,
+            "trap:130\r\nafter:130\r\nexit:0\r\n",
+        ),
+    ] {
+        let script =
+            format!("trap 'echo trap:$?' INT; trap 'echo exit:$?' EXIT; {command}; echo after:$?");
+        let mut session = spawn_shell(brush_command(&["-o", "monitor", "-c", &script]))?;
+        let output = session.expect(expectrl::Eof)?;
+        assert_eq!(output.get(0), Some(expected.as_bytes()), "{command}");
+    }
+    Ok(())
+}
+
 /// The shell invoked with an explicit `-l`, as terminal emulators configured to start
 /// login shells do. This is a distinct code path from argv0-based login detection, which
 /// `login_shell_via_argv0_shows_prompt` in `interactive_tests.rs` covers.
@@ -219,27 +255,31 @@ fn hangup_saves_history_while_a_foreground_command_ignores_it() -> anyhow::Resul
     outcome
 }
 
-/// A live HUP trap runs between commands. It neither kills the child that is
-/// reading the terminal nor leaves the shell unable to read another command.
+/// The HUP trap runs after the child completes and before the next command in
+/// the same submission. A later idle HUP must leave the reader usable.
 #[test]
 #[cfg(feature = "minimal")]
 fn hangup_trap_waits_for_the_foreground_command() -> anyhow::Result<()> {
     use std::io::Write as _;
 
+    let home = tempfile::tempdir()?;
     let mut cmd = brush_command(&["--noediting"]);
+    cmd.env("HOME", home.path());
     let (mut master, mut child) = spawn_with_closable_master(&mut cmd)?;
     let outcome = (|| -> anyhow::Result<()> {
         let mut pending = Vec::new();
         expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
         writeln!(
             master,
-            r#"trap 'printf "action-%s\n" HUP' HUP; sh -c 'printf "child-%s\n" ready; read -r message; printf "child-%s\n" "$message"'"#
+            r#"trap 'printf "action-%s\n" HUP' HUP; sh -c 'printf "child-%s\n" ready; while [ ! -e "$HOME/release" ]; do sleep 0.02; done; printf "child-%s\n" finished'; printf "after-%s\n" command"#
         )?;
         expect_from_master(&mut master, &mut pending, "child-ready")?;
         send_hangup(&child)?;
-        writeln!(master, "finished")?;
+        // Release the job independently of terminal foreground ownership.
+        std::fs::write(home.path().join("release"), b"")?;
         expect_from_master(&mut master, &mut pending, "child-finished")?;
         expect_from_master(&mut master, &mut pending, "action-HUP")?;
+        expect_from_master(&mut master, &mut pending, "after-command")?;
         expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
         send_hangup(&child)?;
         expect_from_master(&mut master, &mut pending, "action-HUP")?;
@@ -253,6 +293,33 @@ fn hangup_trap_waits_for_the_foreground_command() -> anyhow::Result<()> {
         child.wait()?;
     }
     outcome
+}
+
+#[test]
+fn closing_a_pty_with_a_hup_trap_finishes_as_eof() -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let home = tempfile::tempdir()?;
+    let history = home.path().join("history");
+    let mut cmd = brush_command(&[]);
+    cmd.env("HOME", home.path()).env("HISTFILE", &history);
+    let (mut master, mut child) = spawn_with_closable_master(&mut cmd)?;
+    let ready = (|| -> anyhow::Result<()> {
+        let mut pending = Vec::new();
+        expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+        writeln!(master, r"trap '' HUP; printf 'confirmed-%s\n' close")?;
+        expect_from_master(&mut master, &mut pending, "confirmed-close")?;
+        expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)
+    })();
+    drop(master);
+    let outcome = ready.and_then(|()| wait_for_exit(&mut child));
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+        child.wait()?;
+    }
+    assert_eq!(outcome?.code(), Some(0));
+    assert!(std::fs::read_to_string(history)?.contains("confirmed-%s"));
+    Ok(())
 }
 
 #[cfg(feature = "minimal")]

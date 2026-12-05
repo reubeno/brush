@@ -45,10 +45,24 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         ProcessGroup::New { .. } | ProcessGroup::NewSession => pid,
     };
 
-    let exited = child
-        .wait_with_output()
-        .map(|output| output.map(ExecutionResult::from));
-    Ok(ChildProcess::from_future(exited).native_child(pid, pgid))
+    let exited = child.wait_with_output().map(|output| {
+        output.map(|output| {
+            let signal = exit_signal(output.status);
+            (ExecutionResult::from(output), signal)
+        })
+    });
+    Ok(ChildProcess::from_native_future(exited).native_child(pid, pgid))
+}
+
+#[cfg(unix)]
+fn exit_signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt as _;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+const fn exit_signal(_status: std::process::ExitStatus) -> Option<i32> {
+    None
 }
 
 /// Replaces the current process with a new one. Returns only if that fails, with
@@ -86,6 +100,10 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
 
     cmd.inject_fds(open_files.iter_fds().map(|(fd, file)| (fd, file.clone())))
         .map_err(std::io::Error::other)?;
+
+    if !command.ignored_signals.is_empty() {
+        commands::ignore_signals(&mut cmd, command.ignored_signals);
+    }
 
     match command.process_group {
         ProcessGroup::Inherit => {}

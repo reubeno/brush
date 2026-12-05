@@ -260,6 +260,16 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
         working_dir: context.shell.working_dir().to_owned(),
         open_files: context.iter_fds().into(),
         process_group: processes::ProcessGroup::Inherit,
+        ignored_signals: context
+            .shell
+            .traps()
+            .iter_handlers()
+            .filter_map(|(signal, handler)| {
+                (matches!(signal, crate::traps::TrapSignal::Signal(_))
+                    && handler.command.is_empty())
+                .then_some(signal)
+            })
+            .collect(),
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
     }
 }
