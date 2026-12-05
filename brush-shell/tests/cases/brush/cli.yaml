@@ -319,8 +319,7 @@ cases:
     # Runs brush as a child process, which WASI 0.2 cannot do.
     incompatible_platforms: ["wasi"]
 
-  - name: "--version wins over a later short option missing its value"
-    known_failure: true # brush fails with "`-o` needs a value" (exit 2) instead of printing its version
+  - name: "--version wins over a later option listing"
     stdin: |
       out=$("$BASH" --version -o 2>/dev/null)
       echo "status=$?"
