@@ -427,7 +427,13 @@ jobs:
           if [[ "${{ matrix.coverage }}" == "true" ]]; then
             args="${args} --coverage --coverage-output ./codecov-${VARIANT}.xml"
           fi
-          cargo xtask test integration ${args}
+          if [[ "${RUNNER_OS}" == "Windows" && "${{ matrix.coverage }}" == "true" ]]; then
+            # Keep the running xtask outside the workspace target directory that
+            # cargo llvm-cov clean --workspace cleans.
+            cargo run --package xtask --target-dir "${RUNNER_TEMP}/brush-xtask" -- test integration ${args}
+          else
+            cargo xtask test integration ${args}
+          fi
 
       - name: "Upload test results"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
