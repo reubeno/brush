@@ -214,6 +214,42 @@ cases:
       sh -c 'kill -INT "$PPID"; echo child-done'
       printf 'after=%s\n' "$?"
 
+  - name: "monitor mode acts on a foreground stage terminated by SIGINT"
+    args:
+      - "-c"
+      - |
+        trap 'printf "exit=%s\n" "$?"' EXIT
+        trap 'echo unexpected-trap' INT
+        set -m
+        sh -c 'exit 130' | cat
+        printf 'numeric=%s stages=%s\n' "$?" "${PIPESTATUS[*]}"
+        sh -c 'kill -INT "$$"' | cat
+        echo unexpected-continuation
+
+  - name: "monitor mode without an INT trap exits after a foreground SIGINT"
+    stdin: |
+      trap 'printf "exit=%s\n" "$?"' EXIT
+      set -m
+      sh -c 'kill -INT "$$"'
+      echo unexpected-continuation
+
+  - name: "monitor mode with an INT trap resumes on the next line of stdin"
+    stdin: |
+      trap 'echo unexpected-trap' INT
+      set -m
+      sh -c 'kill -INT "$$"'; echo skipped
+      printf 'next=%s\n' "$?"
+
+  - name: "monitor mode with an INT trap resumes on the next script line"
+    args: ["monitor.sh"]
+    test_files:
+      - path: monitor.sh
+        contents: |
+          trap 'echo unexpected-trap' INT
+          set -m
+          sh -c 'kill -INT "$$"'; echo skipped
+          printf 'next=%s\n' "$?"
+
   - name: "a numeric exit 130 alone does not invoke an INT trap"
     stdin: |
       trap 'echo unexpected' INT
@@ -608,17 +644,25 @@ cases:
       #expect-prompt
       #send:Ctrl+D
 
-  # With job control, Ctrl+C reaches only the program; the shell acts on its dying of it.
-  # The loop is bounded, and the shell ends after it, so that a shell that goes on with the
-  # loop fails at once rather than when the harness gives up waiting.
+  - name: "a single submission can disable and enable job control"
+    pty: true
+    ignore_stdout: true # Compare the recorded groups without comparing editor output.
+    stdin: |
+      #expect-prompt
+      probe() { sh -c 'p=$(ps -o pgid= -p "$PPID"); c=$(ps -o pgid= -p "$$"); if [ "$p" = "$c" ]; then echo shared; else echo separate; fi'; }; set +m; probe > groups; set -m; probe >> groups
+      #send:Enter
+      #expect-prompt
+      #send:Ctrl+D
+
+  # Wait for the child to start before sending Ctrl+C to its foreground group.
+  # If the loop goes on despite the interrupt, it exits with the wrong status.
   - name: "Ctrl+C ends a loop running a program"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     pty: true
     ignore_stdout: true
     ignore_whitespace: true
     stdin: |
       #expect-prompt
-      echo "L[$((1 + 1))]"; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.3; done; exit 7
+      for i in 1 2 3 4 5 6 7 8 9 10; do sh -c 'echo "L[$((1 + 1))]"; exec sleep 0.3'; done; exit 7
       #send:Enter
       #expect:L[2]
       #send:Ctrl+C
@@ -626,6 +670,21 @@ cases:
       echo "S[$?]"
       #send:Enter
       #expect:S[130]
+      #expect-prompt
+      #send:Ctrl+D
+
+  - name: "Ctrl+C reaches a pipeline after a builtin and with redirected streams"
+    pty: true
+    ignore_stdout: true
+    stdin: |
+      #expect-prompt
+      : | sh -c 'set -- $(ps -o pgid= -o tpgid= -p "$$"); if [ "$1" = "$2" ]; then echo foreground; else echo background; fi > ownership; echo "R[$((1 + 1))]"; exec sleep 2' </dev/null 2>diagnostics
+      #send:Enter
+      #expect:R[2]
+      #send:Ctrl+C
+      #expect-prompt
+      printf 'status=%s\n' "$?" > result
+      #send:Enter
       #expect-prompt
       #send:Ctrl+D
 
