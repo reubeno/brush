@@ -356,7 +356,6 @@ cases:
       echo "$result"
 
   - name: "command substitution does not fire inherited signal trap"
-    known_failure: true # TODO(signals): signal handling in command substitution
     stdin: |
       trap 'echo "[int]" >&2' INT
       result=$(kill -INT $$; echo "after kill")
@@ -447,10 +446,10 @@ cases:
   # The job writes before it signals the shell: the trapped signal interrupts bash's `wait`,
   # so anything the job wrote after it would race the shell's own output.
   - name: "background job does not fire inherited signal trap"
-    known_failure: true # TODO(signals): background job signal handling
     stdin: |
       trap 'echo "[int]" >&2' INT
-      { echo "before kill"; kill -INT $$; } &
+      # Send INT while the parent is waiting, before this job finishes.
+      { echo "before kill"; sleep 0.15; kill -INT $$; sleep 0.1; } &
       wait
       echo "main done"
 
