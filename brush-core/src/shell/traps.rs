@@ -32,6 +32,31 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// Runs the trap for a signal that interrupted an explicit job wait.
+    ///
+    /// The trap sees the interrupted status. If it returns normally the wait
+    /// keeps that status, while an explicit control flow change takes effect.
+    pub async fn finish_interrupted_wait(
+        &mut self,
+        signal: TrapSignal,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let status = i32::try_from(signal)
+            .ok()
+            .and_then(|number| u8::try_from(128 + number).ok())
+            .ok_or_else(|| error::ErrorKind::InvalidSignal(signal.to_string()))?;
+        self.set_last_exit_status(status);
+        let stages = std::mem::replace(self.last_pipeline_statuses_mut(), vec![status]);
+        let result = self.invoke_trap_handler(signal, params).await;
+        *self.last_pipeline_statuses_mut() = stages;
+        let result = result?;
+        if result.is_normal_flow() {
+            Ok(ExecutionResult::new(status))
+        } else {
+            Ok(result)
+        }
+    }
+
     /// Invokes the handler registered for `signal`, if any.
     ///
     /// Behavior varies by signal type:
@@ -82,7 +107,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         let mut params = params.clone();
-        params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+        params.set_process_group_policy(ProcessGroupPolicy::SameProcessGroup);
 
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
         self.enter_trap_handler(signal, Some(&handler))

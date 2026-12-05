@@ -178,9 +178,19 @@ pub struct TrapHandler {
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    observe_process_signals: bool,
 }
 
 impl TrapHandlerConfig {
+    /// Enables scoped observation of native process signals for this shell's traps.
+    ///
+    /// Call this from a host that owns the process's signal dispositions. Embedders
+    /// that receive or route signals themselves can leave native observation disabled.
+    pub const fn enable_process_signal_observation(&mut self) {
+        self.observe_process_signals = true;
+    }
+
     /// Iterates over the registered handlers for trap signals.
     pub fn iter_handlers(&self) -> impl Iterator<Item = (TrapSignal, &TrapHandler)> {
         self.handlers
@@ -200,6 +210,22 @@ impl TrapHandlerConfig {
     /// Returns whether a handler is registered for the given signal.
     pub fn handles(&self, signal_type: TrapSignal) -> bool {
         self.handlers.contains_key(&signal_type)
+    }
+
+    pub(crate) fn watch_process_signal(
+        &self,
+        name: &str,
+    ) -> std::io::Result<Option<crate::sys::signal::ScopedSignal>> {
+        if self.observe_process_signals
+            && let Ok(signal) = name.parse()
+            && let Some(handler) = self.get_handler(signal)
+        {
+            return crate::sys::signal::ScopedSignal::watch_with_disposition(
+                signal,
+                handler.command.is_empty(),
+            );
+        }
+        Ok(None)
     }
 
     /// Registers a handler for a trap signal.
@@ -231,5 +257,33 @@ impl TrapHandlerConfig {
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
         self.handlers.remove(&signal_type);
+    }
+}
+
+impl TrapHandlerConfig {
+    /// Observes native signals with nonempty handlers during an explicit job wait.
+    ///
+    /// The returned function consumes one pending notification per call. Keep it
+    /// alive for the wait and call it again before accepting a completed job.
+    pub fn watch_wait_traps(
+        &self,
+    ) -> std::io::Result<Option<impl Fn() -> Option<TrapSignal> + use<>>> {
+        let mut observed = Vec::new();
+        if self.observe_process_signals {
+            for (signal, handler) in self.iter_handlers() {
+                if !handler.command.is_empty()
+                    && crate::sys::signal::can_observe_wait_trap(signal)
+                    && let Some(watch) =
+                        crate::sys::signal::ScopedSignal::watch_with_disposition(signal, false)?
+                {
+                    observed.push(watch);
+                }
+            }
+        }
+        Ok((!observed.is_empty()).then_some(move || {
+            observed
+                .iter()
+                .find_map(crate::sys::signal::ScopedSignal::take)
+        }))
     }
 }

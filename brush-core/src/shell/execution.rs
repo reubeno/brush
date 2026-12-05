@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::{
-    ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
+    ExecutionControlFlow, ExecutionParameters, ExecutionResult, SourceInfo,
     arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
 };
 
@@ -12,11 +12,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     pub fn default_exec_params(&self) -> ExecutionParameters {
         let mut params = ExecutionParameters::default();
 
-        params.process_group_policy = if self.options.enable_job_control {
-            ProcessGroupPolicy::NewProcessGroup
-        } else {
-            ProcessGroupPolicy::SameProcessGroup
-        };
+        params.set_default_process_group_policy(self.options.enable_job_control);
 
         params
     }
@@ -284,6 +280,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // Report any errors.
         match result {
             Ok(result) => Ok(result),
+            Err(err) if err.is_input_aborted_by_interrupt() => Err(err),
             Err(err) => {
                 let _ = self.display_error(&mut params.stderr(self), &err);
 

@@ -15,6 +15,14 @@ cases:
       ! true
       echo "! true: $?"
 
+  - name: "Negation preserves an explicit exit and function return"
+    stdin: |
+      f() { ! return 7; }
+      f
+      printf 'return=%s\n' "$?"
+      ! exit 9
+      echo unexpected-continuation
+
   - name: "Standalone negation (no command)"
     stdin: |
       !
