@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use xshell::{Shell, cmd};
 
-use crate::common::{BuildProfile, find_build_dir, find_target_dir};
+use crate::common::{BuildProfile, find_build_dir, find_target_dir, workspace_package_names};
 
 /// Integration test binaries that are excluded from unit tests.
 /// These tests execute the brush binary and are slower.
@@ -528,13 +528,29 @@ fn run_tests_with_coverage(
         .filter_map(|rest| rest.split_once('='))
         .for_each(|(k, v)| sh.set_var(k, v.trim_matches(['"', '\''])));
 
-    // Clean previous coverage data
+    // Clean the old profiles and workspace build artifacts without asking Cargo
+    // to remove the running xtask executable.
     if verbose {
-        eprintln!("Running: cargo llvm-cov clean --workspace");
+        eprintln!("Running: cargo llvm-cov clean --profraw-only");
     }
-    cmd!(sh, "cargo llvm-cov clean --workspace")
+    cmd!(sh, "cargo llvm-cov clean --profraw-only")
         .run()
         .context("Failed to clean coverage data")?;
+    let packages = workspace_package_names()?;
+    let package_args: Vec<_> = packages
+        .iter()
+        .filter(|name| name.as_str() != env!("CARGO_PKG_NAME"))
+        .flat_map(|name| ["--package", name.as_str()])
+        .collect();
+    if !package_args.is_empty() {
+        let clean = cmd!(sh, "cargo clean {package_args...}");
+        if verbose {
+            eprintln!("Running: {clean}");
+        }
+        clean
+            .run()
+            .context("Failed to clean coverage build artifacts")?;
+    }
 
     // Build cargo nextest args
     let mut test_args = vec!["nextest", "run", "--workspace", "--no-fail-fast"];
