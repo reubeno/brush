@@ -440,7 +440,6 @@ dependencies = [
  "cached",
  "cfg-if",
  "check_elevation",
- "color-print",
  "command-fds",
  "fancy-regex 0.20.2",
  "futures",
@@ -641,7 +640,6 @@ dependencies = [
  "brush-test-harness",
  "brush-winnow-args-adapter",
  "clap",
- "color-print",
  "colored",
  "const_format",
  "criterion",
@@ -917,27 +915,6 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
-
-[[package]]
-name = "color-print"
-version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3aa954171903797d5623e047d9ab69d91b493657917bdfb8c2c80ecaf9cdb6f4"
-dependencies = [
- "color-print-proc-macro",
-]
-
-[[package]]
-name = "color-print-proc-macro"
-version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "692186b5ebe54007e45a59aea47ece9eb4108e141326c304cdc91699a7118a22"
-dependencies = [
- "nom 7.1.3",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "colorchoice"
@@ -6328,9 +6305,9 @@ dependencies = [
 
 [[package]]
 name = "winnow-args"
-version = "0.6.7"
+version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c46cb9a00165713530ac67ed491d52f6de4bc6793845df8a4c0bf8ff6e23ccc8"
+checksum = "dd901df62b62acb2c97c90a45f7d1e8871b8d61d88befe170ba135c7b00ba71a"
 dependencies = [
  "terminal_size",
  "winnow",
@@ -6339,20 +6316,20 @@ dependencies = [
 
 [[package]]
 name = "winnow-args-derive"
-version = "0.6.7"
+version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61dd89f6b6d82a960020be077b4560c5f17846eea396b5d35b3084e359af5f0f"
+checksum = "0039c046d226ada2407b073db584bad25b38ea968325abeb568e14d6364b711f"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "winnow-args-man"
-version = "0.6.5"
+version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "177d2f39299fd0fe803cce03233f722a83f326599bb41653f4eeff8a3ca5d018"
+checksum = "ce6da1662c06bd94745496d199d16fa6e18ab5d16d8c77681a4a67efd59c22ea"
 dependencies = [
  "roff",
  "winnow-args-spec",
@@ -6369,9 +6346,9 @@ dependencies = [
 
 [[package]]
 name = "winnow-args-spec"
-version = "0.6.5"
+version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05dd880217585a4fd38b333576531cb2b5130d091724d34f7195ee66f23bdc8f"
+checksum = "25a26edcab8ad4b3a45a00751a1a3f209ca80dae1c0c762bdbdc374b8250b759"
 dependencies = [
  "toml",
 ]
