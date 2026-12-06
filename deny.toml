@@ -22,6 +22,11 @@ feature-depth = 1
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # pin-utils is unmaintained, there is no safe upgrade. ignore this
+    # until exectrl (test-only dep) moves off nix 0.26.
+    { id = "RUSTSEC-2026-0441", reason = "test-only, via expectrl, no upgrade available" },
+]
 #db-path = "$CARGO_HOME/advisory-dbs"
 #db-urls = ["https://github.com/rustsec/advisory-db"]
 #git-fetch-with-cli = true
