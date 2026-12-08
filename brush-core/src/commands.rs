@@ -826,18 +826,21 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
-    let result = body.execute(&mut shell, &context.params).await;
+    let mut result = body.execute(&mut shell, &context.params).await;
 
     // The RETURN trap runs as the function returns, still in it (for `$FUNCNAME`); not when
-    // it exits the shell.
-    let trap_error = if result.as_ref().is_ok_and(|r| !r.is_exit()) {
-        shell
+    // it exits the shell. An `exit` in the trap exits the shell.
+    let mut trap_error = None;
+    if result.as_ref().is_ok_and(|r| !r.is_exit()) {
+        match shell
             .invoke_trap_handler(traps::TrapSignal::Return, &context.params)
             .await
-            .err()
-    } else {
-        None
-    };
+        {
+            Ok(trap_result) if trap_result.is_exit() => result = Ok(trap_result),
+            Ok(_) => {}
+            Err(error) => trap_error = Some(error),
+        }
+    }
     if let Some(handler) = callers_return_trap {
         shell
             .traps_mut()

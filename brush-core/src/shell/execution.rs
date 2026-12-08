@@ -169,11 +169,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .run_parsed_result(parse_result, source_info, params)
             .await?;
 
-        // A sourced script runs the RETURN trap as it returns, unless it exits the shell.
+        // A sourced script runs the RETURN trap as it returns, unless it exits the shell. An
+        // `exit` in the trap exits the shell.
         if matches!(call_type, callstack::ScriptCallType::Source) && !result.is_exit() {
-            let _ = script
+            let trap_result = script
                 .invoke_trap_handler(crate::traps::TrapSignal::Return, params)
                 .await?;
+            if trap_result.is_exit() {
+                result = trap_result;
+            }
         }
         drop(script);
 

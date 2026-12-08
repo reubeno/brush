@@ -555,6 +555,19 @@ cases:
       . ./sourced.sh
       echo "after source"
 
+  - name: "RETURN trap - exit in the trap exits the shell"
+    test_files:
+      - path: "sourced.sh"
+        contents: |
+          echo "in sourced"
+    stdin: |
+      f() { trap 'exit 7' RETURN; echo body; }
+      x=$(f; echo not reached)
+      echo "x=$x status=$?"
+      trap 'exit 9' RETURN
+      . ./sourced.sh
+      echo "not reached"
+
   - name: "RETURN trap - not inherited in function without functrace"
     stdin: |
       set +T
