@@ -163,7 +163,7 @@ which = "8.0.2"
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32.0" }
 
-# expectrl's pty support (via ptyprocess) is limited to these platforms;
+# rexpect's pty support (via nix) is limited to these platforms;
 # the interactive tests that rely on it are gated accordingly.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))'.dev-dependencies]
-expectrl = "0.9.0"
+rexpect = "0.7.2"

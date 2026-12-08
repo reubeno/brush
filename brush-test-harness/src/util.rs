@@ -15,39 +15,8 @@ pub fn get_host_os_id() -> Option<String> {
     })
 }
 
-/// Reads what a pty session read from the shell, from expectrl's log of the session.
-#[cfg(pty)]
-pub fn read_expectrl_log(log: Vec<u8>) -> Result<String> {
-    use descape::UnescapeExt;
-
-    // expectrl logs each chunk it reads as a string (escaped, as Rust's `Debug` does), if it's
-    // UTF-8, or else as a list of bytes (as when a character is split between chunks); so the
-    // chunks' bytes are put back together before they're decoded.
-    let mut output = Vec::new();
-    for line in String::from_utf8(log)?.lines() {
-        if let Some(chunk) = line
-            .strip_prefix("read: \"")
-            .and_then(|line| line.strip_suffix('"'))
-        {
-            let chunk = chunk
-                .to_unescaped()
-                .map_err(|err| anyhow::anyhow!("invalid escape in pty log: {err:?}"))?;
-            output.extend_from_slice(chunk.as_bytes());
-        } else if let Some(bytes) = line
-            .strip_prefix("read:(bytes): [")
-            .and_then(|line| line.strip_suffix(']'))
-        {
-            for byte in bytes.split(", ") {
-                output.push(byte.parse()?);
-            }
-        }
-    }
-
-    Ok(String::from_utf8_lossy(&output).into_owned())
-}
-
 /// Makes what a pty session read from the shell human-readable, by removing VT escape sequences.
-pub fn make_expectrl_output_readable<S: AsRef<str>>(output: S) -> String {
+pub fn make_pty_output_readable<S: AsRef<str>>(output: S) -> String {
     strip_ansi_escapes::strip_str(output)
 }
 
@@ -122,34 +91,17 @@ mod tests {
 
     #[test]
     fn readable_output_keeps_backslashes() {
-        // A transcript is decoded already, so a backslash in it is just text.
-        let output = "PS1='test\\$ '\n";
-        assert_eq!(make_expectrl_output_readable(output), output);
+        use descape::UnescapeExt;
+
+        // A transcript is decoded already, so a backslash in it is just text: it must not be
+        // unescaped.
+        let output = "a\\tb";
+        assert_eq!(make_pty_output_readable(output), output);
+        assert_eq!(output.to_unescaped().unwrap(), "a\tb");
     }
 
     #[test]
     fn readable_output_drops_vt_escape_sequences() {
-        assert_eq!(
-            make_expectrl_output_readable("\u{1b}[31mred\u{1b}[0m"),
-            "red"
-        );
-    }
-
-    #[cfg(pty)]
-    #[test]
-    fn log_is_decoded_once() {
-        // As expectrl logs what it reads: each chunk as a string, if it's UTF-8, or else as
-        // bytes (as when a character is split between chunks).
-        let log = format!(
-            "write: {:?}\nread: {:?}\nread:(bytes): {:?}\nread:(bytes): {:?}\n",
-            "echo",
-            "a \\$ b\r\n",
-            &[0xc3_u8][..],
-            &[0xa9_u8, b'!'][..],
-        );
-        assert_eq!(
-            read_expectrl_log(log.into_bytes()).unwrap(),
-            "a \\$ b\r\né!"
-        );
+        assert_eq!(make_pty_output_readable("\u{1b}[31mred\u{1b}[0m"), "red");
     }
 }

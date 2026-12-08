@@ -1,6 +1,6 @@
 //! Help printed to a pseudo-terminal (pty) is wrapped to the terminal's width.
 
-// Only compile this for platforms supported by expectrl's pty backend.
+// Only compile this for platforms supported by rexpect's pty backend.
 #![cfg(any(
     target_os = "linux",
     target_os = "android",
@@ -10,9 +10,9 @@
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
-use std::time::Duration;
+use std::os::fd::AsRawFd as _;
 
-use expectrl::{Expect, Session};
+use rexpect::session::{PtySession, spawn_command};
 
 /// Runs `script` with `brush -c` in a terminal `cols` wide and returns its
 /// output. `$BRUSH` names the shell.
@@ -23,13 +23,30 @@ fn run_in_terminal(cols: u16, script: &str) -> anyhow::Result<String> {
     cmd.env_clear().env("TERM", "xterm");
     cmd.env("BRUSH", assert_cmd::cargo::cargo_bin!("brush"));
 
-    let mut session = Session::spawn(cmd)?;
-    session.set_expect_timeout(Some(Duration::from_secs(8)));
+    let mut session = spawn_command(cmd, Some(8_000))?;
     // The script reads a line first, so it runs only once the size is set.
-    session.get_process_mut().set_window_size(cols, 24)?;
+    set_window_size(&session, cols, 24)?;
     session.send_line("")?;
-    let output = session.expect(expectrl::Eof)?;
-    Ok(String::from_utf8_lossy(output.as_bytes()).into_owned())
+    Ok(session.exp_eof()?)
+}
+
+/// Sets the size of the terminal on the other end of the session's pty.
+fn set_window_size(session: &PtySession, cols: u16, rows: u16) -> anyhow::Result<()> {
+    let fd = session.process().get_file_handle()?;
+    let size = nix::libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `fd` is a valid pty master, and `TIOCSWINSZ` reads a `winsize`.
+    let result = unsafe { nix::libc::ioctl(fd.as_raw_fd(), nix::libc::TIOCSWINSZ, &size) };
+    anyhow::ensure!(
+        result == 0,
+        "failed to set terminal size: {}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
 }
 
 /// The width of the widest line, without escape sequences.

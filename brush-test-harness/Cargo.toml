@@ -50,8 +50,8 @@ nix = { version = "0.32.0", features = ["fs", "process", "resource"] }
 # Defines the `pty` cfg (see build.rs) used to gate pty-based test code.
 cfg_aliases = "0.2.1"
 
-# expectrl's pty support (via ptyprocess) is limited to these platforms;
+# rexpect's pty support (via nix) is limited to these platforms;
 # pty-based tests are reported as unsupported elsewhere. Keep this list in sync
 # with the `pty` cfg in build.rs (which gates the code using this dependency).
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))'.dependencies]
-expectrl = "0.9.0"
+rexpect = "0.7.2"

@@ -207,50 +207,70 @@ impl TestCase {
 
     #[cfg(pty)]
     fn run_command_with_pty(&self, cmd: std::process::Command) -> Result<RunResult> {
-        use crate::util::{make_expectrl_output_readable, read_expectrl_log};
-        use expectrl::{Expect, process::Termios as _};
+        use crate::util::make_pty_output_readable;
+        use rexpect::process::{Signal, WaitStatus};
+        use rexpect::session::{Options, spawn_with_options};
 
-        let mut log = Vec::new();
-        let writer = std::io::Cursor::new(&mut log);
+        // Keep the previous 10s default expect timeout when the case sets none.
+        const DEFAULT_PTY_TIMEOUT_MS: u64 = 10_000;
 
         let start_time = std::time::Instant::now();
-        let mut p = expectrl::session::log(expectrl::Session::spawn(cmd)?, writer)?;
-        p.set_echo(true)?;
-        if let Some(timeout) = self.timeout_in_seconds {
-            p.set_expect_timeout(Some(std::time::Duration::from_secs(timeout)));
-        }
+
+        // rexpect turns the terminal's ECHO off, which is what the harness wants; it has no
+        // setter to configure that here.
+        let options = Options::new().timeout_ms(Some(
+            self.timeout_in_seconds
+                .map_or(DEFAULT_PTY_TIMEOUT_MS, |secs| secs.saturating_mul(1000)),
+        ));
+        let mut p = spawn_with_options(cmd, options)?;
+
+        // rexpect has no log stream, so the transcript of everything the shell wrote is
+        // accumulated here as expectations consume it.
+        let mut transcript = String::new();
 
         if let Some(stdin) = &self.stdin {
             for line in stdin.lines() {
                 if let Some(expectation) = line.strip_prefix("#expect:") {
-                    if let Err(inner) = p.expect(expectation) {
-                        return Ok(RunResult {
-                            exit_status: exited_with(1),
-                            stdout: read_expectrl_log(log)
-                                .map(make_expectrl_output_readable)
-                                .unwrap_or_default(),
-                            stderr: std::format!("failed to expect '{expectation}': {inner}"),
-                            duration: start_time.elapsed(),
-                        });
+                    match p.exp_string(expectation) {
+                        Ok(before) => {
+                            transcript.push_str(&before);
+                            transcript.push_str(expectation);
+                        }
+                        Err(inner) => {
+                            return Ok(RunResult {
+                                exit_status: exited_with(1),
+                                stdout: make_pty_output_readable(&transcript),
+                                stderr: std::format!("failed to expect '{expectation}': {inner}"),
+                                duration: start_time.elapsed(),
+                            });
+                        }
                     }
                 } else if let Some(control_code) = line.strip_prefix("#send:") {
                     match control_code.to_lowercase().as_str() {
-                        "ctrl+c" => p.send(expectrl::ControlCode::EndOfText)?,
-                        "ctrl+d" => p.send(expectrl::ControlCode::EndOfTransmission)?,
-                        "tab" => p.send(expectrl::ControlCode::HorizontalTabulation)?,
-                        "enter" => p.send(expectrl::ControlCode::LineFeed)?,
+                        "ctrl+c" => p.send_control('c')?,
+                        "ctrl+d" => p.send_control('d')?,
+                        "tab" => {
+                            p.send("\t")?;
+                        }
+                        "enter" => {
+                            p.send("\n")?;
+                        }
                         _ => (),
                     }
                 } else if line.trim() == "#expect-prompt" {
-                    if let Err(inner) = p.expect("test$ ") {
-                        return Ok(RunResult {
-                            exit_status: exited_with(1),
-                            stdout: read_expectrl_log(log)
-                                .map(make_expectrl_output_readable)
-                                .unwrap_or_default(),
-                            stderr: std::format!("failed to expect prompt: {inner}"),
-                            duration: start_time.elapsed(),
-                        });
+                    match p.exp_string("test$ ") {
+                        Ok(before) => {
+                            transcript.push_str(&before);
+                            transcript.push_str("test$ ");
+                        }
+                        Err(inner) => {
+                            return Ok(RunResult {
+                                exit_status: exited_with(1),
+                                stdout: make_pty_output_readable(&transcript),
+                                stderr: std::format!("failed to expect prompt: {inner}"),
+                                duration: start_time.elapsed(),
+                            });
+                        }
                     }
                 } else {
                     p.send(line)?;
@@ -258,40 +278,37 @@ impl TestCase {
             }
         }
 
-        if let Err(inner) = p.expect(expectrl::Eof) {
-            return Ok(RunResult {
-                exit_status: exited_with(1),
-                stdout: read_expectrl_log(log)
-                    .map(make_expectrl_output_readable)
-                    .unwrap_or_default(),
-                stderr: std::format!("failed to expect EOF: {inner}"),
-                duration: start_time.elapsed(),
-            });
+        match p.exp_eof() {
+            Ok(remaining) => transcript.push_str(&remaining),
+            Err(inner) => {
+                return Ok(RunResult {
+                    exit_status: exited_with(1),
+                    stdout: make_pty_output_readable(&transcript),
+                    stderr: std::format!("failed to expect EOF: {inner}"),
+                    duration: start_time.elapsed(),
+                });
+            }
         }
 
-        let mut wait_status = p.get_process().status()?;
+        let mut wait_status = p.process().status();
 
-        if matches!(wait_status, expectrl::process::unix::WaitStatus::StillAlive) {
+        if wait_status == Some(WaitStatus::StillAlive) {
             // Try to terminate it safely.
-            p.get_process_mut()
-                .kill(expectrl::process::unix::Signal::SIGTERM)?;
-            wait_status = p.get_process().wait()?;
+            p.process_mut().signal(Signal::SIGTERM)?;
+            wait_status = Some(p.process().wait()?);
         }
 
         let duration = start_time.elapsed();
-        let output = read_expectrl_log(log)?;
-        let cleaned = make_expectrl_output_readable(output);
+        let cleaned = make_pty_output_readable(&transcript);
 
         match wait_status {
-            expectrl::process::unix::WaitStatus::Exited(_, code) => Ok(RunResult {
+            Some(WaitStatus::Exited(_, code)) => Ok(RunResult {
                 exit_status: exited_with(code),
                 stdout: cleaned,
                 stderr: String::new(),
                 duration,
             }),
-            expectrl::process::unix::WaitStatus::Signaled(_, _, _) => {
-                Err(anyhow::anyhow!("process was signaled"))
-            }
+            Some(WaitStatus::Signaled(_, _, _)) => Err(anyhow::anyhow!("process was signaled")),
             _ => Err(anyhow::anyhow!(
                 "unexpected status for process: {wait_status:?}"
             )),
@@ -341,7 +358,7 @@ mod tests {
     fn shell_does_not_inherit_open_fds() {
         use std::os::fd::AsRawFd;
 
-        // A dup isn't close-on-exec, like the pty fds expectrl opens in another test's thread.
+        // A dup isn't close-on-exec, like the pty fds rexpect opens in another test's thread.
         let leaky = nix::unistd::dup(std::fs::File::open("/dev/null").unwrap()).unwrap();
         let fd = leaky.as_raw_fd();
         let mut cmd = std::process::Command::new("sh");
