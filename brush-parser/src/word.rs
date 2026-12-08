@@ -15,6 +15,7 @@ use std::fmt::Display;
 use crate::ParserOptions;
 use crate::SourceSpan;
 use crate::ast;
+use crate::cache;
 use crate::error;
 
 /// Encapsulates a `WordPiece` together with its position in the string it came from.
@@ -531,14 +532,15 @@ pub fn parse(
     word: &str,
     options: &ParserOptions,
 ) -> Result<Vec<WordPieceWithSource>, error::WordParseError> {
-    cacheable_parse(word, options)
+    thread_local! {
+        static CACHE: cache::Cache<(String, ParserOptions), Vec<WordPieceWithSource>> =
+            cache::new();
+    }
+    cache::get_or_parse(&CACHE, (word.to_owned(), options.clone()), || {
+        cacheable_parse(word, options)
+    })
 }
 
-#[cached::macros::cached(
-    max_size = 64,
-    key = "(String, ParserOptions)",
-    convert = r#"{ (word.to_owned(), options.to_owned()) }"#
-)]
 fn cacheable_parse(
     word: &str,
     options: &ParserOptions,
