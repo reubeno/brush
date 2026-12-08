@@ -12,25 +12,18 @@
 //! terminal emulator and answer each query themselves (or, for the timeout
 //! test, deliberately withhold an answer).
 
-// Only compile this for platforms supported by expectrl's pty backend.
+// Only compile this for platforms supported by rexpect's pty backend.
 #![cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "freebsd"
 ))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
-use std::time::Duration;
-
 use anyhow::Context;
-use expectrl::{
-    Expect, Session,
-    process::unix::{PtyStream, UnixProcess},
-    stream::log::LogStream,
-};
+use rexpect::session::{PtySession, spawn_command};
 
 const PROMPT: &str = "brush> ";
 const DSR_QUERY: &str = "\x1b[6n";
@@ -56,15 +49,16 @@ fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
 
     // Ctrl+T.
     session.send("\x14")?;
+    session.flush()?;
     session
-        .expect("BOUND_FIRED")
+        .exp_string("BOUND_FIRED")
         .context("bound command did not run")?;
     expect_next_prompt(&mut session, 0).context("no prompt after bound command")?;
 
     // The shell must still be interactive afterwards.
     session.send_line("echo STILL_$((40+2))")?;
     session
-        .expect("STILL_42")
+        .exp_string("STILL_42")
         .context("shell did not survive the bound command")?;
 
     Ok(())
@@ -84,9 +78,11 @@ fn completion_sees_text_after_cursor() -> anyhow::Result<()> {
 
     // Type the line, move the cursor back before `b`, and press Tab.
     session.send("mycmd a b")?;
+    session.flush()?;
     session.send("\x1b[D\t")?;
+    session.flush()?;
     session
-        .expect("WORDS=<mycmd a b> CWORD=2")
+        .exp_string("WORDS=<mycmd a b> CWORD=2")
         .context("completion did not see the whole line")?;
 
     Ok(())
@@ -114,8 +110,9 @@ fn bound_key_command_does_not_fire_preexec() -> anyhow::Result<()> {
 
     // Ctrl+T. The bound command runs, but nothing was typed, so no dispatch.
     session.send("\x14")?;
+    session.flush()?;
     session
-        .expect("BOUND_FIRED")
+        .exp_string("BOUND_FIRED")
         .context("bound command did not run")?;
     expect_next_prompt(&mut session, 0).context("no prompt after bound command")?;
 
@@ -123,10 +120,10 @@ fn bound_key_command_does_not_fire_preexec() -> anyhow::Result<()> {
     // dispatch anywhere would show up here.
     session.send_line("echo COUNT_$n")?;
     session
-        .expect("PRE_EXEC[echo COUNT_$n]")
+        .exp_string("PRE_EXEC[echo COUNT_$n]")
         .context("preexec did not fire for a typed line")?;
     session
-        .expect("COUNT_2")
+        .exp_string("COUNT_2")
         .context("preexec fired for something other than the two typed lines")?;
 
     Ok(())
@@ -150,14 +147,15 @@ fn osc_command_markers_stay_paired_for_a_bound_command() -> anyhow::Result<()> {
     // Ctrl+T. The bound command runs without the user typing a line, but it is still a
     // command, so it gets both markers around it.
     session.send("\x14")?;
+    session.flush()?;
     session
-        .expect(COMMAND_STARTED)
+        .exp_string(COMMAND_STARTED)
         .context("no command-started marker for the bound command")?;
     session
-        .expect("BOUND_FIRED")
+        .exp_string("BOUND_FIRED")
         .context("bound command did not run")?;
     session
-        .expect(COMMAND_FINISHED)
+        .exp_string(COMMAND_FINISHED)
         .context("no command-finished marker for the bound command")?;
 
     Ok(())
@@ -174,13 +172,13 @@ fn transient_cursor_query_timeout_is_tolerated() -> anyhow::Result<()> {
     // Withhold the answer to the query preceding the next prompt; crossterm
     // gives up on it after ~2s and the shell must carry on rather than exit.
     session.send_line("echo BEFORE_$((7*6))")?;
-    session.expect("BEFORE_42")?;
+    session.exp_string("BEFORE_42")?;
     expect_next_prompt(&mut session, 1)
         .context("shell did not survive one unanswered cursor query")?;
 
     session.send_line("echo AFTER_$((6*7))")?;
     session
-        .expect("AFTER_42")
+        .exp_string("AFTER_42")
         .context("shell not interactive after the unanswered query")?;
 
     Ok(())
@@ -195,15 +193,15 @@ fn unanswered_cursor_queries_still_yield_a_prompt() -> anyhow::Result<()> {
     expect_next_prompt(&mut session, 0)?;
 
     session.send_line("echo BEFORE_$((7*6))")?;
-    session.expect("BEFORE_42")?;
+    session.exp_string("BEFORE_42")?;
 
     // Never answer from here on.
     session
-        .expect(PROMPT)
+        .exp_string(PROMPT)
         .context("no prompt without cursor-query answers")?;
     session.send_line("echo AFTER_$((6*7))")?;
     session
-        .expect("AFTER_42")
+        .exp_string("AFTER_42")
         .context("shell not interactive without cursor-query answers")?;
 
     Ok(())
@@ -213,7 +211,7 @@ fn unanswered_cursor_queries_still_yield_a_prompt() -> anyhow::Result<()> {
 // Helpers
 //
 
-type ShellSession = Session<UnixProcess, LogStream<PtyStream, std::io::Stdout>>;
+type ShellSession = PtySession;
 
 /// Waits for the cursor-position query that precedes a prompt paint, answers
 /// it, and then waits for the prompt. The first `withhold` queries are left
@@ -221,15 +219,16 @@ type ShellSession = Session<UnixProcess, LogStream<PtyStream, std::io::Stdout>>;
 fn expect_next_prompt(session: &mut ShellSession, mut withhold: usize) -> anyhow::Result<()> {
     loop {
         session
-            .expect(DSR_QUERY)
+            .exp_string(DSR_QUERY)
             .context("no cursor-position query before prompt")?;
         if withhold > 0 {
             withhold -= 1;
             continue;
         }
         session.send(DSR_REPLY)?;
+        session.flush()?;
         session
-            .expect(PROMPT)
+            .exp_string(PROMPT)
             .context("no prompt after answered query")?;
         return Ok(());
     }
@@ -257,14 +256,7 @@ fn start_reedline_session_with(
     cmd.env("TERM", "xterm-256color");
     configure(&mut cmd);
 
-    let session = expectrl::session::Session::spawn(cmd)?;
-
-    // N.B. Replace with `session` directly to disable logging of the session.
-    let mut session = expectrl::session::log(session, std::io::stdout())?;
-
-    // The timeout tests deliberately let ~2s crossterm timeouts elapse,
-    // several in a row when the terminal never answers.
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    let session = spawn_command(cmd, Some(15_000))?;
 
     Ok(session)
 }

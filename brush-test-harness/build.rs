@@ -1,5 +1,5 @@
 //! Defines a `pty` cfg for platforms that have a working PTY backend (i.e.
-//! where the `expectrl` library we use for pty-based tests is supported).
+//! where the `rexpect` library we use for pty-based tests is supported).
 //!
 //! Keep this predicate in sync with the `[target.'cfg(...)'.dependencies]`
 //! section in `Cargo.toml` (Cargo manifests can't reference custom cfg names).
