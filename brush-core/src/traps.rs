@@ -181,6 +181,16 @@ pub struct TrapHandlerConfig {
 }
 
 impl TrapHandlerConfig {
+    /// Removes and returns the handler for `signal_type`, if any.
+    pub(crate) fn take_handler(&mut self, signal_type: TrapSignal) -> Option<TrapHandler> {
+        self.handlers.remove(&signal_type)
+    }
+
+    /// Puts back a handler that [`Self::take_handler`] took.
+    pub(crate) fn set_handler(&mut self, signal_type: TrapSignal, handler: TrapHandler) {
+        let _ = self.handlers.insert(signal_type, handler);
+    }
+
     /// Iterates over the registered handlers for trap signals.
     pub fn iter_handlers(&self) -> impl Iterator<Item = (TrapSignal, &TrapHandler)> {
         self.handlers

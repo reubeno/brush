@@ -811,11 +811,41 @@ pub(crate) async fn invoke_shell_function(
             .shell
             .enter_function(context.command_name.as_str(), &function, positional_args)?;
 
+    // As in bash, a function doesn't have its caller's RETURN trap unless functrace (`set -T`)
+    // is on: it's put back once the function returns, replacing any the function set.
+    let callers_return_trap = if shell
+        .options()
+        .shell_functions_inherit_debug_and_return_traps
+    {
+        None
+    } else {
+        shell.traps_mut().take_handler(traps::TrapSignal::Return)
+    };
+
     // A function executes within the current shell process and shares its caller's open files,
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
     let result = body.execute(&mut shell, &context.params).await;
+
+    // The RETURN trap runs as the function returns, still in it (for `$FUNCNAME`); not when
+    // it exits the shell.
+    let trap_error = if result.as_ref().is_ok_and(|r| !r.is_exit()) {
+        shell
+            .invoke_trap_handler(traps::TrapSignal::Return, &context.params)
+            .await
+            .err()
+    } else {
+        None
+    };
+    if let Some(handler) = callers_return_trap {
+        shell
+            .traps_mut()
+            .set_handler(traps::TrapSignal::Return, handler);
+    }
+    if let Some(error) = trap_error {
+        return Err(error);
+    }
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);

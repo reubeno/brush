@@ -164,10 +164,18 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         parse_result: Result<P, brush_parser::ParseError>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let mut result = self
-            .enter_script(call_type, source_info, args.map(Into::into))
+        let mut script = self.enter_script(call_type, source_info, args.map(Into::into));
+        let mut result = script
             .run_parsed_result(parse_result, source_info, params)
             .await?;
+
+        // A sourced script runs the RETURN trap as it returns, unless it exits the shell.
+        if matches!(call_type, callstack::ScriptCallType::Source) && !result.is_exit() {
+            let _ = script
+                .invoke_trap_handler(crate::traps::TrapSignal::Return, params)
+                .await?;
+        }
+        drop(script);
 
         // A `return` that ended the script has been used up at the script's boundary. All
         // other control flow is preserved.

@@ -533,8 +533,19 @@ cases:
       myfunc
       echo "after func"
 
+  - name: "RETURN trap - set in a function fires as it returns"
+    stdin: |
+      f() {
+        trap 'echo "[return: $FUNCNAME]"' RETURN
+        g
+        echo "in f"
+      }
+      g() { echo "in g"; }
+      f
+      g
+      trap -p RETURN
+
   - name: "RETURN trap - fires on sourced script completion"
-    known_failure: true # TODO(traps): RETURN trap not firing for sourced scripts
     test_files:
       - path: "sourced.sh"
         contents: |
@@ -559,7 +570,6 @@ cases:
       echo "done"
 
   - name: "RETURN trap - inherited with functrace"
-    known_failure: true # TODO(traps): RETURN trap inheritance with functrace not implemented
     stdin: |
       set -T
       trap 'echo "[return: ${FUNCNAME[0]:-main}]"' RETURN
