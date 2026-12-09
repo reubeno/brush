@@ -647,7 +647,6 @@ dependencies = [
  "const_format",
  "criterion",
  "crossterm",
- "descape",
  "diff",
  "etcetera",
  "expectrl",
@@ -1379,12 +1378,6 @@ dependencies = [
  "rustc_version",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "descape"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "700357d9fb22b5232a85e34a413c1a76ae649f532c31107e402dc84e9c03bfb2"
 
 [[package]]
 name = "diff"
