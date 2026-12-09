@@ -389,7 +389,6 @@ cases:
       echo $(echo @(`case x in x) echo x;; esac`))
 
   - name: "Pathname expansion of extglob containing backquoted command"
-    known_failure: true # TODO(patterns): extglobs containing an expansion never match
     stdin: |
       shopt -s extglob
       touch x
