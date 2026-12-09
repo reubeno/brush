@@ -129,13 +129,21 @@ impl ExecutionParameters {
         shell: &Shell<impl extensions::ShellExtensions>,
         fd: ShellFd,
     ) -> Option<openfiles::OpenFile> {
+        self.lookup_fd(shell, fd).cloned()
+    }
+
+    fn lookup_fd<'a>(
+        &'a self,
+        shell: &'a Shell<impl extensions::ShellExtensions>,
+        fd: ShellFd,
+    ) -> Option<&'a OpenFile> {
         match self.open_files.fd_entry(fd) {
-            openfiles::OpenFileEntry::Open(f) => Some(f.clone()),
+            openfiles::OpenFileEntry::Open(f) => Some(f),
             openfiles::OpenFileEntry::NotPresent => None,
             openfiles::OpenFileEntry::NotSpecified => {
                 // We didn't have this fd specified one way or the other; we fallback
                 // to what's represented in the shell's open files.
-                shell.persistent_open_files().try_fd(fd).cloned()
+                shell.persistent_open_files().try_fd(fd)
             }
         }
     }
@@ -1212,7 +1220,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
             match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
-                    if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
+                    if let Err(e) = setup_redirect_impl(
+                        &mut context.shell,
+                        &mut params,
+                        redirect,
+                        self.word_or_name.is_some(),
+                    )
+                    .await
                     {
                         writeln!(params.stderr(&context.shell), "error: {e}")?;
                         return Ok(ExecutionResult::general_error().into());
@@ -1753,11 +1767,20 @@ async fn apply_assignment(
     shell.env_mut().add(variable_name, new_var, creation_scope)
 }
 
-#[expect(clippy::too_many_lines)]
 pub(crate) async fn setup_redirect(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &'_ mut ExecutionParameters,
     redirect: &ast::IoRedirect,
+) -> Result<(), error::Error> {
+    setup_redirect_impl(shell, params, redirect, true).await
+}
+
+#[expect(clippy::too_many_lines)]
+async fn setup_redirect_impl(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &mut ExecutionParameters,
+    redirect: &ast::IoRedirect,
+    has_command: bool,
 ) -> Result<(), error::Error> {
     match redirect {
         ast::IoRedirect::OutputAndError(f, append) => {
@@ -1771,7 +1794,15 @@ pub(crate) async fn setup_redirect(
             setup_redirect_output_and_error_to(shell, params, &expanded_file_path, *append)?;
         }
 
-        ast::IoRedirect::File(specified_fd_num, kind, target) => {
+        ast::IoRedirect::File(_, kind, target) | ast::IoRedirect::NamedFile(_, kind, target) => {
+            let fd = match redirect {
+                ast::IoRedirect::File(fd, ..) => {
+                    RedirectFd::Fixed(fd.unwrap_or_else(|| get_default_fd_for_redirect_kind(kind)))
+                }
+                ast::IoRedirect::NamedFile(name, ..) => RedirectFd::Named(name),
+                _ => unreachable!(),
+            };
+
             match target {
                 ast::IoFileRedirectTarget::Filename(f) => {
                     let mut options = std::fs::File::options();
@@ -1786,7 +1817,6 @@ pub(crate) async fn setup_redirect(
                     let expanded_file_path: PathBuf =
                         shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
 
-                    let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     match kind {
                         ast::IoFileRedirectKind::Read => {
                             options.read(true);
@@ -1833,8 +1863,6 @@ pub(crate) async fn setup_redirect(
                         }
                     }
 
-                    let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
-
                     let opened_file = shell
                         .open_file(&options, &expanded_file_path, params)
                         .map_err(|err| {
@@ -1844,37 +1872,33 @@ pub(crate) async fn setup_redirect(
                             )
                         })?;
 
-                    params.open_files.set_fd(fd_num, opened_file);
+                    fd.install(shell, params, opened_file, has_command)?;
                 }
 
-                ast::IoFileRedirectTarget::Fd(fd) => {
-                    let default_fd_if_unspecified = match kind {
-                        ast::IoFileRedirectKind::DuplicateInput => 0,
-                        ast::IoFileRedirectKind::DuplicateOutput => 1,
-                        _ => {
-                            return error::unimp("unexpected redirect kind");
-                        }
-                    };
+                ast::IoFileRedirectTarget::Fd(source_fd) => {
+                    if !matches!(
+                        kind,
+                        ast::IoFileRedirectKind::DuplicateInput
+                            | ast::IoFileRedirectKind::DuplicateOutput
+                    ) {
+                        return error::unimp("unexpected redirect kind");
+                    }
 
-                    let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
-
-                    if let Some(target_file) = params.try_fd(shell, *fd) {
-                        params.open_files.set_fd(fd_num, target_file);
+                    if let Some(target_file) = params.try_fd(shell, *source_fd) {
+                        fd.install(shell, params, target_file, has_command)?;
                     } else {
-                        return Err(error::ErrorKind::BadFileDescriptor(*fd).into());
+                        return Err(error::ErrorKind::BadFileDescriptor(*source_fd).into());
                     }
                 }
 
                 ast::IoFileRedirectTarget::Duplicate(word) => {
-                    let default_fd_if_unspecified = match kind {
-                        ast::IoFileRedirectKind::DuplicateInput => 0,
-                        ast::IoFileRedirectKind::DuplicateOutput => 1,
-                        _ => {
-                            return error::unimp("unexpected redirect kind");
-                        }
-                    };
-
-                    let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
+                    if !matches!(
+                        kind,
+                        ast::IoFileRedirectKind::DuplicateInput
+                            | ast::IoFileRedirectKind::DuplicateOutput
+                    ) {
+                        return error::unimp("unexpected redirect kind");
+                    }
 
                     let mut expanded_fields =
                         expansion::full_expand_and_split_word(shell, params, word).await?;
@@ -1884,6 +1908,19 @@ pub(crate) async fn setup_redirect(
                     }
 
                     let mut expanded = expanded_fields.remove(0);
+
+                    if let RedirectFd::Named(name) = fd
+                        && expanded == "-"
+                    {
+                        let fd = shell
+                            .env()
+                            .get_str(name, shell)
+                            .and_then(|value| value.parse::<ShellFd>().ok())
+                            .filter(|fd| *fd >= 0)
+                            .ok_or(error::ErrorKind::InvalidRedirection)?;
+                        params.open_files.remove_fd(fd);
+                        return Ok(());
+                    }
 
                     let dash = if expanded.ends_with('-') {
                         expanded.pop();
@@ -1904,8 +1941,11 @@ pub(crate) async fn setup_redirect(
                             return Err(error::ErrorKind::BadFileDescriptor(source_fd_num).into());
                         };
 
-                        params.open_files.set_fd(fd_num, target_file);
-                    } else if fd_num == 1 && !dash {
+                        fd.install(shell, params, target_file, has_command)?;
+                        if matches!(fd, RedirectFd::Named(_)) && dash {
+                            params.open_files.remove_fd(source_fd_num);
+                        }
+                    } else if matches!(fd, RedirectFd::Fixed(1)) && !dash {
                         // Special case for compatibility: redirect stdout and stderr to the file
                         // given by `expanded`.
                         setup_redirect_output_and_error_to(
@@ -1915,7 +1955,7 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
-                    if dash {
+                    if dash && let RedirectFd::Fixed(fd_num) = fd {
                         // Close the specified fd. Ignore it if it's not valid.
                         params.open_files.remove_fd(fd_num);
                     }
@@ -1938,10 +1978,7 @@ pub(crate) async fn setup_redirect(
                             let target_file = substitution_file.clone();
                             params.open_files.set_fd(substitution_fd, substitution_file);
 
-                            let fd_num = specified_fd_num
-                                .unwrap_or_else(|| get_default_fd_for_redirect_kind(kind));
-
-                            params.open_files.set_fd(fd_num, target_file);
+                            fd.install(shell, params, target_file, has_command)?;
                         }
                         _ => return error::unimp("invalid process substitution"),
                     }
@@ -1949,9 +1986,13 @@ pub(crate) async fn setup_redirect(
             }
         }
 
-        ast::IoRedirect::HereDocument(fd_num, io_here) => {
-            // If not specified, default to stdin (fd 0).
-            let fd_num = fd_num.unwrap_or(0);
+        ast::IoRedirect::HereDocument(_, io_here)
+        | ast::IoRedirect::NamedHereDocument(_, io_here) => {
+            let fd = match redirect {
+                ast::IoRedirect::HereDocument(fd_num, _) => RedirectFd::Fixed(fd_num.unwrap_or(0)),
+                ast::IoRedirect::NamedHereDocument(name, _) => RedirectFd::Named(name),
+                _ => unreachable!(),
+            };
 
             // Expand if required.
             let io_here_doc = if io_here.requires_expansion {
@@ -1962,23 +2003,79 @@ pub(crate) async fn setup_redirect(
 
             let f = setup_open_file_with_contents(io_here_doc.as_str())?;
 
-            params.open_files.set_fd(fd_num, f);
+            fd.install(shell, params, f, has_command)?;
         }
 
-        ast::IoRedirect::HereString(fd_num, word) => {
-            // If not specified, default to stdin (fd 0).
-            let fd_num = fd_num.unwrap_or(0);
+        ast::IoRedirect::HereString(_, word) | ast::IoRedirect::NamedHereString(_, word) => {
+            let fd = match redirect {
+                ast::IoRedirect::HereString(fd_num, _) => RedirectFd::Fixed(fd_num.unwrap_or(0)),
+                ast::IoRedirect::NamedHereString(name, _) => RedirectFd::Named(name),
+                _ => unreachable!(),
+            };
 
             let mut expanded_word = expansion::basic_expand_word(shell, params, word).await?;
             expanded_word.push('\n');
 
             let f = setup_open_file_with_contents(expanded_word.as_str())?;
 
-            params.open_files.set_fd(fd_num, f);
+            fd.install(shell, params, f, has_command)?;
         }
     }
 
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum RedirectFd<'a> {
+    Fixed(ShellFd),
+    Named(&'a str),
+}
+
+impl RedirectFd<'_> {
+    fn install(
+        self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &mut ExecutionParameters,
+        file: OpenFile,
+        has_command: bool,
+    ) -> Result<(), error::Error> {
+        let name = match self {
+            Self::Fixed(fd) => {
+                params.open_files.set_fd(fd, file);
+                return Ok(());
+            }
+            Self::Named(name) => name,
+        };
+
+        let fd = (10..=OpenFiles::MAX_FD)
+            .find(|&fd| params.lookup_fd(shell, fd).is_none())
+            .ok_or(error::ErrorKind::TooManyOpenFiles)?;
+
+        if !has_command {
+            params.open_files.set_fd(fd, file);
+            return Ok(());
+        }
+
+        shell.env_mut().update_or_add(
+            name,
+            ShellValueLiteral::Scalar(fd.to_string()),
+            |_| Ok(()),
+            EnvironmentLookup::Anywhere,
+            EnvironmentScope::Global,
+        )?;
+
+        if shell.options().var_redir_close {
+            params.open_files.set_fd(fd, file);
+        } else {
+            // A temporary close may be masking the slot we just allocated.
+            if params.open_files.contains_fd(fd) {
+                params.open_files.set_fd(fd, file.clone());
+            }
+            shell.open_files_mut().set_fd(fd, file);
+        }
+
+        Ok(())
+    }
 }
 
 /// Sets up redirection of both stdout and stderr to the same file, given by `file_path`.
@@ -2076,7 +2173,7 @@ fn setup_process_substitution(
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an
     // available fd.
     let mut candidate_fd_num = 63;
-    while params.open_files.contains_fd(candidate_fd_num) {
+    while params.lookup_fd(shell, candidate_fd_num).is_some() {
         candidate_fd_num -= 1;
         if candidate_fd_num == 0 {
             return error::unimp("no available file descriptors");

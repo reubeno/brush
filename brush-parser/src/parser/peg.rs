@@ -555,13 +555,19 @@ peg::parser! {
 
         // N.B. here strings are extensions to the POSIX standard.
         rule io_redirect() -> ast::IoRedirect =
+            n:io_variable() f:io_file() {
+                    let (kind, target) = f;
+                    ast::IoRedirect::NamedFile(n.to_owned(), kind, target)
+                } /
             n:io_number()? f:io_file() {
                     let (kind, target) = f;
                     ast::IoRedirect::File(n, kind, target)
                 } /
             non_posix_extensions_enabled() specific_operator("&>>") target:filename() { ast::IoRedirect::OutputAndError(ast::Word::from(target), true) } /
             non_posix_extensions_enabled() specific_operator("&>") target:filename() { ast::IoRedirect::OutputAndError(ast::Word::from(target), false) } /
+            n:io_variable() specific_operator("<<<") w:word() { ast::IoRedirect::NamedHereString(n.to_owned(), ast::Word::from(w)) } /
             non_posix_extensions_enabled() n:io_number()? specific_operator("<<<") w:word() { ast::IoRedirect::HereString(n, ast::Word::from(w)) } /
+            n:io_variable() h:io_here() { ast::IoRedirect::NamedHereDocument(n.to_owned(), h) } /
             n:io_number()? h:io_here() { ast::IoRedirect::HereDocument(n, h) } /
             expected!("I/O redirect")
 
@@ -738,6 +744,15 @@ peg::parser! {
                 w.parse().map_err(|_| "io number out of range")
             }
 
+        rule io_variable() -> &'input str =
+            non_posix_extensions_enabled()
+            [Token::Word(w, name_loc)]
+            &([Token::Operator(o, redir_loc) if
+                    o.starts_with(['<', '>']) &&
+                    locations_are_contiguous(name_loc, redir_loc)]) {?
+                redirection_variable_name(w).ok_or("invalid redirection variable")
+            }
+
         //
         // Helpers
         //
@@ -786,6 +801,15 @@ fn add_pipe_extension_redirection(c: &mut ast::Command) {
 #[inline]
 fn locations_are_contiguous(loc_left: &crate::SourceSpan, loc_right: &crate::SourceSpan) -> bool {
     loc_left.end.byte_offset == loc_right.start.byte_offset
+}
+
+fn redirection_variable_name(word: &str) -> Option<&str> {
+    let name = word.strip_prefix('{')?.strip_suffix('}')?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    ((first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(name)
 }
 
 impl peg::Parse for Tokens<'_> {

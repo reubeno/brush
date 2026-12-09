@@ -1545,6 +1545,12 @@ pub enum IoRedirect {
     HereString(Option<IoFd>, Word),
     /// Redirection of both standard output and standard error (with optional append).
     OutputAndError(Word, bool),
+    /// File redirection with a shell variable holding the descriptor.
+    NamedFile(String, IoFileRedirectKind, IoFileRedirectTarget),
+    /// Here-document redirection with a shell variable holding the descriptor.
+    NamedHereDocument(String, IoHereDocument),
+    /// Here-string redirection with a shell variable holding the descriptor.
+    NamedHereString(String, Word),
 }
 
 impl Node for IoRedirect {}
@@ -1566,6 +1572,9 @@ impl Display for IoRedirect {
 
                 write!(f, "{kind} {target}")?;
             }
+            Self::NamedFile(name, kind, target) => {
+                write!(f, "{{{name}}}{kind} {target}")?;
+            }
             Self::OutputAndError(target, append) => {
                 write!(f, "&>")?;
                 if *append {
@@ -1580,12 +1589,18 @@ impl Display for IoRedirect {
 
                 write!(f, "<<{here_doc}")?;
             }
+            Self::NamedHereDocument(name, here_doc) => {
+                write!(f, "{{{name}}}<<{here_doc}")?;
+            }
             Self::HereString(fd_num, s) => {
                 if let Some(fd_num) = fd_num {
                     write!(f, "{fd_num}")?;
                 }
 
                 write!(f, "<<< {s}")?;
+            }
+            Self::NamedHereString(name, s) => {
+                write!(f, "{{{name}}}<<< {s}")?;
             }
         }
 
