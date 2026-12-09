@@ -251,9 +251,11 @@ impl TestCase {
                         "ctrl+d" => p.send_control('d')?,
                         "tab" => {
                             p.send("\t")?;
+                            p.flush()?;
                         }
                         "enter" => {
                             p.send("\n")?;
+                            p.flush()?;
                         }
                         _ => (),
                     }
@@ -274,6 +276,7 @@ impl TestCase {
                     }
                 } else {
                     p.send(line)?;
+                    p.flush()?;
                 }
             }
         }
