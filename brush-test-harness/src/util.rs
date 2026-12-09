@@ -91,13 +91,10 @@ mod tests {
 
     #[test]
     fn readable_output_keeps_backslashes() {
-        use descape::UnescapeExt;
-
         // A transcript is decoded already, so a backslash in it is just text: it must not be
         // unescaped.
         let output = "a\\tb";
         assert_eq!(make_pty_output_readable(output), output);
-        assert_eq!(output.to_unescaped().unwrap(), "a\tb");
     }
 
     #[test]
