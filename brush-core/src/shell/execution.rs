@@ -1,5 +1,6 @@
 //! Execution support for shell.
 
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use crate::{
@@ -71,7 +72,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Parsing is the caller's job. A parse error never reaches this function, so it is not
     /// reported as fatal the way [`Self::source_script`] reports one. The program also keeps
     /// the [`Self::parser_options`] it was parsed with (e.g., extended globbing), so a cache
-    /// of parsed programs should be keyed on them.
+    /// of parsed programs should be keyed on them and any aliases used when parsing.
     ///
     /// # Arguments
     ///
@@ -86,14 +87,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         args: I,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        self.run_in_script_frame(
-            callstack::ScriptCallType::Source,
-            source_info,
-            args,
-            Ok(program),
-            params,
-        )
-        .await
+        let mut result = self
+            .enter_script(
+                callstack::ScriptCallType::Source,
+                source_info,
+                args.map(Into::into),
+            )
+            .run_parsed_result(Ok(program), source_info, params)
+            .await?;
+        finish_script(&mut result);
+        Ok(result)
     }
 
     /// Parse and execute the given file as a shell script, returning the execution result.
@@ -134,50 +137,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let parse_result = self.parse(opened_file);
-
-        self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
-            .await
-    }
-
-    /// Runs a script's program in a new call frame for the script, as every way of running
-    /// a script file or a parsed program as a script does: enters the frame, runs the
-    /// program (or reports why it failed to parse), reports any error, and ends the
-    /// script's `return` at the script's boundary.
-    ///
-    /// # Arguments
-    ///
-    /// * `call_type` - The type of script call being made.
-    /// * `source_info` - Where the script came from, for its call frame and errors.
-    /// * `args` - The arguments to pass to the script as positional parameters.
-    /// * `parse_result` - The script's parsed program, or the error parsing it failed with.
-    /// * `params` - Execution parameters.
-    async fn run_in_script_frame<
-        S: Into<String>,
-        I: Iterator<Item = S>,
-        P: std::borrow::Borrow<brush_parser::ast::Program>,
-    >(
-        &mut self,
-        call_type: callstack::ScriptCallType,
-        source_info: &crate::SourceInfo,
-        args: I,
-        parse_result: Result<P, brush_parser::ParseError>,
-        params: &ExecutionParameters,
-    ) -> Result<ExecutionResult, error::Error> {
         let mut result = self
-            .enter_script(call_type, source_info, args.map(Into::into))
-            .run_parsed_result(parse_result, source_info, params)
+            .enter_script(call_type, &source_info, args.map(Into::into))
+            .run_reader(BufReader::new(opened_file), &source_info, params)
             .await?;
-
-        // A `return` that ended the script has been used up at the script's boundary. All
-        // other control flow is preserved.
-        if matches!(
-            result.next_control_flow,
-            ExecutionControlFlow::ReturnFromFunctionOrScript
-        ) {
-            result.next_control_flow = ExecutionControlFlow::Normal;
-        }
-
+        finish_script(&mut result);
         Ok(result)
     }
 
@@ -194,9 +158,70 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let parse_result = self.parse_string(command);
-        self.run_parsed_result(parse_result, source_info, params)
-            .await
+        let command = command.into();
+        Box::pin(self.run_reader(command.as_bytes(), source_info, params)).await
+    }
+
+    async fn run_reader(
+        &mut self,
+        mut reader: impl BufRead + Send,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let mut result = ExecutionResult::success();
+        let mut input = String::new();
+        let mut line_offset = 0;
+
+        loop {
+            let eof = match reader.read_line(&mut input) {
+                Ok(count) => count == 0,
+                Err(error) => {
+                    let parse_error = brush_parser::ParseError::Tokenizing {
+                        inner: error.into(),
+                        position: None,
+                    };
+                    return self
+                        .run_parsed_result::<brush_parser::ast::Program>(
+                            Err(parse_error),
+                            source_info,
+                            params,
+                        )
+                        .await;
+                }
+            };
+            if eof && input.is_empty() {
+                break;
+            }
+
+            // Alias definitions and options take effect after a complete command,
+            // not between commands separated by semicolons on the same line.
+            let parsed = self.parse_input(&input, line_offset);
+            if !eof
+                && (is_incomplete(&parsed)
+                    || (parsed.is_ok()
+                        && input
+                            .strip_suffix('\n')
+                            .filter(|input| input.ends_with('\\'))
+                            .is_some_and(|input| {
+                                is_incomplete(&self.parse_input(input, line_offset))
+                            })))
+            {
+                continue;
+            }
+            if !parsed
+                .as_ref()
+                .is_ok_and(|program| program.complete_commands.is_empty())
+            {
+                result = self.run_parsed_result(parsed, source_info, params).await?;
+                if !result.is_normal_flow() {
+                    break;
+                }
+            }
+
+            line_offset += input.bytes().filter(|b| *b == b'\n').count();
+            input.clear();
+        }
+        Ok(result)
     }
 
     /// Executes the given command, provided to a shell executable on the command
@@ -315,5 +340,25 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         expr: &brush_parser::ast::ArithmeticExpr,
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
+    }
+}
+
+const fn is_incomplete(
+    parsed: &Result<brush_parser::ast::Program, brush_parser::ParseError>,
+) -> bool {
+    match parsed {
+        Err(brush_parser::ParseError::ParsingAtEndOfInput) => true,
+        Err(brush_parser::ParseError::Tokenizing { inner, .. }) => inner.is_incomplete(),
+        _ => false,
+    }
+}
+
+const fn finish_script(result: &mut ExecutionResult) {
+    // A `return` that ended the script has been used up at the script's boundary.
+    if matches!(
+        result.next_control_flow,
+        ExecutionControlFlow::ReturnFromFunctionOrScript
+    ) {
+        result.next_control_flow = ExecutionControlFlow::Normal;
     }
 }
