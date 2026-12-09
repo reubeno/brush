@@ -212,28 +212,30 @@ fn terminate_suspended_pipeline() -> anyhow::Result<()> {
 #[test]
 fn resume_pipeline_stopped_in_background() -> anyhow::Result<()> {
     let mut session = start_shell_session()?;
-    session.expect_prompt()?;
+    session.expect_prompt().context("initial prompt")?;
 
     // In the background, `head` reads from the terminal, which stops the pipeline; `fg` must
     // give it the terminal, and continue it, without its stopping again.
     session.send_line("sh -c 'echo ready-$((1 + 1)) >&2; exec head -n 2' | sort")?;
-    session.expect("ready-2")?;
+    session.expect("ready-2").context("pipeline start")?;
     session.suspend()?;
     session
         .expect_prompt()
         .context("Prompt after suspending pipeline")?;
     session.send_line("bg")?;
-    session.expect_prompt()?;
+    session.expect_prompt().context("prompt after bg")?;
 
     // (`fg` shows the job's command once it has continued it.)
     session.send_line("fg")?;
-    session.expect("exec head -n 2")?;
+    session
+        .expect("exec head -n 2")
+        .context("fg command line")?;
     session.send("zebra\napple\n")?;
     session.flush()?;
     session
         .expect(Regex("apple\\s+zebra"))
         .context("sorted input after resuming the pipeline")?;
-    session.expect_prompt()?;
+    session.expect_prompt().context("final prompt")?;
 
     session.exit()?;
 
@@ -774,7 +776,7 @@ fn start_shell_session_with(
     cmd.env("TERM", "linux");
     configure(&mut cmd);
 
-    let session = spawn_command(cmd, Some(30_000))?;
+    let session = spawn_command(cmd, Some(12_000))?;
 
     let session = PtyReplSession::new(session, DEFAULT_PROMPT.to_owned());
 
