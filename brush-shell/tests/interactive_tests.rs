@@ -653,11 +653,11 @@ impl SessionExt for ShellSession {
     }
 
     fn exit(&mut self) -> anyhow::Result<()> {
+        // The process is killed when the session is dropped, so send the exit
+        // command without waiting: a stopped job can otherwise keep the shell
+        // alive and block the test.
         self.send_line("exit")?;
-        match self.exp_eof() {
-            Ok(_) | Err(rexpect::error::Error::EOF { .. }) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        Ok(())
     }
 }
 

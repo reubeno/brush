@@ -10,9 +10,9 @@
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
-use std::os::fd::AsRawFd as _;
+use std::process::Stdio;
 
-use rexpect::session::{PtySession, spawn_command};
+use rexpect::session::{Options, StreamSession};
 
 /// Runs `script` with `brush -c` in a terminal `cols` wide and returns its
 /// output. `$BRUSH` names the shell.
@@ -23,30 +23,36 @@ fn run_in_terminal(cols: u16, script: &str) -> anyhow::Result<String> {
     cmd.env_clear().env("TERM", "xterm");
     cmd.env("BRUSH", assert_cmd::cargo::cargo_bin!("brush"));
 
-    let mut session = spawn_command(cmd, Some(8_000))?;
-    // The script reads a line first, so it runs only once the size is set.
-    set_window_size(&session, cols, 24)?;
-    session.send_line("")?;
-    Ok(session.exp_eof()?)
-}
-
-/// Sets the size of the terminal on the other end of the session's pty.
-fn set_window_size(session: &PtySession, cols: u16, rows: u16) -> anyhow::Result<()> {
-    let fd = session.process().get_file_handle()?;
-    let size = nix::libc::winsize {
-        ws_row: rows,
+    // Make the pty with the size already set: on macOS the size can't be set
+    // through the master afterwards.
+    let size = nix::pty::Winsize {
+        ws_row: 24,
         ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    // SAFETY: `fd` is a valid pty master, and `TIOCSWINSZ` reads a `winsize`.
-    let result = unsafe { nix::libc::ioctl(fd.as_raw_fd(), nix::libc::TIOCSWINSZ, &size) };
-    anyhow::ensure!(
-        result == 0,
-        "failed to set terminal size: {}",
-        std::io::Error::last_os_error()
+    let pty = nix::pty::openpty(&size, None)?;
+    let master = std::fs::File::from(pty.master);
+    let slave = std::fs::File::from(pty.slave);
+    cmd.stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+
+    let mut child = cmd.spawn()?;
+    // Close the parent's copy of the slave, or the master never sees EOF.
+    drop(cmd);
+
+    let mut session = StreamSession::new(
+        master.try_clone()?,
+        master,
+        Options::new().timeout_ms(Some(8_000)),
     );
-    Ok(())
+    // The script reads a line first, so it runs only once the size is set.
+    session.send_line("")?;
+    let output = session.exp_eof()?;
+    // `brushctl --help` exits with a usage status, as the help is what the tests inspect.
+    let _status = child.wait()?;
+    Ok(output)
 }
 
 /// The width of the widest line, without escape sequences.
