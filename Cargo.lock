@@ -692,7 +692,6 @@ dependencies = [
  "cfg_aliases",
  "clap",
  "colored",
- "descape",
  "diff",
  "expectrl",
  "glob",
@@ -1328,7 +1327,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
