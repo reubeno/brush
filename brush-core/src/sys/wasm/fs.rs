@@ -61,16 +61,11 @@ enum Access {
 /// read-only preopen isn't writable.
 #[cfg(target_os = "wasi")]
 fn access(path: &std::path::Path, access: Access) -> bool {
-    // WASI paths are UTF-8.
-    let Some(path) = path.to_str().and_then(|p| std::ffi::CString::new(p).ok()) else {
-        return false;
-    };
     let mode = match access {
-        Access::Read => libc::R_OK,
-        Access::Write => libc::W_OK,
+        Access::Read => rustix::fs::Access::READ_OK,
+        Access::Write => rustix::fs::Access::WRITE_OK,
     };
-    // SAFETY: `path` is a NUL-terminated string that outlives the call.
-    unsafe { libc::access(path.as_ptr(), mode) == 0 }
+    rustix::fs::access(path, mode).is_ok()
 }
 
 /// Without WASI there's nothing to ask, so a path need only exist.
