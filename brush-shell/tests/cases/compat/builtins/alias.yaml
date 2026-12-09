@@ -72,6 +72,30 @@ cases:
       alias fmt='printf "[%s]\n" -a --format "table {{.Names}}\t{{.State}}"'
       fmt
 
+  - name: "Alias with quoted text and a command separator"
+    stdin: |
+      shopt -s expand_aliases
+      alias protect='printf "<%s>\n" "rm is forbidden"; false'
+      protect -r -f
+      echo "status=$?"
+
+  - name: "Alias command separator interacts with surrounding and-or list"
+    stdin: |
+      shopt -s expand_aliases
+      alias two='echo one; echo two'
+      false && two more
+
+  - name: "Multi-line alias keeps the invocation line in a script"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          shopt -s expand_aliases
+          alias report='echo "first: $LINENO"
+          echo "second: $LINENO"'
+          report; echo "invocation: $LINENO"
+          echo "after: $LINENO"
+
   - name: "Alias body with single-quoted args"
     stdin: |
       shopt -s expand_aliases
@@ -189,12 +213,10 @@ cases:
       for i in 1 2; do pr $i; done
 
   #
-  # Cases the current (execution-time) alias implementation does not handle.
-  # These need alias substitution to move into the tokenizer; see issue #57.
+  # Alias substitution before command parsing.
   #
 
   - name: "Quoting the command name suppresses alias expansion"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias e='echo aliased'
@@ -203,14 +225,12 @@ cases:
       "e" 2>/dev/null || echo "quote-suppressed"
 
   - name: "Alias body containing a pipeline"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias pl='echo hello | tr a-z A-Z'
       pl
 
   - name: "Alias body containing a redirection"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias w='echo written > out.txt'
@@ -218,20 +238,18 @@ cases:
       cat out.txt
 
   - name: "Alias body containing a command separator"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias two='echo one; echo two'
       two
 
   - name: "Alias defined and used on the same line"
-    known_failure: true # Issue #57
+    ignore_stderr: true # brush doesn't prefix errors with script name and line
     stdin: |
       shopt -s expand_aliases
       alias sl='echo same-line'; sl
 
   - name: "Alias with trailing space"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias cmd='echo '
@@ -241,7 +259,6 @@ cases:
       cmd other otherother
 
   - name: "Alias referencing to alias"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias myalias=echo
@@ -249,7 +266,6 @@ cases:
       outeralias 'hello'
 
   - name: "Alias to keywords"
-    known_failure: true # Issue #286
     stdin: |
       shopt -s expand_aliases
       alias myalias=if

@@ -1,6 +1,6 @@
 //! Parsing for shell instances.
 
-use std::io::Read;
+use std::{collections::HashMap, io::Read};
 
 use crate::{Shell, extensions, trace_categories};
 
@@ -14,7 +14,11 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         let mut parser = create_parser(reader, &self.parser_options());
 
         tracing::debug!(target: trace_categories::PARSE, "Parsing reader as program...");
-        parser.parse_program()
+        if self.options.expand_aliases {
+            parser.parse_program_with_aliases(self.aliases(), 0)
+        } else {
+            parser.parse_program()
+        }
     }
 
     /// Parses the given string as a shell program, returning the resulting Abstract Syntax Tree
@@ -28,7 +32,22 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         s: S,
     ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
         let s: String = s.into();
-        parse_string_impl(&s, &self.parser_options())
+        self.parse_input(&s, 0)
+    }
+
+    pub(super) fn parse_input(
+        &self,
+        input: &str,
+        line_offset: usize,
+    ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
+        let options = self.parser_options();
+        let aliases = self.options.expand_aliases.then(|| self.aliases());
+        if line_offset == 0 && aliases.is_none_or(HashMap::is_empty) {
+            return parse_string_impl(input, &options);
+        }
+        let empty = HashMap::new();
+        create_parser(input.as_bytes(), &options)
+            .parse_program_with_aliases(aliases.unwrap_or(&empty), line_offset)
     }
 
     /// Returns the options that should be used for parsing shell programs; reflects
