@@ -1545,6 +1545,8 @@ pub enum IoRedirect {
     HereString(Option<IoFd>, Word),
     /// Redirection of both standard output and standard error (with optional append).
     OutputAndError(Word, bool),
+    /// Redirection of both standard output and standard error to a process substitution.
+    OutputAndErrorProcessSubstitution(ProcessSubstitutionKind, SubshellCommand, bool),
 }
 
 impl Node for IoRedirect {}
@@ -1567,11 +1569,12 @@ impl Display for IoRedirect {
                 write!(f, "{kind} {target}")?;
             }
             Self::OutputAndError(target, append) => {
-                write!(f, "&>")?;
-                if *append {
-                    write!(f, ">")?;
-                }
-                write!(f, " {target}")?;
+                let operator = if *append { "&>>" } else { "&>" };
+                write!(f, "{operator} {target}")?;
+            }
+            Self::OutputAndErrorProcessSubstitution(kind, command, append) => {
+                let operator = if *append { "&>>" } else { "&>" };
+                write!(f, "{operator} {kind}{command}")?;
             }
             Self::HereDocument(fd_num, here_doc) => {
                 if let Some(fd_num) = fd_num {
