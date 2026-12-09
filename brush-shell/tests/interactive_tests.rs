@@ -210,6 +210,11 @@ fn terminate_suspended_pipeline() -> anyhow::Result<()> {
 
 #[test_with::executable(sh, head, sort)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the backgrounded pty reader exits instead of stopping until fg, so the input \
+              reaches the shell"
+)]
 fn resume_pipeline_stopped_in_background() -> anyhow::Result<()> {
     let mut session = start_shell_session()?;
     session.expect_prompt().context("initial prompt")?;
@@ -225,9 +230,10 @@ fn resume_pipeline_stopped_in_background() -> anyhow::Result<()> {
     session.send_line("bg")?;
     session.expect_prompt().context("prompt after bg")?;
 
-    // Queue the input before `fg` runs the job: once it has the terminal, `head` reads it
-    // at once, instead of racing the shell after `fg` returns.
     session.send_line("fg")?;
+    session
+        .expect("exec head -n 2")
+        .context("fg command line")?;
     session.send("zebra\napple\n")?;
     session.flush()?;
     session
