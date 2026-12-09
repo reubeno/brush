@@ -225,11 +225,9 @@ fn resume_pipeline_stopped_in_background() -> anyhow::Result<()> {
     session.send_line("bg")?;
     session.expect_prompt().context("prompt after bg")?;
 
-    // (`fg` shows the job's command once it has continued it.)
+    // Queue the input before `fg` runs the job: once it has the terminal, `head` reads it
+    // at once, instead of racing the shell after `fg` returns.
     session.send_line("fg")?;
-    session
-        .expect("exec head -n 2")
-        .context("fg command line")?;
     session.send("zebra\napple\n")?;
     session.flush()?;
     session
