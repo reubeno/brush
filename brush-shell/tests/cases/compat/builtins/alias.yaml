@@ -157,6 +157,48 @@ cases:
       alias echo='echo prefix'
       echo hello
 
+  - name: "Alias referencing to alias"
+    stdin: |
+      shopt -s expand_aliases
+      alias myalias=echo
+      alias outeralias=myalias
+      outeralias 'hello'
+
+  - name: "Nested aliases preserve argument order"
+    stdin: |
+      shopt -s expand_aliases
+      alias inner='printf "[%s]\n" inner'
+      alias middle='inner "middle arg"'
+      alias outer='middle outer'
+      outer "last arg"
+
+  - name: "Nested alias cycle leaves the repeated command name unexpanded"
+    stdin: |
+      shopt -s expand_aliases
+      first() { printf "[%s]\n" "$@"; }
+      alias first='second from-first'
+      alias second='first from-second'
+      first last
+
+  - name: "An empty nested alias can be expanded again"
+    stdin: |
+      shopt -s expand_aliases
+      alias empty=''
+      alias inner='echo reached'
+      alias outer='empty empty inner'
+      outer
+
+  - name: "Nested alias lookup does not expand quoted or generated names"
+    stdin: |
+      shopt -s expand_aliases
+      inner() { echo "function: $*"; }
+      alias inner='echo alias'
+      alias quoted='"inner"'
+      alias generated='$cmd'
+      cmd=inner
+      quoted arg
+      generated arg
+
   - name: "Aliases are not expanded when expand_aliases is unset"
     stdin: |
       alias x='echo aliased'
@@ -240,14 +282,6 @@ cases:
 
       cmd other otherother
 
-  - name: "Alias referencing to alias"
-    known_failure: true # Issue #57
-    stdin: |
-      shopt -s expand_aliases
-      alias myalias=echo
-      alias outeralias=myalias
-      outeralias 'hello'
-
   - name: "Alias to keywords"
     known_failure: true # Issue #286
     stdin: |
@@ -325,3 +359,12 @@ cases:
       exp E1=val
       echo "E1=$E1"
       declare -p E1
+
+  - name: "Nested alias supplying a declaration builtin"
+    stdin: |
+      shopt -s expand_aliases
+      alias inner='declare -a'
+      alias outer=inner
+      v="a b"
+      outer arr=($v)
+      declare -p arr
