@@ -559,18 +559,27 @@ peg::parser! {
                     let (kind, target) = f;
                     ast::IoRedirect::File(n, kind, target)
                 } /
-            non_posix_extensions_enabled() specific_operator("&>>") target:filename() { ast::IoRedirect::OutputAndError(ast::Word::from(target), true) } /
-            non_posix_extensions_enabled() specific_operator("&>") target:filename() { ast::IoRedirect::OutputAndError(ast::Word::from(target), false) } /
+            non_posix_extensions_enabled() append:output_and_error_operator() sub:process_substitution() {
+                let (kind, command) = sub;
+                ast::IoRedirect::OutputAndErrorProcessSubstitution(kind, command, append)
+            } /
+            non_posix_extensions_enabled() append:output_and_error_operator() f:filename() {
+                ast::IoRedirect::OutputAndError(ast::Word::from(f), append)
+            } /
             non_posix_extensions_enabled() n:io_number()? specific_operator("<<<") w:word() { ast::IoRedirect::HereString(n, ast::Word::from(w)) } /
             n:io_number()? h:io_here() { ast::IoRedirect::HereDocument(n, h) } /
             expected!("I/O redirect")
+
+        rule output_and_error_operator() -> bool =
+            specific_operator("&>>") { true } /
+            specific_operator("&>") { false }
 
         // N.B. Process substitution forms are extensions to the POSIX standard.
         rule io_file() -> (ast::IoFileRedirectKind, ast::IoFileRedirectTarget) =
             specific_operator("<")  f:io_filename() { (ast::IoFileRedirectKind::Read, f) } /
             specific_operator("<&") f:io_fd_duplication_source() { (ast::IoFileRedirectKind::DuplicateInput, f) } /
             specific_operator(">")  f:io_filename() { (ast::IoFileRedirectKind::Write, f) } /
-            specific_operator(">&") f:io_fd_duplication_source() { (ast::IoFileRedirectKind::DuplicateOutput, f) } /
+            specific_operator(">&") f:(io_process_substitution() / io_fd_duplication_source()) { (ast::IoFileRedirectKind::DuplicateOutput, f) } /
             specific_operator(">>") f:io_filename() { (ast::IoFileRedirectKind::Append, f) } /
             specific_operator("<>") f:io_filename() { (ast::IoFileRedirectKind::ReadAndWrite, f) } /
             specific_operator(">|") f:io_filename() { (ast::IoFileRedirectKind::Clobber, f) }
@@ -582,11 +591,14 @@ peg::parser! {
             w:[Token::Word(_, _)] {? w.to_str().parse().or(Err("io_fd u32")) }
 
         rule io_filename() -> ast::IoFileRedirectTarget =
+            io_process_substitution() /
+            f:filename() { ast::IoFileRedirectTarget::Filename(ast::Word::from(f)) }
+
+        rule io_process_substitution() -> ast::IoFileRedirectTarget =
             non_posix_extensions_enabled() sub:process_substitution() {
                 let (kind, subshell) = sub;
                 ast::IoFileRedirectTarget::ProcessSubstitution(kind, subshell)
-            } /
-            f:filename() { ast::IoFileRedirectTarget::Filename(ast::Word::from(f)) }
+            }
 
         rule filename() -> &'input Token =
             word()
