@@ -206,8 +206,9 @@ impl TestCase {
     }
 
     #[cfg(pty)]
+    #[expect(clippy::too_many_lines, reason = "one linear pty interaction")]
     fn run_command_with_pty(&self, cmd: std::process::Command) -> Result<RunResult> {
-        use crate::util::make_pty_output_readable;
+        use crate::util::{decode_pty_output, encode_pty_needle, make_pty_output_readable};
         use rexpect::process::{Signal, WaitStatus};
         use rexpect::session::{Options, spawn_with_options};
 
@@ -231,16 +232,19 @@ impl TestCase {
         if let Some(stdin) = &self.stdin {
             for line in stdin.lines() {
                 if let Some(expectation) = line.strip_prefix("#expect:") {
-                    match p.exp_string(expectation) {
+                    match p.exp_string(&encode_pty_needle(expectation)) {
                         Ok(before) => {
-                            transcript.push_str(&before);
+                            transcript.push_str(&decode_pty_output(&before));
                             transcript.push_str(expectation);
                         }
                         Err(inner) => {
                             return Ok(RunResult {
                                 exit_status: exited_with(1),
                                 stdout: make_pty_output_readable(&transcript),
-                                stderr: std::format!("failed to expect '{expectation}': {inner}"),
+                                stderr: std::format!(
+                                    "failed to expect '{expectation}': {}",
+                                    decode_pty_output(&inner.to_string())
+                                ),
                                 duration: start_time.elapsed(),
                             });
                         }
@@ -260,16 +264,19 @@ impl TestCase {
                         _ => (),
                     }
                 } else if line.trim() == "#expect-prompt" {
-                    match p.exp_string("test$ ") {
+                    match p.exp_string(&encode_pty_needle("test$ ")) {
                         Ok(before) => {
-                            transcript.push_str(&before);
+                            transcript.push_str(&decode_pty_output(&before));
                             transcript.push_str("test$ ");
                         }
                         Err(inner) => {
                             return Ok(RunResult {
                                 exit_status: exited_with(1),
                                 stdout: make_pty_output_readable(&transcript),
-                                stderr: std::format!("failed to expect prompt: {inner}"),
+                                stderr: std::format!(
+                                    "failed to expect prompt: {}",
+                                    decode_pty_output(&inner.to_string())
+                                ),
                                 duration: start_time.elapsed(),
                             });
                         }
@@ -282,12 +289,15 @@ impl TestCase {
         }
 
         match p.exp_eof() {
-            Ok(remaining) => transcript.push_str(&remaining),
+            Ok(remaining) => transcript.push_str(&decode_pty_output(&remaining)),
             Err(inner) => {
                 return Ok(RunResult {
                     exit_status: exited_with(1),
                     stdout: make_pty_output_readable(&transcript),
-                    stderr: std::format!("failed to expect EOF: {inner}"),
+                    stderr: std::format!(
+                        "failed to expect EOF: {}",
+                        decode_pty_output(&inner.to_string())
+                    ),
                     duration: start_time.elapsed(),
                 });
             }

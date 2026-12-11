@@ -17,16 +17,12 @@
 //! whole path. (See issue #1318 for an example of such a regression.)
 
 // Only compile this for platforms supported by rexpect's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
 use anyhow::Context;
+use brush_test_harness::util::{decode_pty_output, encode_pty_needle};
 use std::time::Duration;
 
 use rexpect::{
@@ -66,11 +62,11 @@ fn noediting_reads_commands_without_starting_the_terminal_editor() -> anyhow::Re
     // and hide a regression in backend selection.
     let (_, startup) = session
         .exp_any(vec![
-            ReadUntil::String(DEFAULT_PROMPT.to_owned()),
-            ReadUntil::String("\x1b[6n".to_owned()),
+            ReadUntil::String(encode_pty_needle(DEFAULT_PROMPT)),
+            ReadUntil::String(encode_pty_needle("\x1b[6n")),
         ])
         .context("waiting for the unedited prompt")?;
-    assert_eq!(startup, DEFAULT_PROMPT);
+    assert_eq!(decode_pty_output(&startup), DEFAULT_PROMPT);
     expect_responsive_shell(session, /* expect_prompt */ false)
 }
 
@@ -173,7 +169,10 @@ fn expect_responsive_shell(mut session: PtySession, expect_prompt: bool) -> anyh
         .context("Shell did not respond to input within the startup timeout")?;
 
     session.send_line("exit")?;
-    session.exp_eof().context("Shell did not exit cleanly")?;
+    session
+        .exp_eof()
+        .map(|output| decode_pty_output(&output))
+        .context("Shell did not exit cleanly")?;
 
     Ok(())
 }
@@ -187,11 +186,11 @@ fn expect_answering_queries(session: &mut PtySession, needle: &str) -> anyhow::R
 
     loop {
         let (_, matched) = session.exp_any(vec![
-            ReadUntil::String(needle.to_owned()),
-            ReadUntil::String(CURSOR_POSITION_QUERY.to_owned()),
+            ReadUntil::String(encode_pty_needle(needle)),
+            ReadUntil::String(encode_pty_needle(CURSOR_POSITION_QUERY)),
         ])?;
 
-        if matched == CURSOR_POSITION_QUERY {
+        if decode_pty_output(&matched) == CURSOR_POSITION_QUERY {
             // Report the cursor as being at row 1, column 1.
             session.send("\x1b[1;1R")?;
             session.flush()?;
