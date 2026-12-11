@@ -76,6 +76,7 @@ pub(crate) fn init_well_known_vars(
 
     // BASHOPTS
     let mut bashopts_var = ShellVariable::new(ShellValue::Dynamic {
+        kind: variables::DynamicValueKind::Scalar,
         getter: |shell| shell.options().shopt_optstr().into(),
         setter: |_| (),
     });
@@ -91,6 +92,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_ALIASES",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::AssociativeArray,
             getter: |shell| {
                 let values = variables::ArrayLiteral(
                     shell
@@ -111,6 +113,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_ARGC",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| get_bash_argc_value(shell),
             setter: |_| (),
         }),
@@ -120,6 +123,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_ARGV",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| get_bash_argv_value(shell),
             setter: |_| (),
         }),
@@ -129,6 +133,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_ARGV0",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::Scalar,
             getter: |shell| {
                 let argv0 = shell.current_shell_name().unwrap_or_default();
                 argv0.to_string().into()
@@ -142,6 +147,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_CMDS",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::AssociativeArray,
             getter: |shell| {
                 shell
                     .program_location_cache()
@@ -159,6 +165,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_LINENO",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| get_bash_lineno_value(shell),
             setter: |_| (),
         }),
@@ -168,6 +175,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_SOURCE",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| get_bash_source_value(shell),
             setter: |_| (),
         }),
@@ -177,6 +185,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "BASH_SUBSHELL",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::Scalar,
             getter: |shell| shell.depth().to_string().into(),
             setter: |_| (),
         }),
@@ -223,6 +232,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "DIRSTACK",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| {
                 shell
                     .directory_stack()
@@ -239,6 +249,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "EPOCHREALTIME",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::Scalar,
             getter: |_shell| {
                 let now = std::time::SystemTime::now();
                 let since_epoch = now
@@ -262,6 +273,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "EPOCHSECONDS",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::Scalar,
             getter: |_shell| {
                 let now = std::time::SystemTime::now();
                 let since_epoch = now
@@ -284,6 +296,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "FUNCNAME",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| get_funcname_value(shell),
             setter: |_| (),
         }),
@@ -295,6 +308,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "GROUPS",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |_shell| {
                 let groups = get_current_user_gids();
                 ShellValue::indexed_array_from_strings(
@@ -307,6 +321,7 @@ pub(crate) fn init_well_known_vars(
 
     // HISTCMD
     let mut histcmd_var = ShellVariable::new(ShellValue::Dynamic {
+        kind: variables::DynamicValueKind::Scalar,
         getter: |shell| {
             shell
                 .history()
@@ -354,6 +369,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "LINENO",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::Scalar,
             getter: |shell| get_lineno(shell).to_string().into(),
             setter: |_| (),
         }),
@@ -419,6 +435,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "PIPESTATUS",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::IndexedArray,
             getter: |shell| {
                 ShellValue::indexed_array_from_strings(
                     shell.last_pipeline_statuses().iter().map(|s| s.to_string()),
@@ -437,6 +454,7 @@ pub(crate) fn init_well_known_vars(
 
     // RANDOM
     let mut random_var = ShellVariable::new(ShellValue::Dynamic {
+        kind: variables::DynamicValueKind::Scalar,
         getter: get_random_value,
         setter: |_| (),
     });
@@ -447,6 +465,7 @@ pub(crate) fn init_well_known_vars(
     shell.env_mut().set_global(
         "SECONDS",
         ShellVariable::new(ShellValue::Dynamic {
+            kind: variables::DynamicValueKind::Scalar,
             getter: |shell| {
                 let now = std::time::SystemTime::now();
                 let since_last = now
@@ -473,6 +492,7 @@ pub(crate) fn init_well_known_vars(
 
     // SHELLOPTS
     let mut shellopts_var = ShellVariable::new(ShellValue::Dynamic {
+        kind: variables::DynamicValueKind::Scalar,
         getter: |shell| shell.options().seto_optstr().into(),
         setter: |_| (),
     });
@@ -488,6 +508,7 @@ pub(crate) fn init_well_known_vars(
 
     // SRANDOM
     let mut random_var = ShellVariable::new(ShellValue::Dynamic {
+        kind: variables::DynamicValueKind::Scalar,
         getter: get_srandom_value,
         setter: |_| (),
     });
