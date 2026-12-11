@@ -203,7 +203,17 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
 
             // Compose the prompt.
-            Self::compose_prompt(&mut shell, &self.terminal_integration).await?
+            let primary = match shell.compose_prompt().await {
+                Ok(prompt) => prompt,
+                Err(error) => {
+                    if let Some(exit) = error.expansion_control_flow() {
+                        shell.set_last_exit_status(exit.exit_code.into());
+                        return Ok(InteractiveExecutionResult::Executed(exit));
+                    }
+                    return Err(error.into());
+                }
+            };
+            Self::compose_prompt(&mut shell, &self.terminal_integration, primary).await?
         } else {
             InteractivePrompt::default()
         };
@@ -240,10 +250,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
     async fn compose_prompt(
         shell: &mut brush_core::Shell<SE>,
         terminal_integration: &crate::term_integration::TerminalIntegration,
+        primary: String,
     ) -> Result<InteractivePrompt, ShellError> {
         // Now that we've done that, compose the prompt.
         let mut prompt = InteractivePrompt {
-            prompt: shell.compose_prompt().await?,
+            prompt: primary,
             alt_side_prompt: shell.compose_alt_side_prompt().await?,
             continuation_prompt: shell.compose_continuation_prompt().await?,
         };
@@ -369,7 +380,16 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // Display the pre-command prompt on stderr (if there is one). Like the other prompts,
         // this is expanded only by a shell that's interactive in the `$-` sense.
         if shell.options().interactive {
-            let precmd_prompt = shell.compose_precmd_prompt().await?;
+            let precmd_prompt = match shell.compose_precmd_prompt().await {
+                Ok(prompt) => prompt,
+                Err(err) => {
+                    if let Some(result) = err.expansion_control_flow() {
+                        shell.set_last_exit_status(result.exit_code.into());
+                        return Ok(ControlFlow::Break(result));
+                    }
+                    return Err(err.into());
+                }
+            };
             if !precmd_prompt.is_empty() {
                 eprint!("{precmd_prompt}");
                 std::io::stderr().flush()?;

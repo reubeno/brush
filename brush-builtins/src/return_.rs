@@ -27,7 +27,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReturnCommand {
             context.shell.last_exit_status()
         };
 
-        if context.shell.in_function() || context.shell.in_sourced_script() {
+        if context.shell.has_local_variable_scope() || context.shell.in_sourced_script() {
             let mut result = ExecutionResult::new(code_8bit);
             result.next_control_flow = ExecutionControlFlow::ReturnFromFunctionOrScript;
 

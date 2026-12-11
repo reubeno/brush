@@ -261,6 +261,11 @@ impl<'a, SE: brush_core::ShellExtensions> Highlighter<'a, SE> {
                 self.highlight_program(command.as_str(), piece.start + 2 /* opening $( */);
                 self.set_next_missing_kind(HighlightKind::CommandSubstitution);
             }
+            brush_parser::word::WordPiece::CurrentShellCommandSubstitution { command, reply } => {
+                self.set_next_missing_kind(HighlightKind::CommandSubstitution);
+                self.highlight_program(&command, piece.start + 2 + usize::from(reply));
+                self.set_next_missing_kind(HighlightKind::CommandSubstitution);
+            }
             brush_parser::word::WordPiece::ArithmeticExpression(_) => {
                 // TODO(highlighting): Consider individually highlighting pieces of the expression
                 // itself.

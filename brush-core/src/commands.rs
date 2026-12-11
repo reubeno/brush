@@ -885,6 +885,62 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     Ok(output_str)
 }
 
+pub(crate) async fn invoke_command_in_current_shell(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    command: String,
+    reply: bool,
+) -> Result<String, error::Error> {
+    use std::io::{Read as _, Seek as _};
+
+    let mut params = params.clone();
+    // Use a file rather than a pipe: synchronous builtins can emit more than
+    // a pipe holds while this task owns the caller's mutable shell.
+    let mut capture = if reply {
+        None
+    } else {
+        let file = tempfile::tempfile()?;
+        params.set_fd(OpenFiles::STDOUT_FD, file.try_clone()?.into());
+        Some(file)
+    };
+    let mut shell = shell.enter_scope(env::EnvironmentScope::Local);
+    if reply {
+        shell.env_mut().add(
+            "REPLY",
+            variables::ShellVariable::new(variables::ShellValue::Unset(
+                variables::ShellValueUnsetType::Untyped,
+            )),
+            env::EnvironmentScope::Local,
+        )?;
+    }
+    let parsed = shell.parse_string(command);
+    let status = shell
+        .run_parsed_result(parsed, &crate::SourceInfo::from("main"), &params)
+        .await?;
+    shell.set_last_exit_status(status.exit_code.into());
+    if !matches!(
+        status.next_control_flow,
+        ExecutionControlFlow::Normal | ExecutionControlFlow::ReturnFromFunctionOrScript
+    ) {
+        return Err(error::ErrorKind::ExpansionControlFlow {
+            flow: status.next_control_flow,
+            status: status.exit_code,
+        }
+        .into());
+    }
+    if let Some(file) = &mut capture {
+        file.rewind()?;
+        let mut output = String::new();
+        file.read_to_string(&mut output)?;
+        Ok(output)
+    } else {
+        Ok(shell
+            .env()
+            .get_str("REPLY", &*shell)
+            .map_or_else(String::new, Cow::into_owned))
+    }
+}
+
 async fn run_substitution_command(
     mut shell: Shell<impl extensions::ShellExtensions>,
     mut params: ExecutionParameters,
