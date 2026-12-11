@@ -213,6 +213,45 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// Resolves the file that the `source` and `.` builtins should read for the given name.
+    ///
+    /// A name containing a path separator is a path, and is used as given. Any other name is
+    /// looked up as a file in each directory of `PATH`, when the `sourcepath` option is
+    /// enabled; the file need not be executable. If `PATH` has no such file, the name is used
+    /// as given, so that the working directory is searched. In POSIX mode, the working
+    /// directory is not searched this way; the lookup then returns `None` (unless a `PATH`
+    /// entry, e.g. an empty one, names it).
+    ///
+    /// An unset or empty `PATH` consists of the working directory alone.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name given to the builtin.
+    pub fn resolve_script_to_source(&self, name: &str) -> Option<PathBuf> {
+        if crate::sys::fs::contains_path_separator(name) {
+            return Some(PathBuf::from(name));
+        }
+
+        if self.options.source_builtin_searches_path {
+            let path_var = self.env.get_str("PATH", self).unwrap_or_default();
+            let dirs: Vec<PathBuf> = if path_var.is_empty() {
+                vec![PathBuf::new()]
+            } else {
+                crate::sys::fs::split_paths(path_var.as_ref()).collect()
+            };
+
+            if let Some(found) = pathsearch::search_for_file(dirs, name, self.working_dir()) {
+                return Some(found);
+            }
+        }
+
+        if self.options.posix_mode {
+            None
+        } else {
+            Some(PathBuf::from(name))
+        }
+    }
+
     /// Gets the absolute form of the given path.
     ///
     /// # Arguments
