@@ -280,7 +280,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     }
 }
 
-fn shell_fd_path_to_fd(path: &Path) -> Option<ShellFd> {
+pub(super) fn shell_fd_path_to_fd(path: &Path) -> Option<ShellFd> {
     match path.to_str()? {
         "/dev/stdin" => return Some(openfiles::OpenFiles::STDIN_FD),
         "/dev/stdout" => return Some(openfiles::OpenFiles::STDOUT_FD),
