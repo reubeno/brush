@@ -40,6 +40,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             return Ok(ExecutionResult::new(2));
         }
 
+        // uucore reports an argument that isn't a number (`%d abc`) on stderr
+        // and in its exit code, then formats it as 0 and carries on; the
+        // exit code is how we return 1 for it, as bash does.
+        uucore::error::set_exit_code(0);
+
         if let Some(variable_name) = self.output_variables.last() {
             // Format to a u8 vector.
             let mut result: Vec<u8> = vec![];
@@ -63,7 +68,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             context.stdout().flush()?;
         }
 
-        Ok(ExecutionResult::success())
+        Ok(ExecutionResult::new(u8::from(
+            uucore::error::get_exit_code() != 0,
+        )))
     }
 }
 
