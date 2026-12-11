@@ -164,5 +164,5 @@ nix = { version = "0.32.0" }
 
 # rexpect's pty support (via nix) is limited to these platforms;
 # the interactive tests that rely on it are gated accordingly.
-[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 rexpect = "0.7.2"

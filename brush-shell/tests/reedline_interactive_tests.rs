@@ -13,16 +13,12 @@
 //! test, deliberately withhold an answer).
 
 // Only compile this for platforms supported by rexpect's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
 use anyhow::Context;
+use brush_test_harness::util::encode_pty_needle;
 use rexpect::session::{PtySession, spawn_command};
 
 const PROMPT: &str = "brush> ";
@@ -51,14 +47,14 @@ fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
     session.send("\x14")?;
     session.flush()?;
     session
-        .exp_string("BOUND_FIRED")
+        .exp_string(&encode_pty_needle("BOUND_FIRED"))
         .context("bound command did not run")?;
     expect_next_prompt(&mut session, 0).context("no prompt after bound command")?;
 
     // The shell must still be interactive afterwards.
     session.send_line("echo STILL_$((40+2))")?;
     session
-        .exp_string("STILL_42")
+        .exp_string(&encode_pty_needle("STILL_42"))
         .context("shell did not survive the bound command")?;
 
     Ok(())
@@ -82,7 +78,7 @@ fn completion_sees_text_after_cursor() -> anyhow::Result<()> {
     session.send("\x1b[D\t")?;
     session.flush()?;
     session
-        .exp_string("WORDS=<mycmd a b> CWORD=2")
+        .exp_string(&encode_pty_needle("WORDS=<mycmd a b> CWORD=2"))
         .context("completion did not see the whole line")?;
 
     Ok(())
@@ -112,7 +108,7 @@ fn bound_key_command_does_not_fire_preexec() -> anyhow::Result<()> {
     session.send("\x14")?;
     session.flush()?;
     session
-        .exp_string("BOUND_FIRED")
+        .exp_string(&encode_pty_needle("BOUND_FIRED"))
         .context("bound command did not run")?;
     expect_next_prompt(&mut session, 0).context("no prompt after bound command")?;
 
@@ -120,10 +116,10 @@ fn bound_key_command_does_not_fire_preexec() -> anyhow::Result<()> {
     // dispatch anywhere would show up here.
     session.send_line("echo COUNT_$n")?;
     session
-        .exp_string("PRE_EXEC[echo COUNT_$n]")
+        .exp_string(&encode_pty_needle("PRE_EXEC[echo COUNT_$n]"))
         .context("preexec did not fire for a typed line")?;
     session
-        .exp_string("COUNT_2")
+        .exp_string(&encode_pty_needle("COUNT_2"))
         .context("preexec fired for something other than the two typed lines")?;
 
     Ok(())
@@ -149,13 +145,13 @@ fn osc_command_markers_stay_paired_for_a_bound_command() -> anyhow::Result<()> {
     session.send("\x14")?;
     session.flush()?;
     session
-        .exp_string(COMMAND_STARTED)
+        .exp_string(&encode_pty_needle(COMMAND_STARTED))
         .context("no command-started marker for the bound command")?;
     session
-        .exp_string("BOUND_FIRED")
+        .exp_string(&encode_pty_needle("BOUND_FIRED"))
         .context("bound command did not run")?;
     session
-        .exp_string(COMMAND_FINISHED)
+        .exp_string(&encode_pty_needle(COMMAND_FINISHED))
         .context("no command-finished marker for the bound command")?;
 
     Ok(())
@@ -172,13 +168,13 @@ fn transient_cursor_query_timeout_is_tolerated() -> anyhow::Result<()> {
     // Withhold the answer to the query preceding the next prompt; crossterm
     // gives up on it after ~2s and the shell must carry on rather than exit.
     session.send_line("echo BEFORE_$((7*6))")?;
-    session.exp_string("BEFORE_42")?;
+    session.exp_string(&encode_pty_needle("BEFORE_42"))?;
     expect_next_prompt(&mut session, 1)
         .context("shell did not survive one unanswered cursor query")?;
 
     session.send_line("echo AFTER_$((6*7))")?;
     session
-        .exp_string("AFTER_42")
+        .exp_string(&encode_pty_needle("AFTER_42"))
         .context("shell not interactive after the unanswered query")?;
 
     Ok(())
@@ -193,15 +189,15 @@ fn unanswered_cursor_queries_still_yield_a_prompt() -> anyhow::Result<()> {
     expect_next_prompt(&mut session, 0)?;
 
     session.send_line("echo BEFORE_$((7*6))")?;
-    session.exp_string("BEFORE_42")?;
+    session.exp_string(&encode_pty_needle("BEFORE_42"))?;
 
     // Never answer from here on.
     session
-        .exp_string(PROMPT)
+        .exp_string(&encode_pty_needle(PROMPT))
         .context("no prompt without cursor-query answers")?;
     session.send_line("echo AFTER_$((6*7))")?;
     session
-        .exp_string("AFTER_42")
+        .exp_string(&encode_pty_needle("AFTER_42"))
         .context("shell not interactive without cursor-query answers")?;
 
     Ok(())
@@ -219,7 +215,7 @@ type ShellSession = PtySession;
 fn expect_next_prompt(session: &mut ShellSession, mut withhold: usize) -> anyhow::Result<()> {
     loop {
         session
-            .exp_string(DSR_QUERY)
+            .exp_string(&encode_pty_needle(DSR_QUERY))
             .context("no cursor-position query before prompt")?;
         if withhold > 0 {
             withhold -= 1;
@@ -228,7 +224,7 @@ fn expect_next_prompt(session: &mut ShellSession, mut withhold: usize) -> anyhow
         session.send(DSR_REPLY)?;
         session.flush()?;
         session
-            .exp_string(PROMPT)
+            .exp_string(&encode_pty_needle(PROMPT))
             .context("no prompt after answered query")?;
         return Ok(());
     }

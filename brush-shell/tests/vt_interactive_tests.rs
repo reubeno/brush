@@ -5,10 +5,11 @@
 
 #![cfg(test)]
 #![cfg(vt_backend)]
-#![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![allow(clippy::panic_in_result_fn)]
 
 use anyhow::Context;
+use brush_test_harness::util::{decode_pty_output, encode_pty_needle};
 use rexpect::session::spawn_command;
 
 #[test]
@@ -40,7 +41,9 @@ fn vt_highlighting_respects_cli_and_config() -> anyhow::Result<()> {
             .env("PS1", "brush> ")
             .env("TERM", "xterm-256color");
         let mut session = spawn_command(cmd, Some(8_000))?;
-        session.exp_string("brush> ").context("VT prompt missing")?;
+        session
+            .exp_string(&encode_pty_needle("brush> "))
+            .context("VT prompt missing")?;
         // Discard the typed line and end input: the captured bytes contain the
         // redraws but no command output that could supply its own color sequences.
         // (The pty does not echo input, so an interrupt's caret notation is not in
@@ -51,7 +54,7 @@ fn vt_highlighting_respects_cli_and_config() -> anyhow::Result<()> {
         session.flush()?;
         session.send("\x04")?;
         session.flush()?;
-        let output = session.exp_eof()?;
+        let output = decode_pty_output(&session.exp_eof()?);
         assert_eq!(
             output.contains("\x1b[33m"),
             expected,

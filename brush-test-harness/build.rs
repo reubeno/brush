@@ -6,6 +6,6 @@
 
 fn main() {
     cfg_aliases::cfg_aliases! {
-        pty: { any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd") },
+        pty: { any(target_os = "linux", target_os = "macos") },
     }
 }

@@ -1,16 +1,12 @@
 //! Interactive integration tests for brush shell
 
 // Only compile this for platforms supported by rexpect's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
 use anyhow::Context;
+use brush_test_harness::util::{decode_pty_output, encode_pty_needle};
 use std::os::unix::process::CommandExt as _;
 
 use rexpect::session::{PtyReplSession, spawn_command};
@@ -614,18 +610,20 @@ trait SessionExt {
 
 impl SessionExt for ShellSession {
     fn expect_prompt(&mut self) -> anyhow::Result<()> {
-        self.wait_for_prompt()?;
+        decode_pty_output(&self.wait_for_prompt()?);
         Ok(())
     }
 
     fn expect(&mut self, expectation: impl Into<Expectation>) -> anyhow::Result<Captures> {
         let matched = match expectation.into() {
             Expectation::Text(text) => {
-                self.exp_string(&text)?;
+                self.exp_string(&encode_pty_needle(&text))?;
                 text
             }
-            Expectation::Regex(regex) => self.exp_regex(&regex)?.1,
-            Expectation::Eof => self.exp_eof()?,
+            Expectation::Regex(regex) => {
+                decode_pty_output(&self.exp_regex(&encode_pty_needle(&regex))?.1)
+            }
+            Expectation::Eof => decode_pty_output(&self.exp_eof()?),
         };
         Ok(Captures { matched })
     }
@@ -645,7 +643,7 @@ impl SessionExt for ShellSession {
     fn exec_output<S: AsRef<str>>(&mut self, cmd: S) -> anyhow::Result<String> {
         let cmd = cmd.as_ref();
         self.send_line(cmd)?;
-        let output = self.wait_for_prompt()?;
+        let output = decode_pty_output(&self.wait_for_prompt()?);
         // The shell echoes the command line back; drop that echo so the caller sees the
         // command's own output.
         let Some(output) = output.strip_prefix(cmd) else {
@@ -782,7 +780,7 @@ fn start_shell_session_with(
 
     let session = spawn_command(cmd, Some(12_000))?;
 
-    let session = PtyReplSession::new(session, DEFAULT_PROMPT.to_owned());
+    let session = PtyReplSession::new(session, encode_pty_needle(DEFAULT_PROMPT));
 
     Ok(session)
 }

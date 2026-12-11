@@ -20,6 +20,28 @@ pub fn make_pty_output_readable<S: AsRef<str>>(output: S) -> String {
     strip_ansi_escapes::strip_str(output)
 }
 
+/// Encodes a string or regex for passing to rexpect.
+///
+/// rexpect's reader turns each incoming byte into a `char` (`byte as char`), so the shell's
+/// UTF-8 output arrives as Latin-1-style text: `é` (`0xc3 0xa9`) is buffered as `Ã©`. Mapping
+/// the needle's UTF-8 bytes to chars the same way makes expectations match what the reader
+/// holds. ASCII, including regex metacharacters, is unchanged.
+#[cfg(pty)]
+pub fn encode_pty_needle(needle: &str) -> String {
+    needle.bytes().map(char::from).collect()
+}
+
+/// Reverses [`encode_pty_needle`]: maps each char back to its byte and decodes the bytes as
+/// (lossy) UTF-8, so output returned by rexpect reads as the shell wrote it.
+#[cfg(pty)]
+pub fn decode_pty_output(output: &str) -> String {
+    let bytes: Vec<u8> = output
+        .chars()
+        .filter_map(|c| u8::try_from(u32::from(c)).ok())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Writes a diff between two strings to a writer.
 pub fn write_diff(
     writer: &mut impl std::io::Write,
@@ -100,5 +122,18 @@ mod tests {
     #[test]
     fn readable_output_drops_vt_escape_sequences() {
         assert_eq!(make_pty_output_readable("\u{1b}[31mred\u{1b}[0m"), "red");
+    }
+
+    #[cfg(pty)]
+    #[test]
+    fn pty_needle_encoding_round_trips_utf8() {
+        assert_eq!(decode_pty_output(&encode_pty_needle("é\n")), "é\n");
+    }
+
+    #[cfg(pty)]
+    #[test]
+    fn pty_output_decoding_is_lossy_for_invalid_bytes() {
+        let encoded: String = [0xff_u8, b'a'].into_iter().map(char::from).collect();
+        assert_eq!(decode_pty_output(&encoded), "\u{fffd}a");
     }
 }

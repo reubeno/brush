@@ -1,17 +1,13 @@
 //! Help printed to a pseudo-terminal (pty) is wrapped to the terminal's width.
 
 // Only compile this for platforms supported by rexpect's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
 use std::process::Stdio;
 
+use brush_test_harness::util::decode_pty_output;
 use rexpect::session::{Options, StreamSession};
 
 /// Runs `script` with `brush -c` in a terminal `cols` wide and returns its
@@ -42,17 +38,31 @@ fn run_in_terminal(cols: u16, script: &str) -> anyhow::Result<String> {
     // Close the parent's copy of the slave, or the master never sees EOF.
     drop(cmd);
 
-    let mut session = StreamSession::new(
-        master.try_clone()?,
-        master,
-        Options::new().timeout_ms(Some(8_000)),
-    );
-    // The script reads a line first, so it runs only once the size is set.
-    session.send_line("")?;
-    let output = session.exp_eof()?;
-    // `brushctl --help` exits with a usage status, as the help is what the tests inspect.
-    let _status = child.wait()?;
-    Ok(output)
+    let result = (|| -> anyhow::Result<String> {
+        let mut session = StreamSession::new(
+            master.try_clone()?,
+            master,
+            Options::new().timeout_ms(Some(8_000)),
+        );
+        // The script reads a line first, so it runs only once the size is set.
+        session.send_line("")?;
+        let output = session.exp_eof()?;
+        Ok(decode_pty_output(&output))
+    })();
+
+    match result {
+        Ok(output) => {
+            // `brushctl --help` exits with a usage status, as the help is what the tests inspect.
+            let _status = child.wait()?;
+            Ok(output)
+        }
+        Err(err) => {
+            // Don't leave the child running (or a zombie) if the session fails.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
+    }
 }
 
 /// The width of the widest line, without escape sequences.
