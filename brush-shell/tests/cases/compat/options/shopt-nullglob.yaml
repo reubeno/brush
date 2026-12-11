@@ -77,3 +77,39 @@ cases:
     stdin: |
       shopt -s nullglob
       echo "result:" nonexistent_dir/*/
+
+  - name: "nullglob keeps a bracket split by a slash"
+    stdin: |
+      shopt -s nullglob
+      echo "1:" [a/b]
+      echo "2:" x/[a/b]
+      echo "3:" [/]
+      echo "4:" [a/b]*
+      mkdir '[a'
+      touch '[a/b]x'
+      echo "5:" [a/b]*
+
+  - name: "nullglob still drops an extglob split by a slash"
+    stdin: |
+      shopt -s extglob nullglob
+      echo "1:" @(a/b)
+      echo "2:" [a/b]
+      mkdir a
+      touch a/b
+      echo "3:" @(a/b)
+
+  - name: "extglob containing a slash matches other alternatives"
+    stdin: |
+      touch hit
+      shopt -s extglob nullglob
+      set -- @(a/b|hit)
+      printf '1: matches=%s first=%s\n' "$#" "${1-}"
+      printf '2: <%s>\n' !(a/b)
+      set -- @(a"/"b|hit)
+      printf '3: matches=%s first=%s\n' "$#" "${1-}"
+      printf '4: <%s>\n' !(a"/"b)
+      set -- @("a/b"|hit)
+      printf '5: matches=%s first=%s\n' "$#" "${1-}"
+      mkdir -p a && touch a/b
+      set -- a/@(x/y|b)
+      printf '6: matches=%s first=%s\n' "$#" "${1-}"
