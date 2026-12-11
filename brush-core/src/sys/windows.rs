@@ -11,6 +11,7 @@ pub use crate::sys::stubs::resource;
 
 /// Signal processing utilities
 pub mod signal {
+    pub use crate::sys::stubs::signal::terminate_by_hangup;
     pub(crate) use crate::sys::stubs::signal::*;
     pub use tokio::signal::ctrl_c as await_ctrl_c;
 }

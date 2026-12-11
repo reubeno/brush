@@ -301,3 +301,16 @@ fn siginfo_to_wait_status(
 
     Ok(status)
 }
+
+/// Finishes a standalone session with the kernel's default SIGHUP disposition.
+#[doc(hidden)]
+pub fn terminate_by_hangup() -> ! {
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
+
+    let action = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+    // SAFETY: the standalone shell has finished saving history and owns its process.
+    if unsafe { sigaction(Signal::SIGHUP, &action) }.is_ok() {
+        let _ = nix::sys::signal::raise(Signal::SIGHUP);
+    }
+    std::process::exit(129);
+}
