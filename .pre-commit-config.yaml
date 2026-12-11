@@ -102,7 +102,7 @@ repos:
   # network.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: a76b92851fc9eede9f9bc4073eb55202f34eb0df # frozen: 0.39.0
+    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
     hooks:
       - id: check-jsonschema
         name: Validate release-plz.toml
@@ -168,7 +168,7 @@ repos:
   # Cargo.toml or Cargo.lock is among the files.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/EmbarkStudios/cargo-deny
-    rev: adb895020813e70afbde054925a6686648deb0b5 # frozen: 0.22.1
+    rev: ad2e4bfa0993badcdc05f40041a967f181494886 # frozen: 0.22.3
     hooks:
       - id: cargo-deny
         alias: deps
