@@ -174,3 +174,24 @@ cases:
   - name: ". --help prints what help . prints"
     stdin: |
       [[ "$(. --help; echo .)" == "$(help .; echo .)" ]] && echo "same"
+
+  - name: "set -v starts echoing input inside a sourced file"
+    test_files:
+      - path: "verbose.sh"
+        contents: |
+          set -v
+          echo visible
+          set +v
+          echo quiet
+          return 4
+          echo unreachable
+    args: ["-c", '. ./verbose.sh; echo "source:$?"']
+
+  - name: "A later source syntax error leaves earlier commands executed in POSIX mode"
+    test_files:
+      - path: "partial.sh"
+        contents: |
+          printf 'first\n'
+          echo )
+    args: ["--posix", "-c", '. ./partial.sh; echo "source:$?"']
+    ignore_stderr: true
