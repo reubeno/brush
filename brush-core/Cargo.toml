@@ -51,6 +51,7 @@ rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 hostname = "0.4.2"
+tempfile = "3.27.0"
 tokio = { version = "1.52.3", features = [
     "io-util",
     "macros",

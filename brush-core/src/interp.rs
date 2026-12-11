@@ -1960,7 +1960,7 @@ pub(crate) async fn setup_redirect(
                 io_here.doc.flatten()
             };
 
-            let f = setup_open_file_with_contents(io_here_doc.as_str())?;
+            let f = setup_open_file_with_contents(shell, io_here_doc.as_str())?;
 
             params.open_files.set_fd(fd_num, f);
         }
@@ -1972,7 +1972,7 @@ pub(crate) async fn setup_redirect(
             let mut expanded_word = expansion::basic_expand_word(shell, params, word).await?;
             expanded_word.push('\n');
 
-            let f = setup_open_file_with_contents(expanded_word.as_str())?;
+            let f = setup_open_file_with_contents(shell, expanded_word.as_str())?;
 
             params.open_files.set_fd(fd_num, f);
         }
@@ -2086,25 +2086,20 @@ fn setup_process_substitution(
     Ok((candidate_fd_num, target_file))
 }
 
-fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Error> {
-    let (reader, mut writer) = sys::pipes::pipe()?;
+fn setup_open_file_with_contents(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    contents: &str,
+) -> Result<OpenFile, error::Error> {
+    // Temporary files go in the shell's $TMPDIR, when it's set; otherwise in
+    // the system's temporary directory.
+    let temp_dir = shell
+        .env_str("TMPDIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| shell.absolute_path(dir.as_ref()));
 
-    let bytes = contents.as_bytes();
-
-    // ast-grep-ignore: platform-cfg-outside-sys
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::os::fd::AsFd as _;
-
-        let len = i32::try_from(bytes.len())
-            .map_err(|_err| error::Error::from(error::ErrorKind::TooMuchData))?;
-        nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_SETPIPE_SZ(len))?;
-    }
-
-    writer.write_all(bytes)?;
-    drop(writer);
-
-    Ok(reader.into())
+    sys::pipes::reader_with_contents(contents.as_bytes(), temp_dir.as_deref()).map_err(|err| {
+        error::ErrorKind::RedirectionFailure("here-document".to_owned(), err.to_string()).into()
+    })
 }
 
 // Sizes depend on the platform's types, so they're only checked where they were measured.

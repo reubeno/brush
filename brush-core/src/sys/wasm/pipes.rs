@@ -165,6 +165,22 @@ pub(crate) fn pipe() -> std::io::Result<(PipeReader, PipeWriter)> {
     Ok((PipeReader::new(pipe.clone()), PipeWriter::new(pipe)))
 }
 
+/// Returns a readable file that yields `contents` and then end-of-file, e.g. for
+/// a here-document or here-string.
+///
+/// These pipes buffer without bound, so `contents` always fit and `temp_dir` is
+/// unused.
+pub(crate) fn reader_with_contents(
+    contents: &[u8],
+    _temp_dir: Option<&std::path::Path>,
+) -> std::io::Result<OpenFile> {
+    use std::io::Write as _;
+
+    let (reader, mut writer) = pipe()?;
+    writer.write_all(contents)?;
+    Ok(reader.into())
+}
+
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
 mod tests {
