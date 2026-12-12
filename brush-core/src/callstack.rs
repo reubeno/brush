@@ -187,6 +187,15 @@ impl Frame {
         self.pos_as_source_info(self.current.as_ref())
     }
 
+    /// Returns the position at which this frame was entered as a new `SourceInfo`,
+    /// combining the frame's `source_info` and `entry` position. Returns `None` if
+    /// the entry point is not known.
+    pub fn entry_pos_as_source_info(&self) -> Option<crate::SourceInfo> {
+        self.entry
+            .as_ref()
+            .map(|entry| self.pos_as_source_info(Some(entry)))
+    }
+
     fn pos_as_source_info(&self, pos: Option<&Arc<crate::SourcePosition>>) -> crate::SourceInfo {
         let mut new_start = if let Some(existing_start) = &self.source_info.start {
             if let Some(current) = pos {
@@ -316,47 +325,32 @@ impl CallStack {
             return Ok(());
         }
 
-        color_print::cwriteln!(f, "<underline>Call stack (most recent first):</underline>")?;
+        writeln!(f, "Call stack (most recent first):")?;
 
         for (index, frame) in self.iter().enumerate() {
             let si = frame.current_pos_as_source_info();
 
-            color_print::cwrite!(
-                f,
-                "   <dim>#{index}</dim><yellow>|</yellow> <strong>{}</strong>",
-                si.source
-            )?;
+            write!(f, "   #{index}| {}", si.source)?;
 
             if let Some(pos) = &si.start {
-                color_print::cwrite!(f, ":<cyan>{}</cyan>,<cyan>{}</cyan>", pos.line, pos.column)?;
+                write!(f, ":{},{}", pos.line, pos.column)?;
             }
 
-            color_print::cwrite!(f, " (<dim>{}</dim>", frame.frame_type)?;
+            write!(f, " ({}", frame.frame_type)?;
 
             if options.show_entry_points {
-                if let Some(entry) = &frame.entry {
-                    let entry_si = frame.pos_as_source_info(Some(entry));
+                if let Some(entry_si) = frame.entry_pos_as_source_info() {
                     if let Some(entry_start) = &entry_si.start {
-                        color_print::cwrite!(
-                            f,
-                            " <dim>entered at {}:{}</dim>",
-                            entry_si.source,
-                            entry_start
-                        )?;
+                        write!(f, " entered at {}:{}", entry_si.source, entry_start)?;
                     }
                 }
             }
 
-            color_print::cwriteln!(f, ")")?;
+            writeln!(f, ")")?;
 
             if !frame.args.is_empty() && options.show_args {
                 for (i, arg) in frame.args.iter().enumerate() {
-                    color_print::cwriteln!(
-                        f,
-                        "     <yellow>${}</yellow>: <blue>{}</blue>",
-                        i + 1,
-                        arg
-                    )?;
+                    writeln!(f, "     ${}: {}", i + 1, arg)?;
                 }
             }
         }
