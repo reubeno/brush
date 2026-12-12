@@ -1,28 +1,31 @@
 # Agent Development Guide for `brush`
 
-This guide helps AI agents work efficiently on the `brush` codebase by providing essential context about architecture, patterns, and development workflows.
+This guide helps AI agents work efficiently on the `brush` codebase by
+providing essential context about architecture, patterns, and development
+workflows.
 
 ## Required: Independent Implementation
 
 Before investigating or implementing a change, read and follow the
-[independent-implementation and provenance policy](CONTRIBUTING.md#independent-implementation-and-provenance).
-It is the canonical policy for contributors and all agents, including delegated
-agents and their tools. Use Bash as a black-box behavioral oracle, not as
+[independent-implementation and provenance
+policy](CONTRIBUTING.md#independent-implementation-and-provenance).  It is the
+canonical policy for contributors and all agents, including delegated agents
+and their tools. Use Bash as a black-box behavioral oracle, not as
 implementation source material. If you encounter Bash implementation material,
 stop implementation and disclose the exposure; do not translate, summarize, or
-rewrite it into brush. Disclose this to the human contributor to clarify how
-to proceed.
+rewrite it into brush. Disclose this to the human contributor to clarify how to
+proceed.
 
 ## 1. Architecture Overview & Navigation
 
 ### Architecture
 
-[docs/explanation/architecture.md](docs/explanation/architecture.md) is the definition of
-brush's architecture: its crates, how they depend on each other, how `brush-core` is
-structured, and the layering principles that decide which crate code belongs in (e.g.
-what `brush-core` owns vs. the interactive front end). Read it before adding a crate,
-moving code between crates, or changing a public API's shape, and keep it up to date when
-the architecture changes.
+[docs/explanation/architecture.md](docs/explanation/architecture.md) is the
+definition of brush's architecture: its crates, how they depend on each other,
+how `brush-core` is structured, and the layering principles that decide which
+crate code belongs in (e.g.  what `brush-core` owns vs. the interactive front
+end). Read it before adding a crate, moving code between crates, or changing a
+public API's shape, and keep it up to date when the architecture changes.
 
 ### Key Files & Entry Points
 
@@ -54,13 +57,15 @@ brush-shell → brush-interactive ───────────────�
 
 #### Using xtask (Recommended)
 
-The project provides a `cargo xtask` command that centralizes common development tasks:
+The project provides a `cargo xtask` command that centralizes common
+development tasks:
 
 ```bash
 # Run quick inner-loop checks (~7s warm): fmt, build, lint, unit tests
 cargo xtask ci quick
 
-# Run the full workflow (~60s warm): quick + pre-commit hooks, schemas, integration tests
+# Run the full workflow (~60s warm): quick + pre-commit hooks, schemas,
+# integration tests
 cargo xtask ci full
 
 # Run with --continue-on-error to see all failures at once
@@ -70,10 +75,10 @@ cargo xtask ci full -k
 cargo xtask -v ci full
 ```
 
-`cargo xtask ci quick` needs only the Rust toolchain. `cargo xtask ci full` also
-needs `prek` on `PATH` (see CONTRIBUTING.md for install commands). If `prek` is
-unavailable in your environment, run `cargo xtask ci full --no-hooks`; CI
-still runs the hooks.
+`cargo xtask ci quick` needs only the Rust toolchain. `cargo xtask ci full`
+also needs `prek` on `PATH` (see CONTRIBUTING.md for install commands). If
+`prek` is unavailable in your environment, run
+`cargo xtask ci full --no-hooks`; CI still runs the hooks.
 
 #### Individual Test Commands
 
@@ -94,12 +99,15 @@ For finer-grained control:
 
 ##### Inner Loop (Fast Iteration)
 
-1. **Quick validation**: `cargo check --package <changed-package>` - Fast syntax/type checking
-2. **Correctness validation**: `cargo test --package <changed-package>` - Target specific crates for faster feedback
+1. **Quick validation**: `cargo check --package <changed-package>` - Fast
+   syntax/type checking
+2. **Correctness validation**: `cargo test --package <changed-package>` -
+   Target specific crates for faster feedback
 
 ##### Outer Loop (Comprehensive Testing)  
 
-1. **Compatibility tests**: `cargo test --test brush-compat-tests` - Bash compatibility validation
+1. **Compatibility tests**: `cargo test --test brush-compat-tests` - Bash
+   compatibility validation
 2. **Full workspace tests**: `cargo test --workspace` - Complete test suite
 
 #### Pre-Finish Quality Validation
@@ -110,12 +118,14 @@ For finer-grained control:
 cargo xtask ci full
 ```
 
-**Manual approach:** Before considering work complete, run these validation steps:
+**Manual approach:** Before considering work complete, run these validation
+steps:
 
 - **Compatibility tests**: `cargo test --test brush-compat-tests`
 - **Linting**: `cargo clippy`
 - **Formatting**: `cargo fmt --check`
-- **Pre-commit hooks** (spelling, links, workflows, dependency audit, structural lints): `cargo xtask check hooks` (needs `prek`)
+- **Pre-commit hooks** (spelling, links, workflows, dependency audit,
+  structural lints): `cargo xtask check hooks` (needs `prek`)
 - **Full test suite**: `cargo test --workspace`
 
 **When tests fail:**
@@ -127,13 +137,16 @@ cargo xtask ci full
 
 **Common pitfalls:**
 
-- **Test scope mistakes**: Running full test suite too early instead of targeting specific areas first
-- **Skipping test-driven development**: Add tests that specify desired behavior before implementing
+- **Test scope mistakes**: Running full test suite too early instead of
+  targeting specific areas first
+- **Skipping test-driven development**: Add tests that specify desired behavior
+  before implementing
 
 **Test-driven development approach:**
 
 - When possible, write tests first that specify the desired behavior
-- Use unit tests for logic changes, compatibility tests for shell behavior changes
+- Use unit tests for logic changes, compatibility tests for shell behavior
+  changes
 - Use these tests as validation that your implementation is working correctly
 
 **Pro tip**: For specific compatibility test cases, use:
@@ -145,12 +158,15 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 **Fast iteration strategies:**
 
 - Target specific crates: `cargo test --package <changed-package>`
-- Target specific test cases: `cargo test <test-name>` or `cargo test --test <test-file>`
+- Target specific test cases: `cargo test <test-name>` or
+  `cargo test --test <test-file>`
 - Requires knowledge of which tests best exercise the code being changed
 
 **Testing approach:**
 
-- Follow good software engineering practice: start by validating the specific area being changed, then iteratively move to incrementally broader sets of tests
+- Follow good software engineering practice: start by validating the specific
+  area being changed, then iteratively move to incrementally broader sets of
+  tests
 
 ### Test Organization
 
@@ -161,7 +177,9 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 
 **Test patterns and conventions:**
 
-- **Compatibility tests**: For any compatibility-related fixes, it's critical to add new test cases to the compat tests (see docs/how-to/run-tests.md and section 3 for when breaking changes apply)
+- **Compatibility tests**: For any compatibility-related fixes, it's critical
+  to add new test cases to the compat tests (see docs/how-to/run-tests.md and
+  section 3 for when breaking changes apply)
 
 **Test categories:**
 
@@ -175,7 +193,8 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 **Performance regression testing:**
 
 - Not a chief concern for most changes
-- For performance-specific work, benchmarks are available (see docs/how-to/run-benchmarks.md)
+- For performance-specific work, benchmarks are available (see
+  docs/how-to/run-benchmarks.md)
 - Performance sensitivity will be identified in the initial brief if relevant
 
 ## 3. Breaking Changes & Compatibility
@@ -185,8 +204,10 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 **Breaking change policy:**
 
 - Non-backwards compatible changes to public APIs are considered breaking
-- Breaking changes are still in consideration, but need to be highlighted and carefully reviewed
-- Any APIs exported from crates are considered public because all of the crates are published to crates.io
+- Breaking changes are still in consideration, but need to be highlighted and
+  carefully reviewed
+- Any APIs exported from crates are considered public because all of the crates
+  are published to crates.io
 
 **Adding new fields to public structs:**
 
@@ -196,22 +217,25 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 **Migration documentation:**
 
 - Whenever changing public API shape, evaluate whether downstream users must
-  change their code. Consult the
-  [breaking-api-change skill](.github/skills/breaking-api-change/SKILL.md) for that
-  assessment and, when migration is required, use its authoring and validation
-  workflow. Include migration guidance in the same contribution, following the
-  [authoring policy](docs/reference/migrations.md#maintaining-guides).
+  change their code. Consult the [breaking-api-change
+  skill](.github/skills/breaking-api-change/SKILL.md) for that assessment and,
+  when migration is required, use its authoring and validation workflow.
+  Include migration guidance in the same contribution, following the [authoring
+  policy](docs/reference/migrations.md#maintaining-guides).
 
 **`#[non_exhaustive]` in `brush-parser`:**
 
-- Its error enums are `#[non_exhaustive]`, so a new error variant isn't a breaking change.
-- Its AST types (the `ast` and `word` modules) stay exhaustive, struct-like variants included (e.g.
-  `word::BraceExpressionMember::NumberSequence`). Code that walks the AST should get a compile error for
-  new syntax or a new field, not quietly fall into a `_` arm.
+- Its error enums are `#[non_exhaustive]`, so a new error variant isn't a
+  breaking change.
+- Its AST types (the `ast` and `word` modules) stay exhaustive, struct-like
+  variants included (e.g.  `word::BraceExpressionMember::NumberSequence`). Code
+  that walks the AST should get a compile error for new syntax or a new field,
+  not quietly fall into a `_` arm.
 
 ### Dependency Impact
 
-When changing public APIs in `brush-core` (see section 3 for breaking change policy):
+When changing public APIs in `brush-core` (see section 3 for breaking change
+policy):
 
 1. Check `brush-shell/src/main.rs` for struct initialization sites
 2. Check `brush-interactive/` for any usage
@@ -222,8 +246,10 @@ When changing public APIs in `brush-core` (see section 3 for breaking change pol
 
 **Rustdoc documentation standards:**
 
-- At minimum we must have good rustdoc documentation for exported types, functions, traits, etc. as well as on all exported modules and crates
-- Documentation for internal components should be a best-effort, nice to have thing
+- At minimum we must have good rustdoc documentation for exported types,
+  functions, traits, etc. as well as on all exported modules and crates
+- Documentation for internal components should be a best-effort, nice to have
+  thing
 
 **Examples for new features:**
 
@@ -237,7 +263,8 @@ When changing public APIs in `brush-core` (see section 3 for breaking change pol
 
 Examples should:
 
-- Be self-contained and runnable with `cargo run --package brush-core --example <name>`
+- Be self-contained and runnable with
+  `cargo run --package brush-core --example <name>`
 - Include comprehensive error handling
 - Demonstrate both basic and advanced usage patterns
 - Include output examples in comments when helpful
@@ -250,7 +277,8 @@ The project uses several tools for code quality:
 
 **Using xtask (Recommended):**
 
-The project provides a `cargo xtask` command that centralizes common development tasks:
+The project provides a `cargo xtask` command that centralizes common
+development tasks:
 
 ```bash
 # Run all checks (comprehensive)
@@ -276,14 +304,19 @@ cargo xtask analyze bench  # Run benchmarks
 **Manual approach (Alternate):**
 
 - Standard cargo commands (e.g., check, test, build, run, clippy)
-- You may need to reverse engineer some of the args looking at CI checks in .github/*.yml
+- You may need to reverse engineer some of the args looking at CI checks in
+  .github/*.yml
 
 **Command frequency guidelines:**
 
-- **Frequent (inner loop)**: `cargo xtask ci quick`, `cargo check`, `cargo test --package <pkg>`
-- **Regular (before commits)**: `cargo xtask ci quick` or `cargo fmt` + `cargo clippy`
-- **Occasional (outer loop)**: `cargo xtask test integration` or `cargo test --workspace`
-- **Rare (before opening a PR)**: `cargo xtask ci full`, which adds the pre-commit hooks, schemas, and integration tests
+- **Frequent (inner loop)**: `cargo xtask ci quick`, `cargo check`,
+  `cargo test --package <pkg>`
+- **Regular (before commits)**: `cargo xtask ci quick` or `cargo fmt` +
+  `cargo clippy`
+- **Occasional (outer loop)**: `cargo xtask test integration` or
+  `cargo test --workspace`
+- **Rare (before opening a PR)**: `cargo xtask ci full`, which adds the
+  pre-commit hooks, schemas, and integration tests
 
 **Pre-commit validation:**
 
@@ -293,7 +326,9 @@ cargo xtask analyze bench  # Run benchmarks
 
 **Outer loop validation:**
 
-- `cargo xtask check hooks` should pass (file hygiene, typos, zizmor, lychee, cargo-deny, ast-grep) - not for frequent use during development; `cargo xtask ci full --no-hooks` skips it when `prek` is unavailable
+- `cargo xtask check hooks` should pass (file hygiene, typos, zizmor, lychee,
+  cargo-deny, ast-grep) - not for frequent use during development;
+  `cargo xtask ci full --no-hooks` skips it when `prek` is unavailable
 
 ## 6. Performance & Error Handling Patterns
 
@@ -307,22 +342,30 @@ cargo xtask analyze bench  # Run benchmarks
 **Logging and tracing patterns:**
 
 - Use `tracing` for debug logging with predefined categories
-- Categories are defined in `trace_categories.rs` modules (e.g., `COMMANDS`, `COMPLETION`, `EXPANSION`, `FUNCTIONS`, `INPUT`, `JOBS`, `PARSE`, `PATTERN`, `UNIMPLEMENTED`)
-- Usage pattern: `tracing::debug!(target: trace_categories::CATEGORY_NAME, "message")`
-- Example: `tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", job_id)`
+- Categories are defined in `trace_categories.rs` modules (e.g., `COMMANDS`,
+  `COMPLETION`, `EXPANSION`, `FUNCTIONS`, `INPUT`, `JOBS`, `PARSE`, `PATTERN`,
+  `UNIMPLEMENTED`)
+- Usage pattern:
+  `tracing::debug!(target: trace_categories::CATEGORY_NAME, "message")`
+- Example:
+  `tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", job_id)`
 
 ### Performance Considerations
 
 **Clone vs references:**
 
 - Avoid cloning by default, no reason to make extra copies
-- Only use cloning when you really must capture a separate copy for async safety or similarly important reasons
+- Only use cloning when you really must capture a separate copy for async
+  safety or similarly important reasons
 
 ---
 
 ## 7. Commit Message Conventions
 
-Following the Linux kernel convention, when AI assistants or advanced coding tools have been used in the development of a change, include an `Assisted-by:` tag in the commit message. This provides transparency about the use of such tools in the development process.
+Following the Linux kernel convention, when AI assistants or advanced coding
+tools have been used in the development of a change, include an `Assisted-by:`
+tag in the commit message. This provides transparency about the use of such
+tools in the development process.
 
 The format for the Assisted-by tag is:
 ```
@@ -347,17 +390,22 @@ When making changes to brush:
 ### During Development  
 
 - [ ] Run `cargo check` frequently during development
-- [ ] Test changes with package-specific tests first (see section 2 for testing workflow)
-- [ ] Update dependent crate usage if needed (see section 3 for compatibility considerations)
+- [ ] Test changes with package-specific tests first (see section 2 for testing
+  workflow)
+- [ ] Update dependent crate usage if needed (see section 3 for compatibility
+  considerations)
 - [ ] Add/update examples for major feature additions only (see section 4)
 
 ### Before Committing
 
-- [ ] Run full test suite: `cargo test` (see section 2 for complete testing workflow)
+- [ ] Run full test suite: `cargo test` (see section 2 for complete testing
+  workflow)
 - [ ] Format code: `cargo fmt` (see section 5 for tool details)
 - [ ] Check linting: `cargo clippy`
 - [ ] Use conventional commit format
-- [ ] If using AI assistants or advanced coding tools, include an `Assisted-by:` tag in the format `AGENT_NAME:MODEL_VERSION` (following Linux kernel convention)
+- [ ] If using AI assistants or advanced coding tools, include an
+  `Assisted-by:` tag in the format `AGENT_NAME:MODEL_VERSION` (following Linux
+  kernel convention)
 
 ### Documentation
 
