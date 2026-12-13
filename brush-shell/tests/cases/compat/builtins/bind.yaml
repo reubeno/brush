@@ -184,3 +184,19 @@ cases:
       - path: "run.sh"
         contents: |
           bind -m bogus -p >/dev/null; echo "rc=$?"
+
+  - name: "bind set readline variables"
+    args: ["run.sh"]
+    removed_default_args: ["--input-backend=basic"]
+    additional_test_args: ["--input-backend=reedline"]
+    ignore_stderr: true
+    test_files:
+      - path: "run.sh"
+        contents: |
+          bind 'set completion-ignore-case on'; echo "completion-ignore-case: $?"
+          bind 'set completion-map-case on'; echo "completion-map-case: $?"
+
+          bind 'set mark-directories off'; echo "mark-directories off: $?"
+          bind -v | grep -E '^set mark-directories '
+          bind 'set mark-directories on'
+          bind -v | grep -E '^set mark-directories '
