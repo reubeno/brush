@@ -1552,3 +1552,10 @@ cases:
       echo "status: $?"
       declare -pF f
       declare -p f
+
+  - name: "Brace expansion of a declaration's assignment word yields regular words"
+    stdin: |
+      declare v={c,d}; declare -p v
+      declare a[{1,2}]=x; echo "${!a[@]}"
+      declare w=x{1,2}; declare -p w
+      declare q=\{c,d}; declare -p q
