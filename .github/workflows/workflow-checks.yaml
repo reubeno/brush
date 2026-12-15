@@ -1,5 +1,5 @@
 #
-# This workflow was based on https://docs.zizmor.sh/usage/#use-in-github-actions
+# This workflow was based on https://docs.zizmor.sh/integrations/
 #
 
 name: GitHub Actions Security Analysis with zizmor 🌈
@@ -12,6 +12,15 @@ on:
 
 permissions: {}
 
+# N.B. This is the *online* zizmor pass: it runs the audits that need network
+# access and uploads SARIF to code scanning for stateful triage in the Security
+# tab, and it deliberately does not fail the build.
+#
+# The complementary offline pass -- which does fail, and fails fast -- is the
+# `zizmor` hook in .pre-commit-config.yaml, run in CI by hooks.yaml and locally
+# by `cargo xtask check hooks workflows`. The two are not redundant; do not
+# collapse them without checking which audits each one actually runs.
+
 # Only allow one run of the workflow per branch / PR at a time.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -19,28 +28,18 @@ concurrency:
 
 jobs:
   zizmor:
-    name: zizmor latest via PyPI
-    runs-on: ubuntu-latest
+    name: zizmor latest via zizmor-action
+    runs-on: ubuntu-26.04
     permissions:
       security-events: write # needed for SARIF uploads
-      contents: read # only needed for private repos
-      actions: read # only needed for private repos
     steps:
       - name: Checkout repository
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
-
+      # Reporting pass: uploads SARIF to code scanning, giving us stateful
+      # analysis and incremental triage in the Security tab. Does not fail
+      # with non-zero result but reports them.
       - name: Run zizmor 🌈
-        run: uvx zizmor --format=sarif . > results.sarif
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload SARIF file
-        uses: github/codeql-action/upload-sarif@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
-        with:
-          sarif_file: results.sarif
-          category: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2

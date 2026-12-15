@@ -149,6 +149,35 @@ cases:
       read -t -1
       echo "exit: $?"
 
+  - name: "read rejects an infinite or NaN timeout"
+    ignore_stderr: true
+    stdin: |
+      for t in inf -inf +inf Infinity nan NaN 1e400; do
+        echo x | { read -t "$t" v; echo "$t: rc=$? v='$v'"; }
+      done
+
+  - name: "read rejects a timeout that isn't a decimal number"
+    ignore_stderr: true
+    stdin: |
+      for t in 0x10 1:2 1.5.2 ++1 ' 1' '1 '; do
+        echo x | { read -t "$t" v; echo "[$t]: rc=$? v='$v'"; }
+      done
+
+  - name: "read accepts a timeout too long to represent"
+    incompatible_platforms: ["macos"] # bash fails with EINVAL there; brush waits
+    stdin: |
+      for t in 9223372036854775807 99999999999999999999; do
+        echo x | { read -t "$t" v; echo "$t: rc=$? v='$v'"; }
+      done
+
+  - name: "read treats an empty timeout as zero"
+    known_failure: true # TODO(read): an empty timeout is rejected as invalid
+    ignore_stderr: true
+    stdin: |
+      for t in '' .; do
+        read -t "$t" v <<< x; echo "[$t]: rc=$? v='$v'"
+      done
+
   - name: "read -t with -n option"
     stdin: |
       echo "abcdef" | { read -t 1 -n 3 var; echo "exit: $?, var: '$var'"; }
@@ -390,3 +419,194 @@ cases:
       echo "arr[0]: ${arr[0]}"
       echo "arr[1]: ${arr[1]}"
       echo "arr[2]: ${arr[2]}"
+
+  - name: "read with multi-byte UTF-8 input"
+    stdin: |
+      printf '테스트 héllo\n' | { read -r x; echo "[$x]"; }
+      printf '\xed\x85\x8c b\n' | { read -r p q; echo "[$p][$q]"; }
+
+  - name: "read -d with a multi-byte delimiter"
+    stdin: |
+      printf 'ab\xc3\xa9c\n' | { read -r -d 'é' x; echo "[$x]"; }
+
+  # An invalid byte can't round-trip through the Rust String we read into, so these
+  # cases match on shape (`?` is one byte to the C-locale oracle, one character to us)
+  # rather than echoing the byte back.
+  - name: "read does not swallow bytes after an invalid UTF-8 byte"
+    stdin: |
+      # The 'Z' doesn't continue the sequence 0xC3 starts; it and 'b' must survive.
+      printf 'a\xc3Zb\n' | { read -r x; case "$x" in a?Zb) echo "match";; *) echo "NO: $x";; esac; }
+      # ...and when the byte that doesn't continue it is the delimiter, the line must
+      # still end there.
+      printf '\xc3\nSECOND\n' | { read -r a; read -r b; case "$a" in ?) echo "one";; *) echo "NO";; esac; echo "[$b]"; }
+
+  - name: "read with a truncated multi-byte sequence at EOF"
+    stdin: |
+      printf '\xe4\xb8' | {
+        read -r x; echo "rc=$?"
+        case "$x" in ??) echo "two";; *) echo "NO";; esac
+        read -r y; echo "rc2=$?"
+      }
+
+  - name: "read -n and -N count characters, not bytes"
+    # brush has no locale support and always decodes input as UTF-8, so the oracle
+    # needs a UTF-8 locale to agree; under the suite's default LC_ALL=C bash counts
+    # bytes instead.
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      printf '테스트\n' | { read -r -n 2 x; echo "[$x]"; }
+      printf '테스트\n' | { read -r -N 2 x; echo "[$x]"; }
+      printf 'héllo\n' | { read -r -n 3 x; echo "[$x]"; }
+      # 4-byte sequences.
+      printf '\xf0\x9f\x98\x80\xf0\x9f\x98\x80z\n' | { read -r -n 2 x; echo "[$x]"; }
+      printf '\xf0\x9f\x98\x80\xf0\x9f\x98\x80z\n' | { read -r -N 2 x; echo "[$x]"; }
+      # The limit is checked separately on the character after a backslash escape.
+      printf '\\\xc3\xa9\xed\x85\x8cx\n' | { read -n 2 x; echo "[$x]"; }
+
+  - name: "read into an invalid variable name fails"
+    known_failure: true # TODO(read): an invalid variable name is accepted
+    ignore_stderr: true
+    stdin: |
+      read 1x <<< "hello"
+      echo "read: $?"
+
+  - name: "read with an invalid timeout fails with status 1"
+    ignore_stderr: true
+    stdin: |
+      read -t abc x <<< "hello"
+      echo "read: $?"
+
+  - name: "read preserves control bytes from nonterminal input"
+    env:
+      LC_ALL: C
+    stdin: |
+      printf 'a\003b\004c\n' | {
+        IFS= read -r x
+        printf 'pipe status=%s bytes=<%s>\n' "$?" "$x"
+      }
+      IFS= read -r x <<< $'a\001b\033[0m\177'
+      printf 'here-string status=%s bytes=<%s>\n' "$?" "$x"
+      printf 'a\001b\003c\004d\033e\177\n' > input
+      exec 3<input
+      IFS= read -ru 3 x
+      printf 'file status=%s bytes=<%s>\n' "$?" "$x"
+
+  - name: "read skips NUL unless it is the delimiter"
+    stdin: |
+      printf 'a\000b\000c\n' | {
+        IFS= read -r -d '' first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -r rest
+        printf 'rest=%s status=%s\n' "$rest" "$?"
+      }
+      printf 'a\000bc\n' | {
+        IFS= read -r -N 2 first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -r rest
+        printf 'rest=%s status=%s\n' "$rest" "$?"
+      }
+
+  - name: "read consumes an escape when dropping a NUL"
+    stdin: |
+      # A NUL between the backslash and delimiter prevents continuation.
+      printf 'a\\\000\nb\n' | {
+        IFS= read first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read second
+        printf 'second=%s status=%s\n' "$second" "$?"
+      }
+      printf 'a\\\000:b:' | {
+        IFS= read -d : first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -d : second
+        printf 'second=%s status=%s\n' "$second" "$?"
+      }
+      printf 'a\\\000b\000c\000' | {
+        IFS= read -d '' first
+        printf 'first=%s status=%s\n' "$first" "$?"
+        IFS= read -d '' second
+        printf 'second=%s status=%s\n' "$second" "$?"
+      }
+
+  - name: "read options given more than once keep the last"
+    stdin: |
+      read -n 1 -n 2 x <<< "abc"; echo "x=[$x] rc=$?"
+      read -d , -d . x <<< "a.b,c"; echo "x=[$x] rc=$?"
+      read -a a1 -a a2 <<< "x y"; declare -p a2; declare -p a1 2>/dev/null || echo "a1 unset"
+      read -t 5 -t 0 <<< "a"; echo "rc=$?"
+
+  - name: "read with combined and attached short options"
+    stdin: |
+      read -rn1 x <<< 'abc'; echo "x=[$x]"
+      read -n2 x <<< 'abc'; echo "x=[$x]"
+      read -rsn2 x <<< 'abc'; echo "x=[$x]"
+      read -rN2 x <<< $'a\nbc'; echo "x=[$x]"
+      read -d, x <<< 'a,b'; echo "x=[$x]"
+      read -dX x <<< 'aXb'; echo "x=[$x]"
+      read -ra arr <<< 'a\b c'; declare -p arr
+      read -aarr <<< 'a b'; declare -p arr
+      read -u0 x <<< 'fd0'; echo "x=[$x]"
+      read -n +3 x <<< 'abcdef'; echo "x=[$x]"
+      read -t .5 x <<< 'a'; echo "x=[$x] rc=$?"
+
+  - name: "read with -- before the names"
+    stdin: |
+      read -- x y <<< 'a b c'; echo "x=[$x] y=[$y]"
+      read -r -- x <<< 'a\b'; echo "x=[$x]"
+
+  - name: "read with an unknown option or missing value fails with status 2"
+    ignore_stderr: true
+    stdin: |
+      read -Z x <<< 'a'; echo "rc=$?"
+      read -a; echo "rc=$?"
+      read -n; echo "rc=$?"
+
+  - name: "read with an invalid count or descriptor fails with status 1"
+    known_failure: true # TODO(read): fails with status 2
+    ignore_stderr: true
+    stdin: |
+      read -n abc x <<< 'a'; echo "rc=$?"
+      read -n -1 x <<< 'a'; echo "rc=$?"
+      read -N 1r x <<< 'a'; echo "rc=$?"
+      read -u abc x <<< 'a'; echo "rc=$?"
+      read -u -1 x <<< 'a'; echo "rc=$?"
+
+  - name: "read checks every -t and -u it is given"
+    ignore_stderr: true
+    stdin: |
+      x=keep; read -t abc -t 1 x <<< data; echo "rc=$? x=$x"
+      x=keep; read -t inf -t 1 x <<< data; echo "rc=$? x=$x"
+      x=keep; read -t 1 -t abc x <<< data; echo "rc=$? x=$x"
+      x=keep; read -u 99 -u 0 x <<< data; echo "rc=$? x=$x"
+      x=keep; read -t 5 -t 1 x <<< data; echo "rc=$? x=$x"
+
+  - name: "read -t with an exponent fails with status 1"
+    known_failure: true # TODO(read): accepts 1e1
+    ignore_stderr: true
+    stdin: |
+      read -t 1e1 x <<< 'a'; echo "rc=$? x=[$x]"
+
+  - name: "read -n 0 and -N 0 read nothing"
+    known_failure: true # TODO(read): reads one character
+    stdin: |
+      read -n 0 x <<< 'abc'; echo "x=[$x] rc=$?"
+      read -N 0 x <<< 'abc'; echo "x=[$x] rc=$?"
+
+  - name: "read option values may begin with a hyphen"
+    known_failure: true # TODO(read): such a value is taken for an option
+    stdin: |
+      read -d -x x <<< 'a-xb'; echo "x=[$x] rc=$?"
+      read -d -- x <<< 'a-b'; echo "x=[$x] rc=$?"
+      read -p -x x <<< 'a'; echo "x=[$x] rc=$?"
+
+  - name: "read takes words after the first name as names"
+    known_failure: true # TODO(read): a later option-like word is taken for an option
+    ignore_stderr: true
+    stdin: |
+      read x -r <<< 'a b'; echo "x=[$x] rc=$?"
+      read x -- y <<< 'a b'; echo "x=[$x] y=[$y] rc=$?"
+
+  - name: "read -h is an invalid option and prints nothing on stdout"
+    stdin: |
+      x=$(read -h 2>/dev/null); echo "rc=$? len=${#x}"

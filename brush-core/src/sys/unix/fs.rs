@@ -220,8 +220,20 @@ pub fn open_null_file() -> Result<std::fs::File, error::Error> {
     Ok(f)
 }
 
+/// Opens a null `OpenFile` that discards all I/O.
+pub(crate) fn open_null() -> Result<crate::openfiles::OpenFile, error::Error> {
+    open_null_file().map(Into::into)
+}
+
 /// Gives the platform an opportunity to handle a special file path (e.g. `/dev/null`).
 pub const fn try_open_special_file(_path: &Path) -> Option<Result<std::fs::File, std::io::Error>> {
+    None
+}
+
+/// Gives the platform an opportunity to handle a special file path as an `OpenFile`.
+pub(crate) const fn try_open_special_open_file(
+    _path: &Path,
+) -> Option<Result<crate::openfiles::OpenFile, std::io::Error>> {
     None
 }
 
@@ -318,6 +330,13 @@ pub fn resolve_executable(path: PathBuf) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// Resolves a path to a potential executable.
+///
+/// Unix does not need PATHEXT resolution, so the path is left unchanged.
+pub(crate) const fn resolve_executable_path(path: PathBuf, _working_dir: &Path) -> PathBuf {
+    path
 }
 
 #[cfg(test)]

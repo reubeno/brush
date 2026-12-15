@@ -3,14 +3,14 @@ cases:
   - name: "shopt defaults"
     ignore_whitespace: true # Spacing changes across versions
     min_oracle_version: 5.3 # Options changed in bash 5.3
-    incompatible_os: ["fedora", "azurelinux"] # Fedora enables "syslog-history" option
+    incompatible_os: ["fedora", "azurelinux", "aerynos"] # Fedora enables "syslog-history" option
     stdin: |
       shopt | sort | grep -v extglob
 
   - name: "shopt interactive defaults"
     ignore_whitespace: true # Spacing changes across versions
     min_oracle_version: 5.3 # Options changed in bash 5.3
-    incompatible_os: ["fedora", "azurelinux"] # Fedora enables "syslog-history" option
+    incompatible_os: ["fedora", "azurelinux", "aerynos"] # Fedora enables "syslog-history" option
     pty: true
     args: ["-i", "-c", "shopt | sort | grep -v extglob"]
 
@@ -75,3 +75,19 @@ cases:
       echo "Displaying emacs"
       shopt -o emacs
       shopt -o -p emacs
+
+  - name: "shopt refuses to set and unset at once"
+    stdin: |
+      strip() { sed -E 's/\x1b\[[0-9;]*m//g; s/^[^ ]*: line [0-9]+: //; s/^error: //'; }
+      shopt -s -u extglob 2>&1 | strip
+      echo "shopt: ${PIPESTATUS[0]}"
+      shopt -su nullglob 2>&1 | strip
+      echo "shopt: ${PIPESTATUS[0]}"
+      shopt -p nullglob
+
+  - name: "shopt takes -- and -o with -s, -u, -p and -q"
+    stdin: |
+      shopt -s -- nullglob; shopt -p nullglob
+      shopt -so errexit; [[ $- == *e* ]] && echo "errexit on"
+      shopt -po errexit
+      shopt -uo errexit; shopt -qo errexit; echo "q=$?"

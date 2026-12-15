@@ -49,7 +49,7 @@ impl TestRunner {
             let entry = entry.unwrap();
 
             let yaml_file = std::fs::File::open(entry.as_path())?;
-            let mut test_case_set: TestCaseSet = serde_yaml::from_reader(yaml_file)
+            let mut test_case_set: TestCaseSet = yaml_serde::from_reader(yaml_file)
                 .context(format!("parsing {}", entry.to_string_lossy()))?;
 
             test_case_set.source_dir = entry.parent().unwrap().to_path_buf();
@@ -71,7 +71,7 @@ impl TestRunner {
                 let options = self.options.clone();
 
                 join_handles.push(tokio::spawn(async move {
-                    run_test_case_set(test_case_set, config, options).await
+                    run_test_case_set(&test_case_set, config, &options)
                 }));
             }
         }
@@ -218,10 +218,10 @@ impl TestRunner {
     }
 }
 
-async fn run_test_case_set(
-    test_case_set: TestCaseSet,
+fn run_test_case_set(
+    test_case_set: &TestCaseSet,
     config: RunnerConfig,
-    options: TestOptions,
+    options: &TestOptions,
 ) -> Result<TestCaseSetResults> {
     let mut success_count = 0;
     let mut skip_count = 0;
@@ -232,30 +232,31 @@ async fn run_test_case_set(
 
     for test_case in &test_case_set.cases {
         let runner = TestRunner::new(config.clone(), options.clone());
-        let case_is_skipped = runner.should_skip_test(&test_case_set, test_case)?;
+        let case_is_skipped = runner.should_skip_test(test_case_set, test_case)?;
+        let known_failure = test_case.is_known_failure(&config.platform_tags);
 
         let test_case_result = if case_is_skipped == options.skipped_tests_only {
-            run_single_test(&test_case_set, test_case, &config).await?
+            run_single_test(test_case_set, test_case, &config)?
         } else {
             TestCaseResult {
                 success: true,
                 comparison: TestComparison::skipped(),
                 name: test_case.name.clone(),
                 skip: true,
-                known_failure: test_case.known_failure,
+                known_failure,
             }
         };
 
         if test_case_result.skip {
             skip_count += 1;
         } else if test_case_result.success {
-            if test_case.known_failure {
+            if known_failure {
                 fail_count += 1;
             } else {
                 success_count += 1;
                 success_duration += test_case_result.comparison.duration;
             }
-        } else if test_case.known_failure {
+        } else if known_failure {
             known_failure_count += 1;
         } else {
             fail_count += 1;
@@ -280,7 +281,7 @@ async fn run_test_case_set(
     })
 }
 
-async fn run_single_test(
+fn run_single_test(
     test_case_set: &TestCaseSet,
     test_case: &TestCase,
     config: &RunnerConfig,
@@ -299,15 +300,13 @@ async fn run_single_test(
     let (oracle_comparison, test_result, test_temp_dir) = if should_run_oracle {
         let oracle_config = config.oracle.as_ref().unwrap();
         let (oracle_comp, test_res) =
-            run_oracle_comparison(test_case_set, test_case, config, oracle_config).await?;
+            run_oracle_comparison(test_case_set, test_case, config, oracle_config)?;
         (Some(oracle_comp), Some(test_res), None)
     } else {
         // Run test shell only
         let test_temp_dir = assert_fs::TempDir::new()?;
         test_case.create_test_files_in(&test_temp_dir, test_case_set)?;
-        let test_res = test_case
-            .run_shell(&config.test_shell, &test_temp_dir)
-            .await?;
+        let test_res = test_case.run_shell(&config.test_shell, &test_temp_dir)?;
         (None, Some(test_res), Some(test_temp_dir))
     };
 
@@ -343,11 +342,11 @@ async fn run_single_test(
         comparison,
         name: test_case.name.clone(),
         skip: false,
-        known_failure: test_case.known_failure,
+        known_failure: test_case.is_known_failure(&config.platform_tags),
     })
 }
 
-async fn run_oracle_comparison(
+fn run_oracle_comparison(
     test_case_set: &TestCaseSet,
     test_case: &TestCase,
     config: &RunnerConfig,
@@ -356,16 +355,12 @@ async fn run_oracle_comparison(
     // Run oracle
     let oracle_temp_dir = assert_fs::TempDir::new()?;
     test_case.create_test_files_in(&oracle_temp_dir, test_case_set)?;
-    let oracle_result = test_case
-        .run_shell(&oracle_config.shell, &oracle_temp_dir)
-        .await?;
+    let oracle_result = test_case.run_shell(&oracle_config.shell, &oracle_temp_dir)?;
 
     // Run test shell
     let test_temp_dir = assert_fs::TempDir::new()?;
     test_case.create_test_files_in(&test_temp_dir, test_case_set)?;
-    let test_result = test_case
-        .run_shell(&config.test_shell, &test_temp_dir)
-        .await?;
+    let test_result = test_case.run_shell(&config.test_shell, &test_temp_dir)?;
 
     // Build comparison
     let mut comparison = OracleComparison {

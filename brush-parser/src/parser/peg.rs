@@ -19,7 +19,7 @@ peg::parser! {
         rule complete_command() -> ast::CompleteCommand =
             first:and_or() remainder:(s:separator_op() l:and_or() { (s, l) })* last_sep:separator_op()? {
                 let mut and_ors = vec![first];
-                let mut seps = vec![];
+                let mut seps = Vec::with_capacity(remainder.len());
 
                 for (sep, ao) in remainder {
                     seps.push(sep);
@@ -29,10 +29,7 @@ peg::parser! {
                 // N.B. We default to synchronous if no separator op is given.
                 seps.push(last_sep.unwrap_or(SeparatorOperator::Sequence));
 
-                let mut items = vec![];
-                for (i, ao) in and_ors.into_iter().enumerate() {
-                    items.push(ast::CompoundListItem(ao, seps[i].clone()));
-                }
+                let items = and_ors.into_iter().enumerate().map(|(i, ao)| ast::CompoundListItem(ao, seps[i].clone())).collect();
 
                 ast::CompoundList(items)
             }
@@ -73,7 +70,7 @@ peg::parser! {
             c:(c:command() r:&pipe_extension_redirection()? {? // check for `|&` without consuming the stream.
                 let mut c = c;
                 if r.is_some() {
-                    add_pipe_extension_redirection(&mut c)?;
+                    add_pipe_extension_redirection(&mut c);
                 }
                 Ok(c)
             }) ** (pipe_operator() linebreak()) {
@@ -92,12 +89,11 @@ peg::parser! {
             f:function_definition() { ast::Command::Function(f) } /
             c:simple_command() { ast::Command::Simple(c) } /
             c:compound_command() r:redirect_list()? { ast::Command::Compound(c, r) } /
-            // N.B. Extended test commands are bash extensions.
-            non_posix_extensions_enabled() c:extended_test_command() r:redirect_list()? { ast::Command::ExtendedTest(c, r) } /
             expected!("command")
 
         // N.B. The arithmetic command is a non-sh extension.
         // N.B. The arithmetic for clause command is a non-sh extension.
+        // N.B. The extended test command is a non-sh extension.
         pub(crate) rule compound_command() -> ast::CompoundCommand =
             non_posix_extensions_enabled() a:arithmetic_command() { ast::CompoundCommand::Arithmetic(a) } /
             non_posix_extensions_enabled() c:coproc_clause() { ast::CompoundCommand::Coprocess(c) } /
@@ -109,15 +105,25 @@ peg::parser! {
             w:while_clause() { ast::CompoundCommand::WhileClause(w) } /
             u:until_clause() { ast::CompoundCommand::UntilClause(u) } /
             non_posix_extensions_enabled() c:arithmetic_for_clause() { ast::CompoundCommand::ArithmeticForClause(c) } /
+            non_posix_extensions_enabled() c:extended_test_command() { ast::CompoundCommand::ExtendedTest(c) } /
             expected!("compound command")
 
         pub(crate) rule arithmetic_command() -> ast::ArithmeticCommand =
-            start:specific_operator("(") specific_operator("(") expr:arithmetic_expression() specific_operator(")") end:specific_operator(")") {
+            start:specific_operator("(") open:specific_operator("(") expr:arithmetic_expression() close:specific_operator(")") end:specific_operator(")") {?
+                // As in bash, `((` and `))` only form an arithmetic command when each pair of
+                // parentheses touch. Otherwise (e.g., `( (cmd) )`) we decline, and the text is
+                // read as nested subshells instead.
+                if !locations_are_contiguous(start.location(), open.location())
+                    || !locations_are_contiguous(close.location(), end.location())
+                {
+                    return Err("arithmetic command");
+                }
+
                 let loc = SourceSpan::within(
                     start.location(),
                     end.location()
                 );
-                ast::ArithmeticCommand { expr, loc }
+                Ok(ast::ArithmeticCommand { expr, loc })
             }
 
         pub(crate) rule arithmetic_expression() -> ast::UnexpandedArithmeticExpr =
@@ -131,6 +137,11 @@ peg::parser! {
             // arithmetic expression in the first place and we need to backtrack and instead try parsing as a subshell
             // command instead.
             !arithmetic_end() !specific_operator(")") [_] {}
+
+        // The tokenizer reads `;;` as a single operator, so in the header of an arithmetic for
+        // loop, an expression must also stop in front of `;;`.
+        rule arithmetic_for_expression() -> ast::UnexpandedArithmeticExpr =
+            raw_expr:$((!specific_operator(";;") arithmetic_expression_piece())*) { ast::UnexpandedArithmeticExpr { value: raw_expr } }
 
         // TODO(arithmetic): evaluate arithmetic end; the semicolon is used in arithmetic for loops.
         rule arithmetic_end() -> () =
@@ -146,7 +157,7 @@ peg::parser! {
         rule compound_list() -> ast::CompoundList =
             linebreak() first:and_or() remainder:(s:separator() l:and_or() { (s, l) })* last_sep:separator()? {
                 let mut and_ors = vec![first];
-                let mut seps = vec![];
+                let mut seps = Vec::with_capacity(remainder.len());
 
                 for (sep, ao) in remainder {
                     seps.push(sep.unwrap_or(SeparatorOperator::Sequence));
@@ -157,10 +168,7 @@ peg::parser! {
                 let last_sep = last_sep.unwrap_or(None);
                 seps.push(last_sep.unwrap_or(SeparatorOperator::Sequence));
 
-                let mut items = vec![];
-                for (i, ao) in and_ors.into_iter().enumerate() {
-                    items.push(ast::CompoundListItem(ao, seps[i].clone()));
-                }
+                let items = and_ors.into_iter().enumerate().map(|(i, ao)| ast::CompoundListItem(ao, seps[i].clone())).collect();
 
                 ast::CompoundList(items)
             }
@@ -183,9 +191,9 @@ peg::parser! {
         rule arithmetic_for_clause() -> ast::ArithmeticForClauseCommand =
             s:specific_word("for")
             specific_operator("(") specific_operator("(")
-                initializer:arithmetic_expression()? specific_operator(";")
-                condition:arithmetic_expression()? specific_operator(";")
-                updater:arithmetic_expression()?
+                initializer:arithmetic_for_expression()?
+                condition:arithmetic_for_condition()
+                updater:arithmetic_for_expression()?
             specific_operator(")") specific_operator(")")
             body:arithmetic_for_body() {
                 let start = s.location();
@@ -193,6 +201,13 @@ peg::parser! {
                 let loc = SourceSpan::within(start, end);
                 ast::ArithmeticForClauseCommand { initializer, condition, updater, body, loc }
             }
+
+        // The condition of an arithmetic for loop, along with the `;` on each side of it. When the
+        // condition is empty and there is no space between the semicolons, the tokenizer has
+        // already combined them into a single `;;` operator.
+        rule arithmetic_for_condition() -> Option<ast::UnexpandedArithmeticExpr> =
+            specific_operator(";") condition:arithmetic_expression()? specific_operator(";") { condition } /
+            specific_operator(";;") { Some(ast::UnexpandedArithmeticExpr { value: String::new() }) }
 
         rule arithmetic_for_body() -> ast::DoGroupCommand =
             sequential_sep()? body:do_group() { body } /
@@ -221,12 +236,21 @@ peg::parser! {
             --
             specific_operator("(") linebreak() e:extended_test_expression() specific_operator(")") linebreak() { ast::ExtendedTestExpr::Parenthesized(Box::from(e)) }
             --
-            e:extended_test_binary_predicate() linebreak() { e }
+            !extended_unary_predicate() e:extended_test_binary_predicate() linebreak() { e }
             --
-            p:extended_unary_predicate() f:word() linebreak() { ast::ExtendedTestExpr::UnaryTest(p, ast::Word::from(f)) }
+            p:extended_unary_predicate() f:extended_unary_operand() linebreak() { ast::ExtendedTestExpr::UnaryTest(p, ast::Word::from(f)) }
             --
-            w:word() { ast::ExtendedTestExpr::UnaryTest(ast::UnaryPredicate::StringHasNonZeroLength, ast::Word::from(w)) }
+            !extended_unary_predicate() w:word() { ast::ExtendedTestExpr::UnaryTest(ast::UnaryPredicate::StringHasNonZeroLength, ast::Word::from(w)) }
         }
+
+        // An unquoted unary operator (e.g. `-z`) at the start of a test is always read as that
+        // operator, never as the left side of a binary test or as a bare string; this is why the
+        // binary and bare-word alternatives above are guarded. The operator takes the next word
+        // as its operand, even when that word looks like an operator itself (`[[ -z == ]]` tests
+        // the string "=="). Only the closing `]]` and operator tokens (`&&`, `)`, `<`, ...) can't
+        // be the operand; in those cases, the expression is a syntax error.
+        rule extended_unary_operand() -> &'input Token =
+            !specific_word("]]") w:word() { w }
 
         rule extended_test_binary_predicate() -> ast::ExtendedTestExpr =
             // Arithmetic operators
@@ -366,7 +390,7 @@ peg::parser! {
         rule if_clause() -> ast::IfClauseCommand =
             s:specific_word("if") condition:compound_list() specific_word("then") then:compound_list() elses:else_part()? e:specific_word("fi") {
                 let start = s.location();
-                let end = s.location();
+                let end = e.location();
                 let loc = SourceSpan::within(start, end);
 
                 ast::IfClauseCommand {
@@ -379,10 +403,8 @@ peg::parser! {
 
         rule else_part() -> Vec<ast::ElseClause> =
             cs:_conditional_else_part()+ u:_unconditional_else_part()? {
-                let mut parts = vec![];
-                for c in cs {
-                    parts.push(c);
-                }
+                let mut parts = Vec::with_capacity(cs.len() + 1);
+                parts.extend(cs);
 
                 if let Some(uncond) = u {
                     parts.push(uncond);
@@ -454,6 +476,7 @@ peg::parser! {
         pub(crate) rule function_parens_and_body() -> ast::FunctionBody =
             specific_operator("(") specific_operator(")") linebreak() body:function_body() { body }
 
+        // N.B. A function body must be a compound command per POSIX grammar.
         rule function_body() -> ast::FunctionBody =
             c:compound_command() r:redirect_list()? { ast::FunctionBody(c, r) }
 
@@ -661,7 +684,7 @@ peg::parser! {
 
         pub(crate) rule assignment_word() -> (ast::Assignment, ast::Word) =
             non_posix_extensions_enabled() [Token::Word(w, l)] specific_operator("(") elements:array_elements() end:specific_operator(")") {?
-                let mut parsed = word::parse_array_assignment(w.as_str(), elements.as_slice())?;
+                let mut parsed = word::parse_array_assignment(w.as_str(), elements.as_slice(), parser_options)?;
 
                 let mut all_as_word = w.to_owned();
                 all_as_word.push('(');
@@ -678,9 +701,17 @@ peg::parser! {
                 Ok((parsed, ast::Word::with_location(&all_as_word, &loc)))
             } /
             [Token::Word(w, l)] {?
-                let mut parsed = word::parse_assignment_word(w.as_str()).map_err(|_| "not assignment word")?;
+                let mut parsed = word::parse_scalar_assignment(w.as_str(), parser_options).map_err(|_| "not assignment word")?;
                 parsed.loc = l.clone();
                 Ok((parsed, ast::Word::with_location(w, l)))
+            }
+
+        // A standalone compound assignment value, i.e. the `(...)` half of an array assignment.
+        // Used to reinterpret text that only became recognizable as a compound value after
+        // expansion.
+        pub(crate) rule compound_assignment_value() -> Vec<&'input String> =
+            non_posix_extensions_enabled() specific_operator("(") elements:array_elements() specific_operator(")") {
+                elements
             }
 
         rule array_elements() -> Vec<&'input String> =
@@ -698,9 +729,13 @@ peg::parser! {
             [Token::Word(w, num_loc) if w.chars().all(|c: char| c.is_ascii_digit())]
             &([Token::Operator(o, redir_loc) if
                     o.starts_with(['<', '>']) &&
-                    locations_are_contiguous(num_loc, redir_loc)]) {
+                    locations_are_contiguous(num_loc, redir_loc)]) {?
 
-                w.parse().unwrap()
+                // A run of ASCII digits still need not fit in an `IoFd`; e.g.
+                // `echo 99999999999999999999>&1` overflows. Decline the rule
+                // instead of unwrapping, so the token is reconsidered as an
+                // ordinary word rather than panicking the parser.
+                w.parse().map_err(|_| "io number out of range")
             }
 
         //
@@ -718,7 +753,7 @@ peg::parser! {
 }
 
 // add `2>&1` to the command if the pipeline is `|&`
-fn add_pipe_extension_redirection(c: &mut ast::Command) -> Result<(), &'static str> {
+fn add_pipe_extension_redirection(c: &mut ast::Command) {
     fn add_to_redirect_list(l: &mut Option<ast::RedirectList>, r: ast::IoRedirect) {
         if let Some(l) = l {
             l.0.push(r);
@@ -745,15 +780,12 @@ fn add_pipe_extension_redirection(c: &mut ast::Command) -> Result<(), &'static s
         }
         ast::Command::Compound(_, l) => add_to_redirect_list(l, r),
         ast::Command::Function(f) => add_to_redirect_list(&mut f.body.1, r),
-        ast::Command::ExtendedTest(..) => return Err("|& unimplemented for extended tests"),
     }
-
-    Ok(())
 }
 
 #[inline]
 fn locations_are_contiguous(loc_left: &crate::SourceSpan, loc_right: &crate::SourceSpan) -> bool {
-    loc_left.end.index == loc_right.start.index
+    loc_left.end.byte_offset == loc_right.start.byte_offset
 }
 
 impl peg::Parse for Tokens<'_> {
@@ -811,13 +843,13 @@ impl<'a> peg::ParseSlice<'a> for Tokens<'a> {
             let loc = token.location();
 
             if let Some(prev_end) = prev_end_index {
-                if loc.start.index > prev_end {
+                if loc.start.byte_offset > prev_end {
                     result.push(' ');
                 }
             }
 
             result.push_str(token.to_str());
-            prev_end_index = Some(loc.end.index);
+            prev_end_index = Some(loc.end.byte_offset);
         }
 
         result

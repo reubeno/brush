@@ -1,9 +1,19 @@
 #
 # Based on https://github.com/release-plz/release-plz/blob/a5043c478d46d051c00e4fbc85036ac22510f07e/.github/workflows/cd.yml
 #
+# N.B. scripts/install/install.sh depends on details of this workflow: its path (attestations are
+# verified against it), the `brush-shell-v*` release tags, the `brush-<target>.tar.gz` and
+# `brush-<target>.sha256` asset names, the `brush` binary at the archive root, and the glibc
+# floor of the `*-linux-gnu` builds (2.34, set by the ubuntu-22.04 runners; the script picks the
+# gnu build only on glibc 2.34+ and the musl build otherwise). Changing any of these breaks the
+# install script for new releases; update it (and its tests) to match.
+#
+# Pushes to `main` also publish canary builds (except for Intel macOS) to
+# ghcr.io/reubeno/brush-canary, which `install.sh --canary` installs from.
+#
 
 name: CD # Continuous Deployment
-run-name: CD${{ github.event_name == 'release' && ' (release)' || ' (dry run)' }}
+run-name: CD${{ github.event_name == 'release' && ' (release)' || (github.event_name == 'push' && github.repository == 'reubeno/brush') && ' (canary)' || ' (dry run)' }}
 
 on:
   release:
@@ -17,7 +27,7 @@ on:
   pull_request:
     branches: ["main"]
 
-  # Run on pushes into `main` as a way to have "nightly"-ish binaries.
+  # Run on pushes into `main` to publish canary builds.
   push:
     branches: ["main"]
 
@@ -51,22 +61,17 @@ jobs:
       attestations: write
 
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'release' && github.repository_owner == 'reubeno' && startsWith(github.event.release.tag_name, 'brush-shell-v'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
 
     steps:
       - name: "Checkout repository"
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: "Install Rust toolchain"
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: stable
-
-      - name: "Enable cargo cache"
-        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        run: rustup toolchain install --profile minimal
 
       - name: "Generate documentation distribution"
         run: cargo xtask gen docs dist --out brush-docs.tar.gz
@@ -84,13 +89,13 @@ jobs:
 
       - name: "Generate artifact attestation"
         if: github.event_name == 'release'
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "brush-docs.tar.gz*"
 
       - name: "Upload documentation artifact (dry-run)"
         if: github.event_name != 'release'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brush-docs
           path: |
@@ -99,7 +104,7 @@ jobs:
             brush-docs.tar.gz.sha512
 
   upload-assets:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.build.target }}
 
     permissions:
       contents: write
@@ -107,57 +112,64 @@ jobs:
       attestations: write
 
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'release' && github.repository_owner == 'reubeno' && startsWith(github.event.release.tag_name, 'brush-shell-v'))
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.build.os }}
     strategy:
-      # Run all jobs to completion regardless of errors.
-      # This is useful because sometimes we fail to compile for a certain target.
+      # Run all jobs to completion regardless of errors. This is useful because sometimes
+      # we fail to compile for a certain target.
       fail-fast: false
       matrix:
-        include:
+        build:
           - target: aarch64-pc-windows-msvc
             os: windows-2025
-            force_dry_run: true
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
-            force_dry_run: false
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-            force_dry_run: false
+          - &intel_macos
+            target: x86_64-apple-darwin
+            os: macos-26-intel
+            # There's no prebuilt cargo-about binary so it must be built from source.
+            cargo_about_from_source: true
           - target: x86_64-pc-windows-msvc
             os: windows-2025
-            force_dry_run: true
           - target: x86_64-unknown-linux-musl
-            os: ubuntu-22.04
-            force_dry_run: false
+            os: ubuntu-26.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04
-            force_dry_run: false
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-22.04
-            force_dry_run: false
+            os: ubuntu-26.04
           - target: aarch64-apple-darwin
-            os: macos-14
-            force_dry_run: false
+            os: macos-26
+        is_pull_request_or_push:
+          - ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        exclude:
+          # Save macOS runner time by skipping Intel on PRs and pushes; keep them for
+          # manual runs and releases, though.
+          - is_pull_request_or_push: true
+            build: *intel_macos
     timeout-minutes: 60
 
     steps:
       - name: "Checkout repository"
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: "Install Rust toolchain"
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1.16.1
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+          # The cross ARM64 musl linker wrapper emits shell traces as linker warnings.
+          # See https://github.com/cross-rs/cross/issues/1618.
+          build-warnings: ${{ matrix.build.target == 'aarch64-unknown-linux-musl' && 'warn' || 'deny' }}
 
       - name: "Setup cross-compiling toolchain"
-        if: startsWith(matrix.os, 'ubuntu') && !contains(matrix.target, '-musl')
-        uses: taiki-e/setup-cross-toolchain-action@3d9770ce98eb7dbcf378563182a5e8031165f75b # v1.41.0
+        if: endsWith(matrix.build.target, '-linux-gnu')
+        uses: taiki-e/setup-cross-toolchain-action@0375eb1d01bea430aa3202965839a7092960a23b # v1.43.1
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.build.target }}
 
       - name: "Install musl cross tools"
-        if: contains(matrix.target, '-musl')
-        uses: taiki-e/install-action@15449e3094499af05d8d964a1c884208e4b8b595 # v2.81.11
+        if: contains(matrix.build.target, '-musl')
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cross
 
@@ -165,6 +177,13 @@ jobs:
         run: cargo clean
 
       - name: "Install cargo-about"
+        if: ${{ !matrix.build.cargo_about_from_source }}
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-about
+
+      - name: "Install cargo-about from source"
+        if: matrix.build.cargo_about_from_source
         run: cargo install cargo-about --locked --features cli
 
       - name: "Generate license notices"
@@ -172,17 +191,22 @@ jobs:
         run: cargo about generate -o ../THIRD_PARTY_LICENSES.html about.hbs
 
       - name: "Update build flags"
-        if: endsWith(matrix.target, 'windows-msvc')
+        if: endsWith(matrix.build.target, 'windows-msvc')
         run: echo "RUSTFLAGS=${RUSTFLAGS} -C target-feature=+crt-static" >> "${GITHUB_ENV}"
 
       - name: "Build and upload binaries to release"
         uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
         id: upload-release
+        env:
+          # Canary builds of `main` say so in `brush --version`.
+          BRUSH_VERSION_SUFFIX: ${{ github.event_name == 'push' && '+canary' || '' }}
+          # cross only forwards environment variables it's told about into its build container.
+          CROSS_BUILD_ENV_PASSTHROUGH: BRUSH_VERSION_SUFFIX
         with:
-          dry-run: ${{ github.event_name != 'release' || matrix.force_dry_run }}
+          dry-run: ${{ github.event_name != 'release' }}
           bin: brush
           locked: true
-          target: ${{ matrix.target }}
+          target: ${{ matrix.build.target }}
           tar: unix
           zip: windows
           checksum: sha256,sha512
@@ -190,14 +214,105 @@ jobs:
           include: "LICENSE,THIRD_PARTY_LICENSES.html"
 
       - name: "Generate artifact attestation"
-        if: github.event_name == 'release' && !matrix.force_dry_run
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        # Canary builds (pushes to `main`) are attested too, for `install.sh --canary` to verify.
+        if: (github.event_name == 'release') || (github.event_name == 'push' && github.repository == 'reubeno/brush')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "${{ steps.upload-release.outputs.archive }}.*"
 
       - name: "Upload artifacts (dry-run)"
-        if: github.event_name != 'release' || matrix.force_dry_run
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: brush-${{ matrix.target }}
+          name: brush-${{ matrix.build.target }}
           path: "${{ steps.upload-release.outputs.archive }}.*"
+
+  # Publishes builds of `main` to ghcr.io/reubeno/brush-canary, where `install.sh --canary` finds
+  # them. Each target's archive is pushed as a single-file OCI artifact tagged `<target>-<commit>`
+  # and then, once every target's archive is in place, `<target>` (always the newest build).
+  #
+  # N.B. install.sh depends on the package name, the tags, and each manifest having the archive
+  # as its only layer. It also shows users the build's revision and created annotations.
+  publish-canary:
+    name: "Publish canary builds"
+    needs: upload-assets
+
+    permissions:
+      packages: write
+
+    if: github.event_name == 'push' && github.repository == 'reubeno/brush'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: "Download build artifacts"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # brush-<target>, but not brush-docs.
+          pattern: brush-*-*
+          merge-multiple: true
+
+      - name: "Install ORAS"
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      - name: "Push to ghcr.io"
+        env:
+          PACKAGE: ghcr.io/reubeno/brush-canary
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          oras login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${REGISTRY_TOKEN}"
+
+          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          targets=()
+          for archive in brush-*.tar.gz brush-*.zip; do
+            target="${archive#brush-}"
+            target="${target%.tar.gz}"
+            target="${target%.zip}"
+            case "${archive}" in
+              *.zip) media_type="application/zip" ;;
+              *) media_type="application/gzip" ;;
+            esac
+
+            oras push "${PACKAGE}:${target}-${GITHUB_SHA}" \
+              --artifact-type "application/vnd.reubeno.brush.canary.v1" \
+              --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              --annotation "org.opencontainers.image.created=${created}" \
+              --annotation "org.opencontainers.image.description=Unreleased, unstable builds of brush from main." \
+              "${archive}:${media_type}"
+            targets+=("${target}")
+          done
+
+          # Only now move each `<target>` tag, so it never points at a partially published build.
+          for target in "${targets[@]}"; do
+            oras tag "${PACKAGE}:${target}-${GITHUB_SHA}" "${target}"
+          done
+
+  # Deletes old canary builds. Kept apart from publish-canary so that nothing here can push builds.
+  prune-canary:
+    name: "Prune old canary builds"
+    needs: publish-canary
+
+    permissions:
+      packages: write
+
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+
+    steps:
+      - name: "Delete all but the newest ~100 builds"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versions="/users/${GITHUB_REPOSITORY_OWNER}/packages/container/brush-canary/versions"
+
+          # Keeping the newest 800 versions at seven canary targets per push retains roughly 100
+          # builds. Versions still tagged with a bare `<target>` are never deleted.
+          gh api --paginate --slurp "${versions}?per_page=100" |
+            jq -r 'add | sort_by(.created_at) | reverse | .[800:][]
+                   | select(.metadata.container.tags | all(test("-[0-9a-f]{40}$")))
+                   | .id' |
+            while read -r id; do
+              # GitHub refuses to delete public versions with over 5,000 downloads; don't fail over that.
+              gh api --method DELETE "${versions}/${id}" || echo "::warning::could not delete ${versions}/${id}"
+            done

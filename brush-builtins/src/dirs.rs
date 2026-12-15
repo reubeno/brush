@@ -1,13 +1,17 @@
-use clap::Parser;
 use std::io::Write;
 
 use brush_core::{ExecutionResult, builtins};
+use winnow_args::value::Signed;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DirError {
     /// Directory stack is empty.
     #[error("directory stack is empty")]
     DirStackEmpty,
+
+    /// There is no other directory to exchange with the current one.
+    #[error("no other directory")]
+    NoOtherDirectory,
 
     /// A shell error occurred.
     #[error(transparent)]
@@ -17,7 +21,7 @@ pub(crate) enum DirError {
 impl From<&DirError> for brush_core::ExecutionExitCode {
     fn from(value: &DirError) -> Self {
         match value {
-            DirError::DirStackEmpty => Self::GeneralError,
+            DirError::DirStackEmpty | DirError::NoOtherDirectory => Self::GeneralError,
             DirError::ShellError(e) => e.into(),
         }
     }
@@ -26,7 +30,8 @@ impl From<&DirError> for brush_core::ExecutionExitCode {
 impl brush_core::BuiltinError for DirError {}
 
 /// Manage the current directory stack.
-#[derive(Default, Parser)]
+#[derive(Default, winnow_args::Args)]
+#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
 pub(crate) struct DirsCommand {
     /// Clear the directory stack.
     #[arg(short = 'c')]
@@ -43,15 +48,34 @@ pub(crate) struct DirsCommand {
     /// Print one directory per line with its index.
     #[arg(short = 'v')]
     print_one_per_line_with_index: bool,
-    //
-    // TODO(dirs): implement +N and -N
+
+    /// Show only one entry: `+N` from the left, `-N` from the right. If
+    /// repeated, the last one is used.
+    #[arg(positional, numeric, value_name = "INDEX")]
+    indices: Vec<Signed<usize>>,
+
+    /// Words after `--`, ignored as in bash.
+    #[arg(positional, double_dash = "required", value_name = "ARG", hide)]
+    _ignored: Vec<String>,
 }
 
-impl builtins::Command for DirsCommand {
+/// Returns the position that `index` refers to in a list of `len` directories,
+/// or `None` if it's out of range.
+const fn resolve(index: Signed<usize>, len: usize) -> Option<usize> {
+    match index {
+        Signed::Plus(n) if n < len => Some(n),
+        Signed::Minus(n) if n < len => Some(len - 1 - n),
+        _ => None,
+    }
+}
+
+brush_winnow_args_adapter::impl_parse_args!(DirsCommand);
+
+impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DirsCommand {
     type Error = brush_core::Error;
 
-    async fn execute<SE: brush_core::ShellExtensions>(
-        &self,
+    async fn execute(
+        self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         if self.clear {
@@ -69,10 +93,31 @@ impl builtins::Command for DirsCommand {
                 )
                 .collect::<Vec<_>>();
 
+            // Like bash, only check the last index.
+            let shown = if let Some(&index) = self.indices.last() {
+                let Some(i) = resolve(index, dirs.len()) else {
+                    let (sign, n) = match index {
+                        Signed::Plus(n) => ('+', n),
+                        Signed::Minus(n) => ('-', n),
+                    };
+                    writeln!(
+                        context.stderr(),
+                        "{}: {sign}{n}: directory stack index out of range",
+                        context.command_name
+                    )?;
+                    return Ok(ExecutionResult::general_error());
+                };
+                i..i + 1
+            } else {
+                0..dirs.len()
+            };
+
             let one_per_line = self.print_one_per_line || self.print_one_per_line_with_index;
 
-            for (i, dir) in dirs.iter().enumerate() {
-                if !one_per_line && i > 0 {
+            for i in shown.clone() {
+                let dir = dirs[i];
+
+                if !one_per_line && i > shown.start {
                     write!(context.stdout(), " ")?;
                 }
 
@@ -88,7 +133,7 @@ impl builtins::Command for DirsCommand {
 
                 write!(context.stdout(), "{dir_str}")?;
 
-                if one_per_line || i == dirs.len() - 1 {
+                if one_per_line || i + 1 == shown.end {
                     writeln!(context.stdout())?;
                 }
             }

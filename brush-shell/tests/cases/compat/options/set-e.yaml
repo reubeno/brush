@@ -160,6 +160,13 @@ cases:
       false && true
       echo "after &&"
 
+  - name: "Error on left side of && as the last command of a for loop"
+    known_failure: true # TODO(errexit): brush exits once the loop's status is the && list's
+    stdin: |
+      set -e
+      for x in a; do false && true; done
+      echo "after for"
+
   - name: "Error on both sides of ||"
     stdin: |
       set -e
@@ -1298,6 +1305,22 @@ cases:
       echo "before"
       x=$unset
       echo "after"
+
+  - name: "with -x and if/else ending in assignment"
+    stdin: |
+      set -ex
+      if false; then
+        E=then
+      else
+        E=else
+      fi
+      echo "after ${E}"
+
+  - name: "with -x and assignment after exempted failing command"
+    stdin: |
+      set -ex
+      false || E=value
+      echo "after ${E}"
 
   - name: "syntax error"
     ignore_stderr: true

@@ -50,6 +50,20 @@ cases:
       shopt -s nullglob
       echo "*.jpg:" *.jpg
 
+  - name: "Expansion with matches and non-matches in directory"
+    test_files:
+      - path: "dir/file.txt"
+      - path: "dir/file.jpg"
+    stdin: "echo dir/*.jpg"
+
+  - name: "Expansion with matches and non-matches in directory + nullglob"
+    test_files:
+      - path: "dir/file.txt"
+      - path: "dir/file.jpg"
+    stdin: |
+      shopt -s nullglob
+      echo "dir/*.jpg:" dir/*.jpg
+
   - name: "Expansion with special characters"
     test_files:
       - path: "file1.txt"
@@ -106,26 +120,22 @@ cases:
       - path: "abadac.txt"
       - path: "fabadac.txt"
       - path: "f.txt"
-      - path: "script.sh"
-        contents: |
-          echo !(a*)
-          echo "result: $?"
-
-          echo @(abc|abd).txt
-          echo "result: $?"
-
-          echo ab?(c).txt
-          echo "result: $?"
-
-          echo *(ab|ad|ac).txt
-          echo "result: $?"
-
-          echo f+(ab|ad|ac).txt
-          echo "result: $?"
     stdin: |
       shopt -u extglob
-      chmod +x ./script.sh
-      ./script.sh
+      echo !(a*)
+      echo "result: $?"
+
+      echo @(abc|abd).txt
+      echo "result: $?"
+
+      echo ab?(c).txt
+      echo "result: $?"
+
+      echo *(ab|ad|ac).txt
+      echo "result: $?"
+
+      echo f+(ab|ad|ac).txt
+      echo "result: $?"
 
   - name: "Pathname expansion: Inverted patterns"
     ignore_stderr: true
@@ -210,6 +220,21 @@ cases:
       echo ".*  : " .*
       echo "./.*: " ./.*
 
+  - name: "Pathname expansion: dot files after empty quotes (no dotglob)"
+    min_oracle_version: 5.2
+    stdin: |
+      touch .file
+      mkdir sub
+      touch sub/.hidden
+      e=
+
+      shopt -u dotglob
+      echo "\"\".* : " "".*
+      echo "''.* : " ''.*
+      echo "\$e\"\".*: " $e"".*
+      echo "sub/\"\".*: " sub/"".*
+      echo "\"\"*  : " ""*
+
   - name: "Glob results are sorted"
     test_files:
       - path: "cherry.txt"
@@ -244,15 +269,45 @@ cases:
       echo $x
 
   - name: "Glob with trailing slash matches directories"
-    known_failure: true
     test_files:
       - path: "mydir/file.txt"
       - path: "myfile.txt"
     stdin: |
       echo */
 
+  - name: "Trailing path filters glob results"
+    test_files:
+      - path: "README.md"
+      - path: "photos/photo.png"
+      - path: "a/apple.txt"
+      - path: "b/banana.txt"
+    stdin: |
+      echo */banana.txt
+      echo */*.txt
+
+  - name: "Trailing literal keeps dangling symlinks but drops missing"
+    test_files:
+      - path: "a/real.txt"
+      - path: "b/real.txt"
+      - path: "c/other.txt"
+    stdin: |
+      # a/link.txt is a *dangling* symlink: bash's glob matches it (directory-entry
+      # existence, via lstat), so brush must too. b and c have no link.txt and must
+      # be dropped.
+      ln -s nonexistent-target a/link.txt
+      echo "link.txt:" */link.txt
+      echo "real.txt:" */real.txt
+
+  - name: "Trailing literal with directory symlinks"
+    test_files:
+      - path: "realdir/file.txt"
+    stdin: |
+      # A symlink to a directory should be traversed like a real directory.
+      ln -s realdir linkdir
+      ln -s nonexistent danglingdir
+      echo "*/file.txt:" */file.txt
+
   - name: "Globstar disabled by default"
-    known_failure: true
     test_files:
       - path: "a/b/c.txt"
     stdin: |
@@ -331,3 +386,24 @@ cases:
       echo "./* : " ./*
       echo ".*  : " .*
       echo "./.*: " ./.*
+
+  - name: "Pathname expansion: extglob containing parameter expansion"
+    known_failure: true # TODO(patterns): extglobs containing an expansion never match
+    stdin: |
+      shopt -s extglob
+      touch x
+      u=x
+      echo @($u) @(a|$u) @(a|${u:-y}) @(a|${v:-x})
+
+  - name: "Backslash from a variable in a path component without glob characters"
+    stdin: |
+      mkdir sub 'a*b' x
+      touch sub/file 'a*b/f' x/f
+      v='s\ub'
+      echo $v/*
+      echo $v*/*
+      v='a\*b'
+      echo $v/*
+      v='\x'
+      echo $v/*
+      echo "$v/"*

@@ -1,4 +1,3 @@
-use clap::Parser;
 use itertools::Itertools;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -6,6 +5,7 @@ use std::time::{Duration, Instant};
 use brush_core::{ErrorKind, builtins, env, error, variables};
 
 use std::io::{Read, Write};
+use utf8_chars::BufReadCharsExt;
 
 /// Exit code returned when `read` times out.
 /// This is 128 + SIGALRM (14) = 142, matching bash behavior.
@@ -23,64 +23,68 @@ const DEFAULT_DELIMITER: char = '\n';
 const NUL_DELIMITER: char = '\0';
 
 /// Parse standard input.
-#[derive(Parser)]
+#[derive(winnow_args::Args)]
+#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
 pub(crate) struct ReadCommand {
+    /// Use readline-like input.
+    #[arg(short = 'e')]
+    use_readline: bool,
+
+    /// Read input in raw mode; no escape sequences.
+    #[arg(short = 'r')]
+    raw_mode: bool,
+
+    /// Do not echo input.
+    #[arg(short = 's')]
+    silent: bool,
+
     /// Optionally, name of an array variable to receive read words
     /// of input.
-    #[clap(short = 'a', value_name = "VAR_NAME")]
+    #[arg(short = 'a', value_name = "VAR_NAME")]
     array_variable: Option<String>,
 
     /// Optionally, a delimiter to use other than a newline character.
-    #[clap(short = 'd')]
+    #[arg(short = 'd')]
     delimiter: Option<String>,
 
-    /// Use readline-like input.
-    #[clap(short = 'e')]
-    use_readline: bool,
-
     /// Provide text to use as initial input for readline.
-    #[clap(short = 'i', value_name = "STR")]
+    #[arg(short = 'i', value_name = "STR")]
     initial_text: Option<String>,
 
     /// Read only the first N characters or until a specified
     /// delimiter is reached, whichever happens first.
-    #[clap(short = 'n', value_name = "COUNT")]
+    #[arg(short = 'n', value_name = "COUNT")]
     return_after_n_chars: Option<usize>,
 
     /// Read exactly N characters, ignoring any specified delimiter.
-    #[clap(short = 'N', value_name = "COUNT")]
+    #[arg(short = 'N', value_name = "COUNT")]
     return_after_n_chars_no_delimiter: Option<usize>,
 
     /// Prompt to display before reading.
-    #[clap(short = 'p')]
+    #[arg(short = 'p')]
     prompt: Option<String>,
-
-    /// Read input in raw mode; no escape sequences.
-    #[clap(short = 'r')]
-    raw_mode: bool,
-
-    /// Do not echo input.
-    #[clap(short = 's')]
-    silent: bool,
 
     /// Specify timeout in seconds; fail if the timeout elapses before
     /// input is completed.
-    #[clap(short = 't', value_name = "SECONDS", allow_hyphen_values = true)]
-    timeout_in_seconds: Option<f64>,
+    #[arg(short = 't', value_name = "SECONDS", allow_hyphen_values)]
+    timeout_in_seconds: Vec<String>,
 
     /// File descriptor to read from instead of stdin.
-    #[clap(short = 'u', name = "FD")]
-    fd_num_to_read: Option<u8>,
+    #[arg(short = 'u', value_name = "FD")]
+    fd_num_to_read: Vec<u8>,
 
     /// Optionally, names of variables to receive read input.
+    #[arg(positional)]
     variable_names: Vec<String>,
 }
 
-impl builtins::Command for ReadCommand {
+brush_winnow_args_adapter::impl_parse_args!(ReadCommand);
+
+impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
     type Error = brush_core::Error;
 
-    async fn execute<SE: brush_core::ShellExtensions>(
-        &self,
+    async fn execute(
+        self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         if self.use_readline {
@@ -90,16 +94,27 @@ impl builtins::Command for ReadCommand {
             return error::unimp("read -i");
         }
 
-        // Validate timeout value if provided.
-        if let Some(result) = self.validate_timeout(&context)? {
-            return Ok(result);
+        // Every -t and -u given is checked before reading, and the last one is used.
+        let mut timeout = None;
+        for spec in &self.timeout_in_seconds {
+            let Some(parsed) = parse_timeout(spec) else {
+                writeln!(
+                    context.stderr(),
+                    "{}: {spec}: invalid timeout specification",
+                    context.command_name
+                )?;
+                return Ok(brush_core::ExecutionResult::general_error());
+            };
+            timeout = Some(parsed);
         }
 
-        // Find the input stream to use.
-        let fd_num = self.fd_num_to_read.map_or(
-            brush_core::openfiles::OpenFiles::STDIN_FD,
-            brush_core::ShellFd::from,
-        );
+        let mut fd_num = brush_core::openfiles::OpenFiles::STDIN_FD;
+        for fd in &self.fd_num_to_read {
+            fd_num = brush_core::ShellFd::from(*fd);
+            context
+                .try_fd(fd_num)
+                .ok_or_else(|| ErrorKind::BadFileDescriptor(fd_num))?;
+        }
 
         // Retrieve the file.
         let input_stream = context
@@ -111,11 +126,10 @@ impl builtins::Command for ReadCommand {
         // needed for variable assignment.
         let ifs = context.shell.ifs().into_owned();
 
-        // Convert timeout to Duration.
-        let timeout = self.timeout_in_seconds.map(Duration::from_secs_f64);
-
         // Perform the read operation (potentially with timeout).
-        let read_result = self.read_line(input_stream, context.stderr(), timeout)?;
+        let read_result = self
+            .read_line(input_stream, context.stderr(), timeout)
+            .await?;
 
         // Determine whether to skip IFS splitting (for -N option).
         let skip_ifs_splitting = self.return_after_n_chars_no_delimiter.is_some();
@@ -169,7 +183,7 @@ fn assign_input_to_variables(
         let literal_fields = build_array_fields(input_line, ifs, skip_ifs_splitting);
         shell.env_mut().update_or_add(
             array_variable,
-            variables::ShellValueLiteral::Array(variables::ArrayLiteral(literal_fields)),
+            variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(literal_fields)),
             |_| Ok(()),
             env::EnvironmentLookup::Anywhere,
             env::EnvironmentScope::Global,
@@ -291,24 +305,11 @@ enum ReadResult {
 /// higher-level logic of line building and escape processing.
 struct InputReader {
     /// The input source.
-    input: brush_core::openfiles::OpenFile,
-    /// Optional deadline for timeout.
-    deadline: Option<Instant>,
-    /// Single-byte read buffer.
-    ///
-    /// TODO(utf-8): This only handles ASCII correctly. Multi-byte UTF-8 characters
-    /// will be read as separate bytes and incorrectly interpreted. To fix this,
-    /// we would need to buffer up to 4 bytes and decode incrementally using
-    /// `std::str::from_utf8`. Note that bash's `-n` counts bytes, not Unicode
-    /// codepoints, so the fix needs to preserve that behavior.
-    buffer: [u8; 1],
-    /// Terminal mode guard - kept alive for RAII cleanup on drop.
-    /// The guard restores original terminal settings when dropped, even though
-    /// we don't access the field directly after construction.
-    ///
-    /// The leading underscore suppresses the "unused field" warning while making
-    /// it explicit this field exists solely for its `Drop` implementation.
-    _term_mode: Option<brush_core::terminal::AutoModeGuard>,
+    input: std::io::BufReader<PolledInput>,
+    /// Bytes from a malformed UTF-8 sequence, still owed to the caller one at a time.
+    pending: VecDeque<char>,
+    /// Restores the terminal settings on drop. Present when input uses shell terminal editing.
+    term_mode: Option<brush_core::terminal::AutoModeGuard>,
 }
 
 /// Events that can occur when reading input.
@@ -323,6 +324,9 @@ enum InputEvent {
     CtrlC,
     /// Ctrl+D was pressed.
     CtrlD,
+    /// No input is available yet, but more may come (e.g., an empty in-memory pipe on
+    /// wasm whose writer, another task, hasn't finished).
+    WouldBlock,
 }
 
 impl InputReader {
@@ -333,49 +337,100 @@ impl InputReader {
         term_mode: Option<brush_core::terminal::AutoModeGuard>,
     ) -> Self {
         Self {
-            input,
-            deadline: timeout.map(|t| Instant::now() + t),
-            buffer: [0; 1],
-            _term_mode: term_mode,
+            input: std::io::BufReader::with_capacity(
+                1,
+                PolledInput {
+                    input,
+                    // A deadline too far off to represent is no deadline at all.
+                    deadline: timeout.and_then(|t| Instant::now().checked_add(t)),
+                    unread: VecDeque::new(),
+                },
+            ),
+            pending: VecDeque::new(),
+            term_mode,
         }
     }
 
     /// Checks if input is immediately available (for `-t 0`). Returns `false` if an error
     /// occurs while checking for available input.
     fn check_input_available(&self) -> bool {
-        brush_core::sys::poll::poll_for_input(&self.input, Duration::ZERO).unwrap_or(false)
+        brush_core::sys::poll::poll_for_input(&self.input.get_ref().input, Duration::ZERO)
+            .unwrap_or(false)
     }
 
     /// Reads the next input event, handling timeout and control characters.
     fn read_event(&mut self) -> Result<InputEvent, brush_core::Error> {
-        // Check timeout before attempting read.
-        if let Some(deadline) = self.deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(InputEvent::Timeout);
+        let ch = loop {
+            if let Some(ch) = self.pending.pop_front() {
+                break ch;
             }
 
-            // Poll for input with remaining timeout.
-            match brush_core::sys::poll::poll_for_input(&self.input, remaining) {
-                Ok(true) => { /* Data available, proceed. */ }
-                Ok(false) => return Ok(InputEvent::Timeout),
-                Err(e) => return Err(e.into()),
+            match self.input.read_char_raw() {
+                Ok(Some(ch)) => break ch,
+                Ok(None) => return Ok(InputEvent::Eof),
+                Err(e) if e.as_io_error().kind() == std::io::ErrorKind::WouldBlock => {
+                    // Nothing more to read yet, but more may come: give back the start of
+                    // any sequence it consumed, to decode once the rest arrives.
+                    self.input.get_mut().unread.extend(e.as_bytes());
+                    return Ok(InputEvent::WouldBlock);
+                }
+                Err(e) => {
+                    // Hand back the bytes it consumed, one at a time; the byte that broke
+                    // the sequence was left unconsumed, for the next call to re-read.
+                    //
+                    // TODO(utf-8): `line` is a `String`, so an invalid byte can't
+                    // round-trip; bash preserves it verbatim, we re-encode it.
+                    if e.as_bytes().is_empty() {
+                        if e.as_io_error().kind() == std::io::ErrorKind::TimedOut {
+                            return Ok(InputEvent::Timeout);
+                        }
+                        return Err(e.into_io_error().into());
+                    }
+                    self.pending
+                        .extend(e.as_bytes().iter().copied().map(char::from));
+                }
             }
-        }
+        };
 
-        let n = self.input.read(&mut self.buffer)?;
-        if n == 0 {
-            return Ok(InputEvent::Eof);
-        }
-
-        let ch = self.buffer[0] as char;
-
-        // Map control characters to events.
+        // Only raw terminal input uses these bytes as keystrokes. Redirected input
+        // has no terminal line discipline, so they are ordinary data there.
         Ok(match ch {
-            CTRL_C => InputEvent::CtrlC,
-            CTRL_D => InputEvent::CtrlD,
+            CTRL_C if self.term_mode.is_some() => InputEvent::CtrlC,
+            CTRL_D if self.term_mode.is_some() => InputEvent::CtrlD,
             _ => InputEvent::Char(ch),
         })
+    }
+}
+
+/// Reads the input file one byte at a time, enforcing the deadline on every byte.
+///
+/// Wrapped in a 1-byte `BufReader`, which gives us both the pushback a byte that turns
+/// out not to belong to the current UTF-8 sequence needs, and the guarantee that `read`
+/// never consumes more of the descriptor than it asked for -- whatever runs next may
+/// want the rest.
+struct PolledInput {
+    /// The input source.
+    input: brush_core::openfiles::OpenFile,
+    /// Optional deadline for timeout.
+    deadline: Option<Instant>,
+    /// Bytes given back after a read that would have blocked, to read again first.
+    unread: VecDeque<u8>,
+}
+
+impl Read for PolledInput {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !self.unread.is_empty() {
+            return self.unread.read(buf);
+        }
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero()
+                || !brush_core::sys::poll::poll_for_input(&self.input, remaining)?
+            {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+        }
+        self.input.read(buf)
     }
 }
 
@@ -398,11 +453,14 @@ struct LineReaderConfig {
 /// For example, with `-n 3` and input `a\bc` (4 bytes):
 /// - Bash processes: 'a' (output 1), '\b' → 'b' (output 2), 'c' (output 3) → "abc"
 /// - The backslash is consumed but doesn't count toward the limit
-fn read_line_with_reader(
+async fn read_line_with_reader(
     reader: &mut InputReader,
     config: &LineReaderConfig,
 ) -> Result<ReadResult, brush_core::Error> {
     let mut line = String::new();
+    // Tracked alongside `line`, which is a `String`: the limit counts characters, and
+    // recounting a growing string on every one of them is quadratic.
+    let mut output_chars = 0usize;
     let mut pending_backslash = false;
 
     loop {
@@ -434,6 +492,10 @@ fn read_line_with_reader(
                 return Ok(ReadResult::Interrupted);
             }
 
+            // Let whatever feeds the input (on wasm, another task writing to the
+            // pipe) run, then try again.
+            InputEvent::WouldBlock => tokio::task::yield_now().await,
+
             InputEvent::CtrlD => {
                 // At line start = EOF, mid-input = flush current input.
                 // Bash discards pending backslash here too.
@@ -445,6 +507,11 @@ fn read_line_with_reader(
             }
 
             InputEvent::Char(ch) => {
+                if ch == NUL_DELIMITER && config.delimiter != Some(NUL_DELIMITER) {
+                    // A discarded NUL still consumes a preceding escape.
+                    pending_backslash = false;
+                    continue;
+                }
                 // Handle backslash escape processing (when enabled).
                 if config.process_escapes {
                     if pending_backslash {
@@ -459,10 +526,11 @@ fn read_line_with_reader(
 
                         // For other chars, add char literally (backslash consumed).
                         line.push(ch);
+                        output_chars += 1;
 
                         // Check character limit (based on output length).
                         if let Some(limit) = config.char_limit
-                            && line.len() >= limit
+                            && output_chars >= limit
                         {
                             return Ok(ReadResult::Line(line));
                         }
@@ -482,16 +550,12 @@ fn read_line_with_reader(
                     return Ok(ReadResult::Line(line));
                 }
 
-                // Ignore non-whitespace control characters.
-                if ch.is_ascii_control() && !ch.is_ascii_whitespace() {
-                    continue;
-                }
-
                 line.push(ch);
+                output_chars += 1;
 
                 // Check character limit (based on output length).
                 if let Some(limit) = config.char_limit
-                    && line.len() >= limit
+                    && output_chars >= limit
                 {
                     return Ok(ReadResult::Line(line));
                 }
@@ -507,7 +571,7 @@ impl ReadCommand {
     /// - Without `-r`: backslash-newline is line continuation, other backslashes escape the next
     ///   char
     /// - With `-r`: backslash is treated as a literal character
-    fn read_line(
+    async fn read_line(
         &self,
         input_file: brush_core::openfiles::OpenFile,
         mut stderr_file: impl std::io::Write,
@@ -559,13 +623,18 @@ impl ReadCommand {
             process_escapes: !self.raw_mode,
         };
 
-        read_line_with_reader(&mut reader, &config)
+        read_line_with_reader(&mut reader, &config).await
     }
 
     fn setup_terminal_settings(
         &self,
         file: &brush_core::openfiles::OpenFile,
     ) -> Result<Option<brush_core::terminal::AutoModeGuard>, brush_core::Error> {
+        // The terminal settings stubs can create a guard for any file.
+        if !file.is_terminal() {
+            return Ok(None);
+        }
+
         let mode = brush_core::terminal::AutoModeGuard::new(file.to_owned()).ok();
         if let Some(mode) = &mode {
             let config = brush_core::terminal::Settings::builder()
@@ -579,29 +648,21 @@ impl ReadCommand {
 
         Ok(mode)
     }
+}
 
-    /// Validates the timeout value and returns an error result if invalid.
-    ///
-    /// Returns `Ok(Some(result))` if the timeout is invalid (caller should return early),
-    /// `Ok(None)` if the timeout is valid or not specified.
-    ///
-    /// TODO(read): Bash uses $TMOUT as a default timeout for `read` when -t is not specified.
-    fn validate_timeout(
-        &self,
-        context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
-    ) -> Result<Option<brush_core::ExecutionResult>, brush_core::Error> {
-        if let Some(timeout) = self.timeout_in_seconds {
-            if timeout < 0.0 {
-                writeln!(
-                    context.stderr(),
-                    "{}: -t: invalid timeout specification",
-                    context.command_name
-                )?;
-                return Ok(Some(brush_core::ExecutionResult::general_error()));
-            }
-        }
-        Ok(None)
+/// Parses a `-t` timeout given in seconds, returning `None` if it isn't a valid timeout.
+///
+/// TODO(read): Bash uses $TMOUT as a default timeout for `read` when -t is not specified.
+fn parse_timeout(spec: &str) -> Option<Duration> {
+    let secs: f64 = spec.parse().ok()?;
+
+    // -0 is a zero timeout; other negatives, infinities and NaN are invalid.
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
     }
+
+    // A timeout too long to represent is as good as one that never expires.
+    Some(Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX))
 }
 
 /// Splits a line by IFS (Internal Field Separator) according to shell rules.
@@ -690,6 +751,60 @@ mod tests {
     use itertools::assert_equal;
 
     use super::*;
+
+    // ==================== UTF-8 decoding tests ====================
+
+    // Decoding is otherwise covered end-to-end by the compat suite; what can't be
+    // expressed there is a partial sequence that never completes, since it needs a
+    // writer held open while `read` gives up on it.
+    //
+    // `-t` needs `poll_for_input`, which only the unix backend implements; elsewhere it
+    // reports `Unsupported`, so there's no timeout to observe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_read_times_out_mid_sequence_without_losing_the_partial_bytes() {
+        let (rx, mut tx) = std::io::pipe().unwrap();
+        tx.write_all(b"\xc3").unwrap();
+
+        let mut reader = InputReader::new(rx.into(), Some(Duration::from_millis(100)), None);
+        let config = LineReaderConfig {
+            delimiter: Some(DEFAULT_DELIMITER),
+            char_limit: None,
+            process_escapes: false,
+        };
+
+        // Holding `tx` means the continuation byte never arrives, so the deadline has to
+        // be enforced on it and not just on the byte that started the sequence.
+        let result = read_line_with_reader(&mut reader, &config).await.unwrap();
+        drop(tx);
+
+        assert!(matches!(result, ReadResult::TimedOut(Some(line)) if line == "\u{c3}"));
+    }
+
+    // ==================== Input that isn't ready yet ====================
+
+    #[tokio::test]
+    async fn test_read_waits_for_input_that_isnt_ready_yet() {
+        // Not ready before the line starts, mid-line, and mid-way through a two-byte
+        // UTF-8 sequence.
+        let file = crate::not_ready::NotReadyYet::file([
+            None,
+            Some(b"ab".as_slice()),
+            None,
+            Some(b"c\xc3".as_slice()),
+            None,
+            Some(b"\xa9d\nrest".as_slice()),
+        ]);
+        let mut reader = InputReader::new(file, None, None);
+        let config = LineReaderConfig {
+            delimiter: Some(DEFAULT_DELIMITER),
+            char_limit: None,
+            process_escapes: false,
+        };
+
+        let result = read_line_with_reader(&mut reader, &config).await.unwrap();
+        assert!(matches!(result, ReadResult::Line(line) if line == "abc\u{e9}d"));
+    }
 
     // ==================== split_line_by_ifs tests ====================
 
@@ -805,7 +920,7 @@ mod tests {
     #[test]
     fn test_build_array_fields_none_input() {
         let result = build_array_fields(None, " ", false);
-        assert!(result.is_empty());
+        assert_eq!(result, Vec::<(Option<String>, String)>::new());
     }
 
     // ==================== build_variable_fields tests ====================
@@ -833,6 +948,6 @@ mod tests {
     #[test]
     fn test_build_variable_fields_none_input() {
         let result = build_variable_fields(None, " ", false, 3);
-        assert!(result.is_empty());
+        assert_eq!(result, VecDeque::<String>::new());
     }
 }
