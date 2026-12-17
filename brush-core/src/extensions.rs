@@ -1,5 +1,6 @@
 //! Definition of shell behavior traits and defaults.
 
+use crate::filter::{CmdExecFilter, NoOpCmdExecFilter, NoOpSourceFilter, SourceFilter};
 use crate::{
     Shell, error, extensions,
     processes::{ChildProcess, LaunchRequest},
@@ -16,6 +17,10 @@ pub trait ShellExtensions: Clone + Default + Send + Sync + 'static {
     type ProcessLauncher: ProcessLauncher;
     /// Type of the task spawner implementation.
     type TaskSpawner: TaskSpawner;
+    /// Type of the command execution filter.
+    type CmdExecFilter: CmdExecFilter;
+    /// Type of the source filter.
+    type SourceFilter: SourceFilter;
 }
 
 /// Shell extensions implementation constructed from component types.
@@ -24,16 +29,20 @@ pub struct ShellExtensionsImpl<
     EF: ErrorFormatter = DefaultErrorFormatter,
     PL: ProcessLauncher = DefaultProcessLauncher,
     TS: TaskSpawner = DefaultTaskSpawner,
+    CF: CmdExecFilter = NoOpCmdExecFilter,
+    SF: SourceFilter = NoOpSourceFilter,
 > {
-    _marker: std::marker::PhantomData<(EF, PL, TS)>,
+    _marker: std::marker::PhantomData<(EF, PL, TS, CF, SF)>,
 }
 
-impl<EF: ErrorFormatter, PL: ProcessLauncher, TS: TaskSpawner> ShellExtensions
-    for ShellExtensionsImpl<EF, PL, TS>
+impl<EF: ErrorFormatter, PL: ProcessLauncher, TS: TaskSpawner, CF: CmdExecFilter, SF: SourceFilter>
+    ShellExtensions for ShellExtensionsImpl<EF, PL, TS, CF, SF>
 {
     type ErrorFormatter = EF;
     type ProcessLauncher = PL;
     type TaskSpawner = TS;
+    type CmdExecFilter = CF;
+    type SourceFilter = SF;
 }
 
 /// Default shell extensions implementation.

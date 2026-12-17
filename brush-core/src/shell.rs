@@ -69,6 +69,14 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip, default = "default_task_spawner"))]
     task_spawner: SE::TaskSpawner,
 
+    /// Command execution filter.
+    #[cfg_attr(feature = "serde", serde(skip, default = "default_cmd_exec_filter"))]
+    cmd_exec_filter: SE::CmdExecFilter,
+
+    /// Source filter.
+    #[cfg_attr(feature = "serde", serde(skip, default = "default_source_filter"))]
+    source_filter: SE::SourceFilter,
+
     /// The builtins' state; see [`crate::ExecutionContext::state_mut`].
     #[cfg_attr(feature = "serde", serde(skip, default))]
     builtin_states: builtins::BuiltinStates,
@@ -169,6 +177,8 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             error_formatter: self.error_formatter.clone(),
             process_launcher: self.process_launcher.clone(),
             task_spawner: self.task_spawner.clone(),
+            cmd_exec_filter: self.cmd_exec_filter.clone(),
+            source_filter: self.source_filter.clone(),
             builtin_states: self.builtin_states.clone(),
             traps: self.traps.clone(),
             open_files: self.open_files.clone(),
@@ -239,6 +249,8 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             error_formatter: options.error_formatter,
             process_launcher: options.process_launcher,
             task_spawner: options.task_spawner,
+            cmd_exec_filter: options.cmd_exec_filter,
+            source_filter: options.source_filter,
             builtin_states: builtins::BuiltinStates::default(),
             open_files: openfiles::OpenFiles::new(),
             options: runtime_options,
@@ -399,6 +411,16 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// itself.
     pub const fn task_spawner(&self) -> &SE::TaskSpawner {
         &self.task_spawner
+    }
+
+    /// Returns the command execution filter.
+    pub const fn cmd_exec_filter(&self) -> &SE::CmdExecFilter {
+        &self.cmd_exec_filter
+    }
+
+    /// Returns the source filter.
+    pub const fn source_filter(&self) -> &SE::SourceFilter {
+        &self.source_filter
     }
 
     /// Checks if the given string is a keyword reserved in this shell.
@@ -640,6 +662,16 @@ fn default_process_launcher<PL: extensions::ProcessLauncher>() -> PL {
 #[cfg(feature = "serde")]
 fn default_task_spawner<TS: extensions::TaskSpawner>() -> TS {
     TS::default()
+}
+
+#[cfg(feature = "serde")]
+fn default_cmd_exec_filter<CF: crate::filter::CmdExecFilter>() -> CF {
+    CF::default()
+}
+
+#[cfg(feature = "serde")]
+fn default_source_filter<SF: crate::filter::SourceFilter>() -> SF {
+    SF::default()
 }
 
 #[cfg(test)]
