@@ -1,5 +1,89 @@
 use crate::refs;
 
+/// Remember the historical position and the original prefix across repeated search keys.
+#[derive(Default)]
+pub(super) struct PrefixSearch {
+    previous_match: Option<PrefixMatch>,
+}
+
+struct PrefixMatch {
+    id: reedline::HistoryItemId,
+    line: String,
+    insertion_point: usize,
+    prefix_len: usize,
+}
+
+impl PrefixSearch {
+    pub(super) fn step(
+        &mut self,
+        editor: &mut reedline::Reedline,
+        direction: reedline::SearchDirection,
+        native_history: bool,
+    ) -> reedline::Result<()> {
+        let line = editor.current_buffer_contents();
+        let insertion_point = editor.current_insertion_point();
+        if self
+            .previous_match
+            .as_ref()
+            .is_some_and(|entry| entry.line != line)
+        {
+            self.previous_match = None;
+        }
+        let previous = self.previous_match.as_ref();
+        let prefix_len = previous
+            .filter(|entry| entry.insertion_point == insertion_point)
+            .map_or(insertion_point, |entry| entry.prefix_len);
+        let Some(prefix) = line.get(..prefix_len) else {
+            return Ok(());
+        };
+
+        let history = editor.history();
+        let mut query = reedline::SearchQuery::last_with_prefix(prefix.to_owned(), None);
+        query.direction = direction;
+        query.start_id = previous.map(|entry| entry.id);
+        if query.start_id.is_none() && native_history {
+            // Reedline does not expose its history cursor. When a native history key
+            // recalled this line, start from its most recent exact match.
+            let recalled =
+                reedline::SearchQuery::last_with_search(reedline::SearchFilter::from_text_search(
+                    reedline::CommandLineSearch::Exact(line.to_owned()),
+                    None,
+                ));
+            query.start_id = history.search(recalled)?.first().and_then(|item| item.id);
+        }
+        if query.start_id.is_none() && direction == reedline::SearchDirection::Forward {
+            return Ok(());
+        }
+
+        if let Some(item) = history.search(query)?.into_iter().next()
+            && let Some(id) = item.id
+        {
+            let line = item.command_line;
+            let insertion_point = if prefix_len == 0 {
+                line.len()
+            } else {
+                prefix_len
+            };
+            editor.run_edit_commands(&[
+                reedline::EditCommand::Clear,
+                reedline::EditCommand::InsertString(line.clone()),
+                reedline::EditCommand::MoveToPosition {
+                    position: insertion_point,
+                    select: false,
+                },
+            ]);
+            self.previous_match = Some(PrefixMatch {
+                id,
+                line,
+                insertion_point,
+                prefix_len,
+            });
+        }
+
+        Ok(())
+    }
+}
+
 pub(crate) struct ReedlineHistory<SE: brush_core::ShellExtensions> {
     pub shell: refs::ShellRef<SE>,
 }
