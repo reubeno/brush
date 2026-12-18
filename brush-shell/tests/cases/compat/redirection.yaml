@@ -68,6 +68,34 @@ cases:
     stdin: |
       echo hi 4>file.txt >&4
 
+  - name: "Named fd duplication and persistence"
+    stdin: |
+      {f}>&1 echo hello >&$f
+      echo "allocated: $f"
+      echo later >&"$f"
+      {f}>&- :
+      echo still-open >&"$f"
+
+  - name: "Named fd with varredir_close"
+    min_oracle_version: "5.3"
+    ignore_stderr: true
+    stdin: |
+      shopt -s varredir_close
+      echo temporary {f}>&1 >&"$f"
+      echo "allocated: $f"
+      (echo closed >&"$f") || echo "closed: $?"
+      exec {f}>&1
+      echo persistent >&"$f"
+
+  - name: "Named fd requires a contiguous unquoted identifier"
+    stdin: |
+      echo '{f}'>out.txt
+      echo {f} >>out.txt
+      echo {9f}>>out.txt
+      {f}>unused.txt
+      echo "unassigned: ${f-unset}"
+      cat out.txt
+
   - name: "Process substitution: basic"
     ignore_stdout: true # Specific fd-based paths may vary across runs
     stdin: |
