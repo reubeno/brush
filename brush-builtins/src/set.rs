@@ -156,7 +156,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
                     options.shell_functions_inherit_debug_and_return_traps = *on;
                 }
                 SetOption::Named(on, name) if name.is_empty() => {
-                    list_named_options(&context, *on, &mut stdout)?;
+                    crate::write_shell_option_settings(
+                        options,
+                        brush_core::namedoptions::ShellOptionKind::SetO,
+                        *on,
+                        &mut stdout,
+                    )?;
                 }
                 SetOption::Named(on, name) => {
                     let named = brush_core::namedoptions::options(
@@ -215,36 +220,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
 
         Ok(ExecutionResult::success())
     }
-}
-
-/// `set -o` (`on`) or `set +o`: every option, as a table or as the commands restoring it.
-fn list_named_options(
-    context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
-    on: bool,
-    output: &mut impl Write,
-) -> Result<(), brush_core::Error> {
-    for option in brush_core::namedoptions::options(brush_core::namedoptions::ShellOptionKind::SetO)
-        .iter()
-        .sorted_by_key(|option| option.name)
-    {
-        let value = option.definition.get(context.shell.options());
-        if on {
-            writeln!(
-                output,
-                "{:15}\t{}",
-                option.name,
-                if value { "on" } else { "off" }
-            )?;
-        } else {
-            writeln!(
-                output,
-                "set {} {}",
-                if value { "-o" } else { "+o" },
-                option.name
-            )?;
-        }
-    }
-    Ok(())
 }
 
 fn display_all(
