@@ -24,8 +24,12 @@ minimal = []
 vt = ["dep:unicode-width", "completion", "minimal", "highlighting"]
 # The backend is built only where reedline builds (not, e.g., on wasm); see
 # `build.rs`.
-reedline = ["dep:reedline", "completion", "highlighting"]
+reedline = ["dep:reedline", "dep:crossterm", "completion", "highlighting"]
 highlighting = ["dep:nu-ansi-term"]
+
+[package.metadata.cargo-machete]
+# This dependency enables a feature on the same crossterm used by Reedline.
+ignored = ["crossterm"]
 
 [lints]
 workspace = true
@@ -38,9 +42,15 @@ indexmap = "2.13.0"
 nu-ansi-term = { version = "0.50.3", optional = true }
 radix_trie = "0.3.0"
 thiserror = "2.0.18"
-tokio = { version = "1.52.3", features = ["rt", "sync"] }
+tokio = { version = "1.52.3", features = ["macros", "rt", "sync"] }
 tracing = "0.1.44"
 unicode-width = { version = "0.2.2", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# Unify this feature with Reedline's crossterm. Its default mio reader can
+# loop on terminal EOF without returning to Reedline's break-signal check.
+crossterm = { version = "0.29.0", features = ["use-dev-tty"], optional = true }
+signal-hook = "0.3.18"
 
 # reedline builds only for these targets; see `build.rs`.
 [target.'cfg(any(unix, windows))'.dependencies]

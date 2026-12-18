@@ -125,6 +125,287 @@ fn login_shell_as_grandchild_starts_promptly() -> anyhow::Result<()> {
     expect_responsive_shell(session, /* expect_prompt */ true)
 }
 
+/// Closes the actual master, as a terminal emulator would, after a command is
+/// recorded. Sending only an EOF would miss terminal-restoration errors on hangup.
+#[test]
+fn saves_history_when_the_terminal_closes() -> anyhow::Result<()> {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    for flags in [
+        &[] as &[&str],
+        #[cfg(feature = "basic")]
+        &["--input-backend=basic"],
+        #[cfg(feature = "minimal")]
+        &["--noediting"],
+    ] {
+        use std::io::Write as _;
+
+        let home = tempfile::tempdir()?;
+        let history = home.path().join("history");
+        let mut cmd = brush_command(flags);
+        cmd.env("HOME", home.path()).env("HISTFILE", &history);
+        let (mut master, mut child) = spawn_with_closable_master(&mut cmd)?;
+        let outcome = (|| -> anyhow::Result<()> {
+            let mut pending = Vec::new();
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            let command = r#"trap 'test -s "$HISTFILE" && echo saved > "$HOME/exit-saw-history"; history -s from-exit-trap' EXIT; echo recorded_$((6*7))"#;
+            writeln!(master, "{command}")?;
+            expect_from_master(&mut master, &mut pending, "recorded_42")?;
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            // Nothing holds the master open after this drop.
+            drop(master);
+
+            let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+            let status = loop {
+                if let Some(status) = child.try_wait()? {
+                    break status;
+                }
+                anyhow::ensure!(
+                    std::time::Instant::now() < deadline,
+                    "shell with {flags:?} hung after terminal close"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(
+                status.signal(),
+                Some(nix::libc::SIGHUP),
+                "{flags:?}: {status}"
+            );
+            let saved = std::fs::read_to_string(history)
+                .with_context(|| format!("history file after closing terminal with {flags:?}"))?;
+            assert!(
+                saved.lines().any(|line| line == command),
+                "{flags:?}: {saved}"
+            );
+            assert!(
+                !saved.lines().any(|line| line == "from-exit-trap"),
+                "{flags:?}: {saved}"
+            );
+            assert!(home.path().join("exit-saw-history").exists(), "{flags:?}");
+            Ok(())
+        })();
+        // Also clean up a failed probe, including a shell that never recovered its terminal.
+        if child.try_wait()?.is_none() {
+            child.kill()?;
+            child.wait()?;
+        }
+        outcome?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn open_and_closed_pty_respect_hup_dispositions() -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    fn run(mut command: std::process::Command, action: &str) -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        command
+            .env("HOME", home.path())
+            .env("HISTFILE", home.path().join("history"));
+        command
+            .env("PS1", DEFAULT_PROMPT)
+            .env("INPUTRC", "/dev/null")
+            .env_remove("PROMPT_COMMAND")
+            .env_remove("BASH_ENV");
+        let (mut master, mut child) = spawn_with_closable_master(&mut command)?;
+        let outcome = (|| -> anyhow::Result<()> {
+            let mut pending = Vec::new();
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            let setup = format!("trap '{action}' HUP; printf 'recorded_%s\\n' 42; false");
+            writeln!(master, "{setup}")?;
+            expect_from_master(&mut master, &mut pending, "recorded_42")?;
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            // Deliver a signal while the terminal is still open. Both a caught
+            // and an ignored HUP leave this session able to run another command.
+            nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(i32::try_from(child.id())?),
+                nix::sys::signal::Signal::SIGHUP,
+            )?;
+            writeln!(master, "printf 'alive_%s\\n' 42")?;
+            expect_from_master(&mut master, &mut pending, "alive_42")?;
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            if !action.is_empty() {
+                assert!(home.path().join("hup-ran").exists());
+            }
+            writeln!(master, "printf 'last_%s\\n' 42; false")?;
+            expect_from_master(&mut master, &mut pending, "last_42")?;
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            drop(master);
+            assert_eq!(wait_for_child_exit(&mut child)?.code(), Some(1));
+            assert!(std::fs::read_to_string(home.path().join("history"))?.contains(&setup));
+            Ok(())
+        })();
+        if child.try_wait()?.is_none() {
+            child.kill()?;
+            child.wait()?;
+        }
+        outcome
+    }
+
+    for action in ["", r#"echo ran > "$HOME/hup-ran""#] {
+        let bash = std::env::var_os("BASH_PATH").unwrap_or_else(|| "bash".into());
+        let mut bash = std::process::Command::new(bash);
+        bash.args(["--noprofile", "--norc", "--noediting", "-i"]);
+        run(bash, action)?;
+        run(brush_command(&["--noediting"]), action)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn closing_the_pty_signals_the_foreground_job_and_saves_history() -> anyhow::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    fn run(mut cmd: std::process::Command) -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let histfile = home.path().join("history");
+        cmd.env("HOME", home.path()).env("HISTFILE", &histfile);
+        cmd.env("PS1", DEFAULT_PROMPT)
+            .env("INPUTRC", "/dev/null")
+            .env_remove("PROMPT_COMMAND")
+            .env_remove("BASH_ENV");
+        let (mut master, mut child) = spawn_with_closable_master(&mut cmd)?;
+        let outcome = (|| -> anyhow::Result<()> {
+            let mut pending = Vec::new();
+            expect_from_master(&mut master, &mut pending, DEFAULT_PROMPT)?;
+            let command = r#"sh -c 'trap "echo got > \"$HOME/job-hup\"; exit" HUP; printf "worker_%s\n" ready; while [ ! -e "$HOME/release" ]; do sleep .02; done'"#;
+            writeln!(master, "{command}")?;
+            expect_from_master(&mut master, &mut pending, "worker_ready")?;
+            let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+            let shell = i32::try_from(child.id())?;
+            while nix::unistd::tcgetpgrp(&master)?.as_raw() == shell {
+                anyhow::ensure!(std::time::Instant::now() < deadline, "no foreground job");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(master);
+            assert_eq!(
+                wait_for_child_exit(&mut child)?.signal(),
+                Some(nix::libc::SIGHUP)
+            );
+            while !home.path().join("job-hup").exists() {
+                anyhow::ensure!(
+                    std::time::Instant::now() < deadline,
+                    "foreground job did not receive HUP"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(std::fs::read_to_string(histfile)?.contains(command));
+            Ok(())
+        })();
+        std::fs::write(home.path().join("release"), "")?;
+        if child.try_wait()?.is_none() {
+            child.kill()?;
+            child.wait()?;
+        }
+        outcome
+    }
+
+    let bash = std::env::var_os("BASH_PATH").unwrap_or_else(|| "bash".into());
+    let mut bash = std::process::Command::new(bash);
+    bash.args(["--noprofile", "--norc", "--noediting", "-i"]);
+    run(bash)?;
+    run(brush_command(&["--noediting"]))
+}
+
+fn wait_for_child_exit(
+    child: &mut std::process::Child,
+) -> anyhow::Result<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "shell hung after terminal close"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "the fork hook and its controlling-terminal ioctl are one setup step"
+)]
+fn spawn_with_closable_master(
+    command: &mut std::process::Command,
+) -> anyhow::Result<(std::fs::File, std::process::Child)> {
+    use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
+    use std::os::unix::process::CommandExt as _;
+
+    let pty = nix::pty::openpty(None, None)?;
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
+    fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    let slave = std::fs::File::from(pty.slave);
+    command
+        .stdin(slave.try_clone()?)
+        .stdout(slave.try_clone()?)
+        .stderr(slave);
+
+    // SAFETY: the fork hook only uses async-signal-safe calls to attach the slave
+    // as the shell's controlling terminal in a new session.
+    unsafe {
+        command.pre_exec(|| {
+            nix::unistd::setsid()?;
+            #[cfg(not(target_os = "macos"))]
+            let request = nix::libc::TIOCSCTTY;
+            #[cfg(target_os = "macos")]
+            let request = nix::libc::TIOCSCTTY.into();
+            if nix::libc::ioctl(0, request, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    Ok((pty.master.into(), command.spawn()?))
+}
+
+fn expect_from_master(
+    master: &mut std::fs::File,
+    pending: &mut Vec<u8>,
+    needle: &str,
+) -> anyhow::Result<()> {
+    use std::io::{Read as _, Write as _};
+
+    let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+    let query = b"\x1b[6n";
+    loop {
+        if let Some(index) = pending
+            .windows(query.len())
+            .position(|bytes| bytes == query)
+        {
+            pending.drain(index..index + query.len());
+            master.write_all(b"\x1b[1;1R")?;
+        }
+        if let Some(index) = pending
+            .windows(needle.len())
+            .position(|bytes| bytes == needle.as_bytes())
+        {
+            pending.drain(..index + needle.len());
+            return Ok(());
+        }
+        let mut chunk = [0; 4096];
+        match master.read(&mut chunk) {
+            Ok(0) => anyhow::bail!("terminal closed while waiting for {needle:?}"),
+            Ok(size) => pending.extend_from_slice(&chunk[..size]),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(err.into()),
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "waiting for {needle:?}, terminal output: {:?}",
+            String::from_utf8_lossy(pending)
+        );
+    }
+}
+
 //
 // Helpers
 //

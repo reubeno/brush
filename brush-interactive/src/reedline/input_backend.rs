@@ -105,6 +105,10 @@ impl ReedlineInputBackend {
             .with_menu(reedline::ReedlineMenu::EngineCompleter(completion_menu))
             .with_edit_mode(Box::new(mutable_edit_mode))
             .with_history(Box::new(history));
+        #[cfg(unix)]
+        {
+            reedline = reedline.with_break_signal(crate::hangup::editor_break_flag());
+        }
 
         // Override Reedline's default example highlighter, which hard-codes white as the
         // neutral input color. When syntax highlighting is disabled we still install a plain
@@ -169,7 +173,7 @@ impl InputBackend for ReedlineInputBackend {
         match reedline.read_line(&prompt) {
             Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
             Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
-            Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
+            Ok(reedline::Signal::CtrlD | reedline::Signal::ExternalBreak(_)) => Ok(ReadResult::Eof),
             Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),
             Ok(_) => Err(ShellError::UnexpectedInputFailure),
             Err(err) => Err(ShellError::InputError(err)),
