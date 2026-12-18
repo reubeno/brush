@@ -1,7 +1,7 @@
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use itertools::Itertools;
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -1274,16 +1274,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             // Aliases are only expanded when `expand_aliases` is enabled; it's
                             // enabled by default for interactive shells.
                             if context.shell.options().expand_aliases
-                                && let Some(alias_value) =
-                                    context.shell.aliases().get(cmd_name.as_str())
+                                && let Some(alias_words) =
+                                    resolve_alias_words(&context.shell, cmd_name)
                             {
-                                //
-                                // TODO(#57): This is a total hack; aliases are supposed to be
-                                // handled much earlier in the process.
-                                //
-                                // N.B. Tokenizing first releases our borrow of the shell's aliases,
-                                // so we can take a mutable borrow of the shell to expand the words.
-                                let alias_words = tokenize_alias_body(&context.shell, alias_value);
                                 let mut alias_pieces =
                                     expand_words(&mut context.shell, &params, alias_words).await?;
 
@@ -1450,12 +1443,43 @@ async fn execute_command(
     cmd.execute().await
 }
 
+/// Resolves aliases in command position, before expanding the words in their bodies.
+fn resolve_alias_words(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    command_name: &str,
+) -> Option<Vec<String>> {
+    let aliases = shell.aliases();
+    let (name, body) = aliases.get_key_value(command_name)?;
+    let mut active = HashSet::from([name]);
+    let mut stack = vec![(name, tokenize_alias_body(shell, body).into_iter())];
+
+    while let Some((name, words)) = stack.last_mut() {
+        let Some(word) = words.next() else {
+            active.remove(name);
+            stack.pop();
+            continue;
+        };
+        if let Some((name, body)) = aliases.get_key_value(&word)
+            && active.insert(name)
+        {
+            stack.push((name, tokenize_alias_body(shell, body).into_iter()));
+        } else {
+            return Some(
+                std::iter::once(word)
+                    .chain(stack.into_iter().rev().flat_map(|(_, words)| words))
+                    .collect(),
+            );
+        }
+    }
+    Some(vec![])
+}
+
 /// Tokenizes the body of an alias into the unexpanded words that should replace the aliased command
 /// name.
 ///
 /// This only handles alias bodies that amount to a simple sequence of words; bodies containing
-/// operators (pipes, redirections, `&&`, ...) and recursive expansion of chained aliases require
-/// alias substitution to happen in the tokenizer instead (see issue #57).
+/// operators (pipes, redirections, `&&`, ...) require alias substitution to happen in the
+/// tokenizer instead (see issue #57).
 fn tokenize_alias_body(
     shell: &Shell<impl extensions::ShellExtensions>,
     alias_value: &str,
