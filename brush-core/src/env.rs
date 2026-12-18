@@ -249,6 +249,14 @@ impl ShellEnvironment {
         }
     }
 
+    pub(crate) fn history_comment(&self) -> u8 {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|(_, map)| map.history_comment())
+            .unwrap_or(b'#')
+    }
+
     //
     // Setters
     //
@@ -482,9 +490,34 @@ impl ShellEnvironment {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShellVariableMap {
     variables: HashMap<String, ShellVariable>,
+    // Unsetting histchars or assigning fewer than three bytes leaves the last
+    // comment byte in effect. A local binding's byte leaves with its scope.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    previous_history_comment: Option<u8>,
 }
 
 impl ShellVariableMap {
+    fn history_comment(&self) -> Option<u8> {
+        let value = self.get("histchars").and_then(|var| match var.value() {
+            ShellValue::String(value) => Some(value),
+            ShellValue::IndexedArray(values) => values.get(&0),
+            ShellValue::AssociativeArray(values) => values.get("0"),
+            _ => None,
+        });
+        value
+            .and_then(|value| value.as_bytes().get(2).copied())
+            .or(self.previous_history_comment)
+    }
+
+    fn remember_history_comment(&mut self, name: &str) {
+        if name == "histchars" {
+            self.previous_history_comment = self.history_comment();
+        }
+    }
+
     //
     // Iterators/Getters
     //
@@ -509,6 +542,7 @@ impl ShellVariableMap {
     ///
     /// * `name` - The name of the variable to retrieve.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut ShellVariable> {
+        self.remember_history_comment(name);
         self.variables.get_mut(name)
     }
 
@@ -523,6 +557,7 @@ impl ShellVariableMap {
     ///
     /// * `name` - The name of the variable to unset.
     pub fn unset(&mut self, name: &str) -> Option<ShellVariable> {
+        self.remember_history_comment(name);
         self.variables.remove(name)
     }
 
@@ -533,7 +568,9 @@ impl ShellVariableMap {
     /// * `name` - The name of the variable to set.
     /// * `var` - The variable to set.
     pub fn set<N: Into<String>>(&mut self, name: N, var: ShellVariable) -> Option<ShellVariable> {
-        self.variables.insert(name.into(), var)
+        let name = name.into();
+        self.remember_history_comment(&name);
+        self.variables.insert(name, var)
     }
 }
 
