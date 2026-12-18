@@ -147,6 +147,14 @@ cases:
       ls -d . non-existent-dir &>/dev/null
       ls -d . non-existent-dir &>>/dev/null
 
+  - name: "Redirect stdout and stderr to process substitutions"
+    stdin: |
+      emit() { echo out; echo err >&2; }
+      cat <(emit &> >(tr a-z A-Z))
+      cat <(emit &>> >(tr a-z A-Z))
+      cat <(emit >& >(tr a-z A-Z))
+      cat <(emit 1>& >(tr a-z A-Z))
+
   - name: "Process substitution: input + output"
     stdin: |
       shopt -u -o posix

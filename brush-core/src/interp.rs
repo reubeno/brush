@@ -1771,6 +1771,11 @@ pub(crate) async fn setup_redirect(
             setup_redirect_output_and_error_to(shell, params, &expanded_file_path, *append)?;
         }
 
+        ast::IoRedirect::OutputAndErrorProcessSubstitution(kind, command, _) => {
+            let file = setup_redirect_process_substitution(shell, params, kind, command)?;
+            set_output_and_error(params, file);
+        }
+
         ast::IoRedirect::File(specified_fd_num, kind, target) => {
             match target {
                 ast::IoFileRedirectTarget::Filename(f) => {
@@ -1928,22 +1933,35 @@ pub(crate) async fn setup_redirect(
                         | ast::IoFileRedirectKind::Append
                         | ast::IoFileRedirectKind::ReadAndWrite
                         | ast::IoFileRedirectKind::Clobber => {
-                            let (substitution_fd, substitution_file) = setup_process_substitution(
+                            let target_file = setup_redirect_process_substitution(
                                 shell,
                                 params,
                                 substitution_kind,
                                 subshell_cmd,
                             )?;
 
-                            let target_file = substitution_file.clone();
-                            params.open_files.set_fd(substitution_fd, substitution_file);
-
                             let fd_num = specified_fd_num
                                 .unwrap_or_else(|| get_default_fd_for_redirect_kind(kind));
 
                             params.open_files.set_fd(fd_num, target_file);
                         }
-                        _ => return error::unimp("invalid process substitution"),
+                        ast::IoFileRedirectKind::DuplicateOutput
+                            if specified_fd_num.is_none_or(|fd| fd == OpenFiles::STDOUT_FD) =>
+                        {
+                            let file = setup_redirect_process_substitution(
+                                shell,
+                                params,
+                                substitution_kind,
+                                subshell_cmd,
+                            )?;
+                            set_output_and_error(params, file);
+                        }
+                        ast::IoFileRedirectKind::DuplicateOutput => {
+                            return Err(error::ErrorKind::InvalidRedirection.into());
+                        }
+                        ast::IoFileRedirectKind::DuplicateInput => {
+                            return error::unimp("invalid process substitution");
+                        }
                     }
                 }
             }
@@ -2013,12 +2031,24 @@ fn setup_redirect_output_and_error_to(
             )
         })?;
 
-    let stderr_file = stdout_file.clone();
-
-    params.open_files.set_fd(OpenFiles::STDOUT_FD, stdout_file);
-    params.open_files.set_fd(OpenFiles::STDERR_FD, stderr_file);
-
+    set_output_and_error(params, stdout_file);
     Ok(())
+}
+
+fn set_output_and_error(params: &mut ExecutionParameters, file: OpenFile) {
+    params.open_files.set_fd(OpenFiles::STDERR_FD, file.clone());
+    params.open_files.set_fd(OpenFiles::STDOUT_FD, file);
+}
+
+fn setup_redirect_process_substitution(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &mut ExecutionParameters,
+    kind: &ast::ProcessSubstitutionKind,
+    command: &ast::SubshellCommand,
+) -> Result<OpenFile, error::Error> {
+    let (fd, file) = setup_process_substitution(shell, params, kind, command)?;
+    params.open_files.set_fd(fd, file.clone());
+    Ok(file)
 }
 
 const fn get_default_fd_for_redirect_kind(kind: &ast::IoFileRedirectKind) -> ShellFd {
