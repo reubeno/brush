@@ -1,0 +1,12 @@
+name: "Error colors"
+cases:
+  - name: "An error isn't painted when the shell's standard error isn't a terminal"
+    removed_default_args: ["--disable-color"]
+    stdin: |
+      cd /nonexistent-dir 2>err.txt
+      [ -s err.txt ] && echo "reported"
+      grep -q "$(printf '\033')" err.txt || echo "not painted"
+      rm err.txt
+    expected_stdout: |
+      reported
+      not painted
