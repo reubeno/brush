@@ -33,8 +33,8 @@ cases:
       wait
       echo "after wait all"
 
-  - name: "wait -n not implemented"
-    known_failure: true # TODO(builtins): wait -n not implemented
+  - name: "wait -n returns each job's status in turn"
+    known_failure: true # TODO(jobs): the shell drops a finished job, and its status, before the next command, so the second wait -n finds no job
     stdin: |
       (exit 0) &
       (exit 5) &
@@ -80,13 +80,57 @@ cases:
       echo "status: $?"
 
   - name: "wait for a job that doesn't exist fails with status 127"
-    known_failure: true # TODO(wait): wait with job specs not implemented
     ignore_stderr: true
     stdin: |
       wait %9
       echo "wait %9: $?"
       wait -n
       echo "wait -n: $?"
+
+  # Each job ends on a line that waits for it, since brush drops a finished job before the next
+  # line; see "wait -n returns each job's status in turn".
+  - name: "wait -n waits for the first of the listed jobs to end"
+    stdin: |
+      { until [ -e go ]; do sleep 0.05; done; exit 3; } & (exit 4) & wait -n %1 %2; echo "first: $?"
+      touch go; wait -n; echo "next: $?"
+      wait -n; echo "none: $?"
+      rm go
+
+  - name: "wait takes the process ID of a stopped job"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 6'
+      jobs -p >pid.txt
+      bg >/dev/null; wait "$(cat pid.txt)"; echo "status: $?"
+      rm pid.txt
+
+  - name: "wait reports a job spec that names no job"
+    # The leading "file: line N:" a shell prefixes is stripped.
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      wait %9 2>err.txt; echo "wait %9: $?"; strip < err.txt
+      wait -n %9 2>err.txt; echo "wait -n %9: $?"; strip < err.txt
+      rm err.txt
+
+  - name: "wait reports an operand that isn't a child's process ID"
+    # The leading "file: line N:" a shell prefixes is stripped.
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      wait 12345 2>err.txt; echo "wait 12345: $?"; strip < err.txt
+      wait abc 2>err.txt; echo "wait abc: $?"; strip < err.txt
+      wait '' 2>err.txt; echo "wait '': $?"; strip < err.txt
+      wait 12345 abc 2>err.txt; echo "wait 12345 abc: $?"; strip < err.txt
+      wait abc 12345 2>err.txt; echo "wait abc 12345: $?"; strip < err.txt
+      rm err.txt
+
+  - name: "wait -n reports an operand that isn't a job"
+    # The leading "file: line N:" a shell prefixes is stripped.
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      wait -n 12345 2>err.txt; echo "wait -n 12345: $?"; strip < err.txt
+      wait -n abc 2>err.txt; echo "wait -n abc: $?"; strip < err.txt
+      rm err.txt
 
   - name: "kill and wait take a job's $!"
     known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
@@ -100,7 +144,6 @@ cases:
       echo "status: $?"
 
   - name: "wait for a process that isn't the shell's child"
-    known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
     ignore_stderr: true
     stdin: |
       wait 12345

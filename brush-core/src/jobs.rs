@@ -170,6 +170,42 @@ impl JobManager {
         Ok(self.sweep_completed_jobs())
     }
 
+    /// Waits for the first of the given jobs to complete or stop, and returns its result. A job
+    /// that completes is no longer managed; one that stops stays managed. Returns `None` if no
+    /// managed job has one of the given IDs.
+    ///
+    /// # Arguments
+    ///
+    /// * `job_ids` - The IDs of the jobs to wait for.
+    pub async fn wait_for_first(
+        &mut self,
+        job_ids: &[usize],
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        let waits: Vec<_> = self
+            .jobs
+            .iter_mut()
+            .filter(|job| job_ids.contains(&job.id))
+            .map(|job| Box::pin(async move { (job.id, job.wait().await) }))
+            .collect();
+
+        if waits.is_empty() {
+            return Ok(None);
+        }
+
+        let ((job_id, result), _, _) = futures::future::select_all(waits).await;
+        let result = result?;
+
+        if let Some(index) = self
+            .jobs
+            .iter()
+            .position(|job| job.id == job_id && matches!(job.state, JobState::Done))
+        {
+            self.jobs.remove(index);
+        }
+
+        Ok(Some(result))
+    }
+
     /// Polls all managed jobs for completion.
     pub fn poll(&mut self) -> Result<Vec<JobResult>, error::Error> {
         let mut results = Vec::with_capacity(self.jobs.len());
@@ -492,5 +528,71 @@ impl Job {
             JobTask::External(child) => child.pgid(),
             JobTask::Internal(_) => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ExecutionExitCode;
+
+    fn job_with_task(
+        future: impl Future<Output = Result<Result<ExecutionResult, error::Error>, error::Error>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Job {
+        Job::new(
+            [JobTask::Internal(tasks::TaskHandle::from_future(future))],
+            String::from("job"),
+            JobState::Running,
+        )
+    }
+
+    fn running_job() -> Job {
+        job_with_task(futures::future::pending())
+    }
+
+    fn finished_job(exit_code: u8) -> Job {
+        job_with_task(async move { Ok(Ok(ExecutionExitCode::Custom(exit_code).into())) })
+    }
+
+    fn job_ids(manager: &JobManager) -> Vec<usize> {
+        manager.jobs.iter().map(|job| job.id).collect()
+    }
+
+    #[test]
+    fn wait_for_first_returns_the_first_job_to_complete_and_stops_managing_it() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(4));
+
+        let result = futures::executor::block_on(manager.wait_for_first(&[1, 2])).unwrap();
+
+        assert_eq!(result.map(|result| u8::from(result.exit_code)), Some(4));
+        assert_eq!(job_ids(&manager), vec![1]);
+    }
+
+    #[test]
+    fn wait_for_first_waits_only_for_the_given_jobs() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(finished_job(5));
+        manager.add_as_current(finished_job(6));
+
+        let result = futures::executor::block_on(manager.wait_for_first(&[2])).unwrap();
+
+        assert_eq!(result.map(|result| u8::from(result.exit_code)), Some(6));
+        assert_eq!(job_ids(&manager), vec![1]);
+    }
+
+    #[test]
+    fn wait_for_first_returns_none_when_no_job_has_a_given_id() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(finished_job(5));
+
+        let result = futures::executor::block_on(manager.wait_for_first(&[9])).unwrap();
+
+        assert!(result.is_none());
+        assert_eq!(job_ids(&manager), vec![1]);
     }
 }
