@@ -1,0 +1,19 @@
+name: "Error colors"
+# These cases use only builtins, so they also run under WASI
+# (`cargo xtask test integration --wasi`).
+cases:
+  - name: "An error isn't painted when the shell's standard error isn't a terminal"
+    removed_default_args: ["--disable-color"]
+    stdin: |
+      cd /nonexistent-dir 2>err.txt
+      [ -s err.txt ] && echo "reported"
+      painted=
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+          *$'\e'*) painted=1 ;;
+        esac
+      done < err.txt
+      [ -n "$painted" ] && echo "painted" || echo "not painted"
+    expected_stdout: |
+      reported
+      not painted
