@@ -84,3 +84,34 @@ cases:
       caller notanumber; echo "caller notanumber: $?"
       caller 18446744073709551615; echo "caller 2^64-1: $?"
       caller -1; echo "caller -1: $?"
+
+  - name: "caller gives the line in the script of a call on a later line of eval"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          where() { caller; }
+          inner() { caller 0; }
+          outer() {
+            eval 'echo x
+          inner'
+          }
+          echo first
+          eval 'echo second
+          where'
+          eval 'echo a
+          eval "echo b
+          where"'
+          outer
+
+  - name: "caller gives the line of the command that ran a trap"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          where() { caller; }
+          trap 'echo t
+          where' ERR
+          echo a
+          false
+          echo done

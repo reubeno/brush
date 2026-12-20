@@ -26,22 +26,29 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CallerCommand {
         // (e.g., 0 = immediate caller, 1 = caller's caller, etc.).
         let expr = self.expr.unwrap_or(0);
 
-        // Get all frames into a vector we can easily index into.
         let frames: Vec<_> = stack
             .iter()
-            .filter(|frame| frame.frame_type.is_function() || frame.frame_type.is_script())
+            .enumerate()
+            .filter(|(_, frame)| frame.frame_type.is_function() || frame.frame_type.is_script())
             .collect();
 
-        // Look for the last-known location in the parent of frame N.
-        let Some(calling_frame) = usize::try_from(expr)
+        let Some((&(called_index, _), &(_, calling_frame))) = usize::try_from(expr)
             .ok()
-            .and_then(|n| n.checked_add(1))
-            .and_then(|n| frames.get(n))
+            .and_then(|n| Some((frames.get(n)?, frames.get(n.checked_add(1)?)?)))
         else {
             return Ok(ExecutionResult::general_error());
         };
 
-        let line = calling_frame.current_line().unwrap_or(1);
+        let line = stack
+            .iter()
+            .skip(called_index + 1)
+            .find(|frame| {
+                frame.frame_type.is_eval()
+                    || frame.frame_type.is_function()
+                    || frame.frame_type.is_script()
+            })
+            .and_then(|frame| frame.current_line())
+            .unwrap_or(1);
         let filename = &calling_frame.source_info.source;
 
         // When the expr is provided, we display "LINE FUNCTION_NAME FILENAME"
