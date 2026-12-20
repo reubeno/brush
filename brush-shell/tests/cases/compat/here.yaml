@@ -932,3 +932,63 @@ cases:
       cat <<EOF
       [$*] [${u:-$*}]
       EOF
+
+  - name: "Large here string read in a loop"
+    stdin: |
+      big=$(printf '%s\n' {1..30000})
+      count=0
+      while IFS= read -r line; do
+        count=$((count + 1))
+      done <<< "$big"
+      echo "count: ${count} last: ${line}"
+
+  - name: "Large here doc with expansion"
+    stdin: |
+      big=$(printf '%s\n' {1..30000})
+      count=0
+      while IFS= read -r line; do
+        count=$((count + 1))
+      done <<EOF
+      ${big}
+      EOF
+      echo "count: ${count} last: ${line}"
+
+  - name: "Large here string contents are exact"
+    stdin: |
+      big=$(printf '%s\n' {1..30000})
+      wc -c <<< "$big" | tr -d ' '
+      tail -n 2 <<< "$big"
+      cmp - <(printf '%s\n' "$big") <<< "$big" && echo "identical"
+
+  - name: "Large here string to a command that doesn't read it"
+    stdin: |
+      big=$(printf '%s\n' {1..30000})
+      true <<< "$big"
+      echo "status: $?"
+      true <<EOF
+      ${big}
+      EOF
+      echo "status: $?"
+
+  - name: "Here strings around pipe buffer sizes"
+    stdin: |
+      for len in 4095 4096 16384 65535 65536 65537 131072; do
+        s=$(printf "%${len}s" "")
+        echo "${len}: $(wc -c <<< "$s" | tr -d ' ')"
+      done
+
+  - name: "Empty and small here strings and docs"
+    stdin: |
+      wc -c <<< "" | tr -d ' '
+      cat <<< "hi"
+      cat <<EOF
+      EOF
+      echo "after empty doc"
+      read -r x <<< "small"; echo "x: $x"
+
+  - name: "Large here string with unusable TMPDIR"
+    stdin: |
+      TMPDIR=/nonexistent-brush-test-dir
+      big=$(printf '%s\n' {1..30000})
+      wc -l <<< "$big" | tr -d ' '
+      echo "status: $?"
