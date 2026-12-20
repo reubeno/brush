@@ -1,18 +1,14 @@
 //! Errors printed to a pseudo-terminal (pty) are painted, unless color is turned off.
 
-// Only compile this for platforms supported by expectrl's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+// Only compile this for platforms supported by rexpect's pty backend.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
-use std::time::Duration;
+use std::process::Stdio;
 
-use expectrl::{Expect, Session};
+use brush_test_harness::util::decode_pty_output;
+use rexpect::session::{Options, StreamSession};
 
 /// The escape sequence that starts red text.
 const RED: &str = "\x1b[31m";
@@ -33,10 +29,39 @@ fn run_in_terminal(args: &[&str], env: &[(&str, &str)], script: &str) -> anyhow:
         .env("TERM", "xterm")
         .envs(env.iter().copied());
 
-    let mut session = Session::spawn(cmd)?;
-    session.set_expect_timeout(Some(Duration::from_secs(8)));
-    let output = session.expect(expectrl::Eof)?;
-    Ok(String::from_utf8_lossy(output.as_bytes()).into_owned())
+    let pty = nix::pty::openpty(None, None)?;
+    let master = std::fs::File::from(pty.master);
+    let slave = std::fs::File::from(pty.slave);
+    cmd.stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+
+    let mut child = cmd.spawn()?;
+    // Close the parent's copy of the slave, or the master never sees EOF.
+    drop(cmd);
+
+    let result = (|| -> anyhow::Result<String> {
+        let mut session = StreamSession::new(
+            master.try_clone()?,
+            master,
+            Options::new().timeout_ms(Some(8_000)),
+        );
+        let output = session.exp_eof()?;
+        Ok(decode_pty_output(&output))
+    })();
+
+    match result {
+        Ok(output) => {
+            let _status = child.wait()?;
+            Ok(output)
+        }
+        Err(err) => {
+            // Don't leave the child running (or a zombie) if the session fails.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
+    }
 }
 
 #[test]
