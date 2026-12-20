@@ -687,6 +687,20 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
         match self {
             Self::Simple(simple) => simple.execute_in_pipeline(pipeline_context, params).await,
             Self::Compound(compound, redirects) => {
+                // A subshell run from this shell must not leave its named redirections behind.
+                if let (
+                    ast::CompoundCommand::Subshell(_),
+                    Some(redirects),
+                    commands::ShellForCommand::ParentShell(shell),
+                ) = (compound, redirects, &mut pipeline_context.shell)
+                    && has_named_redirects(redirects.0.iter())
+                {
+                    return Box::pin(execute_subshell_with_named_redirects(
+                        shell, compound, redirects, params,
+                    ))
+                    .await;
+                }
+
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
@@ -1209,6 +1223,19 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
             .as_ref()
             .map(|won| CommandPrefixOrSuffixItem::Word(won.clone()));
 
+        // Bash expands a command's words before any of its redirections, so a named
+        // (`{f}>file`) redirection's variable isn't visible to the command's own arguments.
+        // Its lifetime also depends on which command the words name. Other redirections
+        // keep running in order as we go, so commands without one are unaffected.
+        let defer_redirects =
+            has_named_redirects(prefix_iter.clone().chain(suffix_iter.clone()).filter_map(
+                |item| match item {
+                    CommandPrefixOrSuffixItem::IoRedirect(redirect) => Some(redirect),
+                    _ => None,
+                },
+            ));
+        let mut deferred_redirects = vec![];
+
         let mut assignments = vec![];
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
@@ -1219,14 +1246,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
 
         for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
             match item {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) if defer_redirects => {
+                    deferred_redirects.push(redirect);
+                }
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
-                    if let Err(e) = setup_redirect_impl(
-                        &mut context.shell,
-                        &mut params,
-                        redirect,
-                        self.word_or_name.is_some(),
-                    )
-                    .await
+                    if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
                     {
                         writeln!(params.stderr(&context.shell), "error: {e}")?;
                         return Ok(ExecutionResult::general_error().into());
@@ -1329,6 +1353,62 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     let mut next_args = next_args.into_iter().map(CommandArg::String).collect();
                     args.append(&mut next_args);
                 }
+            }
+        }
+
+        // Named redirections only last past the command when it runs in this shell. Otherwise
+        // (an external command, or no command at all) their variables go in a command scope
+        // that's left when we return.
+        let named_fds_persist = named_fds_persist_for_command(&context.shell, &args);
+
+        // With no command, Bash expands and performs the assignments before the named
+        // redirections. Doing them here also keeps an assignment to the redirection's own
+        // variable (`f=5 {f}>&1`) out of the command scope that's about to be pushed.
+        if !deferred_redirects.is_empty() && args.is_empty() {
+            for assignment in std::mem::take(&mut assignments) {
+                apply_assignment(
+                    assignment,
+                    &mut context.shell,
+                    &params,
+                    false,
+                    None,
+                    EnvironmentScope::Global,
+                )
+                .await?;
+            }
+        }
+        let mut scoped;
+        let mut context = if deferred_redirects.is_empty() || named_fds_persist {
+            context
+        } else {
+            let shell = match context.shell {
+                commands::ShellForCommand::ParentShell(shell) => {
+                    scoped = shell.enter_scope(EnvironmentScope::Command);
+                    commands::ShellForCommand::ParentShell(&mut *scoped)
+                }
+                commands::ShellForCommand::OwnedShell { mut target, parent } => {
+                    // The owned shell is discarded after the command, scope and all.
+                    target.env_mut().push_scope(EnvironmentScope::Command);
+                    commands::ShellForCommand::OwnedShell { target, parent }
+                }
+            };
+            PipelineExecutionContext {
+                shell,
+                process_group_id: context.process_group_id,
+            }
+        };
+
+        let lifetime = if named_fds_persist {
+            NamedFdLifetime::Persistent
+        } else {
+            NamedFdLifetime::Temporary
+        };
+        for redirect in deferred_redirects {
+            if let Err(e) =
+                setup_redirect_impl(&mut context.shell, &mut params, redirect, lifetime).await
+            {
+                writeln!(params.stderr(&context.shell), "error: {e}")?;
+                return Ok(ExecutionResult::general_error().into());
             }
         }
 
@@ -1772,7 +1852,7 @@ pub(crate) async fn setup_redirect(
     params: &'_ mut ExecutionParameters,
     redirect: &ast::IoRedirect,
 ) -> Result<(), error::Error> {
-    setup_redirect_impl(shell, params, redirect, true).await
+    setup_redirect_impl(shell, params, redirect, NamedFdLifetime::Persistent).await
 }
 
 #[expect(clippy::too_many_lines)]
@@ -1780,8 +1860,12 @@ async fn setup_redirect_impl(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &mut ExecutionParameters,
     redirect: &ast::IoRedirect,
-    has_command: bool,
+    lifetime: NamedFdLifetime,
 ) -> Result<(), error::Error> {
+    if let Some(name) = named_redirect_variable(redirect) {
+        check_named_redirect_variable(shell, name)?;
+    }
+
     match redirect {
         ast::IoRedirect::OutputAndError(f, append) => {
             let mut expanded_fields =
@@ -1872,7 +1956,7 @@ async fn setup_redirect_impl(
                             )
                         })?;
 
-                    fd.install(shell, params, opened_file, has_command)?;
+                    fd.install(shell, params, opened_file, lifetime)?;
                 }
 
                 ast::IoFileRedirectTarget::Fd(source_fd) => {
@@ -1885,7 +1969,7 @@ async fn setup_redirect_impl(
                     }
 
                     if let Some(target_file) = params.try_fd(shell, *source_fd) {
-                        fd.install(shell, params, target_file, has_command)?;
+                        fd.install(shell, params, target_file, lifetime)?;
                     } else {
                         return Err(error::ErrorKind::BadFileDescriptor(*source_fd).into());
                     }
@@ -1941,7 +2025,7 @@ async fn setup_redirect_impl(
                             return Err(error::ErrorKind::BadFileDescriptor(source_fd_num).into());
                         };
 
-                        fd.install(shell, params, target_file, has_command)?;
+                        fd.install(shell, params, target_file, lifetime)?;
                         if matches!(fd, RedirectFd::Named(_)) && dash {
                             params.open_files.remove_fd(source_fd_num);
                         }
@@ -1978,7 +2062,7 @@ async fn setup_redirect_impl(
                             let target_file = substitution_file.clone();
                             params.open_files.set_fd(substitution_fd, substitution_file);
 
-                            fd.install(shell, params, target_file, has_command)?;
+                            fd.install(shell, params, target_file, lifetime)?;
                         }
                         _ => return error::unimp("invalid process substitution"),
                     }
@@ -2003,7 +2087,7 @@ async fn setup_redirect_impl(
 
             let f = setup_open_file_with_contents(io_here_doc.as_str())?;
 
-            fd.install(shell, params, f, has_command)?;
+            fd.install(shell, params, f, lifetime)?;
         }
 
         ast::IoRedirect::HereString(_, word) | ast::IoRedirect::NamedHereString(_, word) => {
@@ -2018,7 +2102,7 @@ async fn setup_redirect_impl(
 
             let f = setup_open_file_with_contents(expanded_word.as_str())?;
 
-            fd.install(shell, params, f, has_command)?;
+            fd.install(shell, params, f, lifetime)?;
         }
     }
 
@@ -2031,13 +2115,25 @@ enum RedirectFd<'a> {
     Named(&'a str),
 }
 
+/// How long the descriptor and variable from a named (`{var}>file`) redirection last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamedFdLifetime {
+    /// The command runs in this shell (a builtin, a function, `exec`, a brace group), so the
+    /// variable is assigned and the descriptor stays open after it (unless `varredir_close`).
+    Persistent,
+    /// The command runs elsewhere (an external command, a subshell) or there is no command.
+    /// The variable lives in a command scope the caller pushed and the descriptor in the
+    /// command's own parameters, so neither outlives the command.
+    Temporary,
+}
+
 impl RedirectFd<'_> {
     fn install(
         self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &mut ExecutionParameters,
         file: OpenFile,
-        has_command: bool,
+        lifetime: NamedFdLifetime,
     ) -> Result<(), error::Error> {
         let name = match self {
             Self::Fixed(fd) => {
@@ -2047,14 +2143,31 @@ impl RedirectFd<'_> {
             Self::Named(name) => name,
         };
 
-        let fd = (10..=OpenFiles::MAX_FD)
-            .find(|&fd| params.lookup_fd(shell, fd).is_none())
-            .ok_or(error::ErrorKind::TooManyOpenFiles)?;
+        if lifetime == NamedFdLifetime::Temporary {
+            let fd = (10..=OpenFiles::MAX_FD)
+                .find(|&fd| params.lookup_fd(shell, fd).is_none())
+                .ok_or(error::ErrorKind::TooManyOpenFiles)?;
 
-        if !has_command {
+            shell.env_mut().add(
+                name,
+                ShellVariable::new(fd.to_string()),
+                EnvironmentScope::Command,
+            )?;
             params.open_files.set_fd(fd, file);
             return Ok(());
         }
+
+        // Skip descriptors an enclosing redirection closed (e.g. `{ ...; } 10>&-`): that
+        // close keeps applying to later commands in the enclosing scope, so a persistent
+        // descriptor placed there couldn't be used by them.
+        let fd = (10..=OpenFiles::MAX_FD)
+            .find(|&fd| {
+                matches!(
+                    params.open_files.fd_entry(fd),
+                    openfiles::OpenFileEntry::NotSpecified
+                ) && shell.persistent_open_files().try_fd(fd).is_none()
+            })
+            .ok_or(error::ErrorKind::TooManyOpenFiles)?;
 
         shell.env_mut().update_or_add(
             name,
@@ -2067,15 +2180,110 @@ impl RedirectFd<'_> {
         if shell.options().var_redir_close {
             params.open_files.set_fd(fd, file);
         } else {
-            // A temporary close may be masking the slot we just allocated.
-            if params.open_files.contains_fd(fd) {
-                params.open_files.set_fd(fd, file.clone());
-            }
             shell.open_files_mut().set_fd(fd, file);
         }
 
         Ok(())
     }
+}
+
+/// Returns the variable a named (`{var}>file`) redirection stores its descriptor in.
+const fn named_redirect_variable(redirect: &ast::IoRedirect) -> Option<&String> {
+    match redirect {
+        ast::IoRedirect::NamedFile(name, ..)
+        | ast::IoRedirect::NamedHereDocument(name, _)
+        | ast::IoRedirect::NamedHereString(name, _) => Some(name),
+        _ => None,
+    }
+}
+
+fn has_named_redirects<'a>(mut redirects: impl Iterator<Item = &'a ast::IoRedirect>) -> bool {
+    redirects.any(|redirect| named_redirect_variable(redirect).is_some())
+}
+
+/// Checks that a named redirection's variable can hold the descriptor before anything is
+/// opened. Dynamic variables (`SECONDS`, `RANDOM`, ...) would drop the number, leaving a
+/// descriptor nobody can refer to or close.
+fn check_named_redirect_variable(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+) -> Result<(), error::Error> {
+    if let Some((_, var)) = shell.env().get(name) {
+        if var.is_readonly() {
+            return Err(error::ErrorKind::ReadonlyVariable.into());
+        }
+        if matches!(var.value(), ShellValue::Dynamic { .. }) {
+            return Err(error::ErrorKind::CannotAssignFdToVariable(name.to_owned()).into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether a command name resolves to something that runs in this shell (a function or an
+/// enabled builtin) rather than in a child process.
+fn runs_in_current_shell(shell: &Shell<impl extensions::ShellExtensions>, name: &str) -> bool {
+    shell.funcs().get(name).is_some()
+        || shell
+            .builtins()
+            .get(name)
+            .is_some_and(|builtin| builtin.is_enabled())
+}
+
+/// Whether named redirections on a simple command with these (expanded) words should outlive
+/// it: true when the command runs in this shell. `command name` runs `name` without functions,
+/// so it's judged by `name`, unless it's asked to describe commands (`-v`/`-V`).
+fn named_fds_persist_for_command(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    args: &[CommandArg],
+) -> bool {
+    let Some(CommandArg::String(cmd_name)) = args.first() else {
+        return false;
+    };
+
+    if cmd_name != "command" || !runs_in_current_shell(shell, cmd_name) {
+        return runs_in_current_shell(shell, cmd_name);
+    }
+
+    for arg in &args[1..] {
+        let CommandArg::String(arg) = arg else {
+            return true;
+        };
+        match arg.as_str() {
+            "-p" | "--" => {}
+            _ if arg.starts_with('-') => return true,
+            _ => {
+                return shell
+                    .builtins()
+                    .get(arg)
+                    .is_some_and(|builtin| builtin.is_enabled());
+            }
+        }
+    }
+
+    true
+}
+
+/// Runs a subshell compound command (`( ... ) {f}>file`) from the parent shell. Its named
+/// redirections are set up in a command scope that's left afterward, so the subshell sees
+/// the variable and descriptor but the parent keeps neither.
+async fn execute_subshell_with_named_redirects(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    compound: &ast::CompoundCommand,
+    redirects: &ast::RedirectList,
+    mut params: ExecutionParameters,
+) -> Result<ExecutionSpawnResult, error::Error> {
+    let mut scoped = shell.enter_scope(EnvironmentScope::Command);
+    for redirect in &redirects.0 {
+        setup_redirect_impl(
+            &mut *scoped,
+            &mut params,
+            redirect,
+            NamedFdLifetime::Temporary,
+        )
+        .await?;
+    }
+
+    Ok(compound.execute(&mut *scoped, &params).await?.into())
 }
 
 /// Sets up redirection of both stdout and stderr to the same file, given by `file_path`.
