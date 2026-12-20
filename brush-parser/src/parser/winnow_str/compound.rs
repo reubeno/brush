@@ -25,13 +25,14 @@ use super::words::word_as_ast;
 pub(super) fn compound_list<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::CompoundList, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         // Optional leading linebreaks
         linebreak().parse_next(input)?;
 
         // Parse first and_or (required)
-        let mut current_ao = and_or(ctx, tracker).parse_next(input)?;
+        let mut current_ao = and_or(ctx, tracker, in_brace).parse_next(input)?;
         let mut items: Vec<ast::CompoundListItem> = vec![];
 
         // Try to parse (separator + and_or) pairs
@@ -60,7 +61,7 @@ pub(super) fn compound_list<'a>(
             items.push(ast::CompoundListItem(current_ao, sep));
 
             // We have a separator, check if there's another and_or after it
-            if let Ok(next_ao) = and_or(ctx, tracker).parse_next(input) {
+            if let Ok(next_ao) = and_or(ctx, tracker, in_brace).parse_next(input) {
                 // Move to next
                 current_ao = next_ao;
             } else {
@@ -81,7 +82,7 @@ pub(super) fn subshell<'a>(
     move |input: &mut StrStream<'a>| {
         let (list, range) = winnow::combinator::delimited(
             ('(', spaces(), linebreak()),
-            compound_list(ctx, tracker),
+            compound_list(ctx, tracker, false),
             (linebreak(), spaces(), ')'),
         )
         .with_span()
@@ -112,7 +113,7 @@ pub(super) fn brace_group<'a>(
                     newline().void(), // Or a newline
                 )),
             ),
-            compound_list(ctx, tracker),
+            compound_list(ctx, tracker, true),
             // Before '}': optional linebreak and spaces
             // Note: A separator (;/&) or newline is required before }, but that's
             // handled by compound_list. We just allow optional additional whitespace.
@@ -148,7 +149,7 @@ pub(super) fn process_substitution<'a>(
         // Then parse the subshell-like content: ( compound_list )
         let list = winnow::combinator::delimited(
             ('(', spaces(), linebreak()),
-            compound_list(ctx, tracker),
+            compound_list(ctx, tracker, false),
             (linebreak(), spaces(), ')'),
         )
         .parse_next(input)?;
@@ -172,7 +173,7 @@ pub(super) fn do_group<'a>(
     move |input: &mut StrStream<'a>| {
         let (list, range) = winnow::combinator::delimited(
             keyword("do"),
-            compound_list(ctx, tracker), // compound_list handles its own leading linebreak
+            compound_list(ctx, tracker, false), // compound_list handles its own leading linebreak
             keyword("done"),
         )
         .with_span()
@@ -192,9 +193,9 @@ fn elif_clause<'a>(
 ) -> impl ModalParser<StrStream<'a>, ast::ElseClause, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         keyword("elif").parse_next(input)?;
-        let condition = compound_list(ctx, tracker).parse_next(input)?;
+        let condition = compound_list(ctx, tracker, false).parse_next(input)?;
         keyword("then").parse_next(input)?;
-        let body = compound_list(ctx, tracker).parse_next(input)?;
+        let body = compound_list(ctx, tracker, false).parse_next(input)?;
         Ok(ast::ElseClause {
             condition: Some(condition),
             body,
@@ -209,7 +210,7 @@ fn else_clause<'a>(
 ) -> impl ModalParser<StrStream<'a>, ast::ElseClause, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         keyword("else").parse_next(input)?;
-        let body = compound_list(ctx, tracker).parse_next(input)?;
+        let body = compound_list(ctx, tracker, false).parse_next(input)?;
         Ok(ast::ElseClause {
             condition: None,
             body,
@@ -226,9 +227,9 @@ pub(super) fn if_clause<'a>(
         let start_offset = tracker.offset_from_locating(input);
 
         keyword("if").parse_next(input)?;
-        let condition = compound_list(ctx, tracker).parse_next(input)?;
+        let condition = compound_list(ctx, tracker, false).parse_next(input)?;
         keyword("then").parse_next(input)?;
-        let then_body = compound_list(ctx, tracker).parse_next(input)?;
+        let then_body = compound_list(ctx, tracker, false).parse_next(input)?;
 
         // Parse elif clauses (zero or more)
         let mut elses: Vec<ast::ElseClause> =
@@ -279,7 +280,7 @@ fn loop_clause<'a>(
         let start_offset = tracker.offset_from_locating(input);
 
         keyword(word).parse_next(input)?;
-        let condition = compound_list(ctx, tracker).parse_next(input)?;
+        let condition = compound_list(ctx, tracker, false).parse_next(input)?;
         let body = do_group(ctx, tracker).parse_next(input)?;
 
         let end_offset = tracker.offset_from_locating(input);
@@ -399,7 +400,7 @@ fn case_item<'a>(
         linebreak().parse_next(input)?;
 
         // Parse body (optional)
-        let cmd = winnow::combinator::opt(compound_list(ctx, tracker)).parse_next(input)?;
+        let cmd = winnow::combinator::opt(compound_list(ctx, tracker, false)).parse_next(input)?;
 
         // Parse case item terminator (optional - default to ExitCase)
         let post_action = winnow::combinator::opt(case_item_terminator())
@@ -499,7 +500,7 @@ pub(super) fn coproc_clause<'a>(
         };
 
         // Parse the body as a command (simple or compound)
-        let body = Box::new(super::commands::command(ctx, tracker).parse_next(input)?);
+        let body = Box::new(super::commands::command(ctx, tracker, false).parse_next(input)?);
 
         let end_offset = tracker.offset_from_locating(input);
         let loc = tracker.range_to_span(start_offset..end_offset);

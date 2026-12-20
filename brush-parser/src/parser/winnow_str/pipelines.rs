@@ -59,23 +59,23 @@ fn add_redirect_to_command(cmd: &mut ast::Command, redirect: ast::IoRedirect) {
 pub(super) fn pipe_sequence<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, Vec<ast::Command>, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
-        let (first, rest) =
-            (
-                command(ctx, tracker),
-                repeat::<_, _, Vec<_>, _, _>(
-                    0..,
-                    (
-                        winnow::combinator::preceded(spaces(), pipe_operator()), // spaces then |
-                        winnow::combinator::preceded(
-                            (linebreak(), spaces()),
-                            command(ctx, tracker),
-                        ), /* optional newlines+spaces then command */
-                    ),
+        let (first, rest) = (
+            command(ctx, tracker, in_brace),
+            repeat::<_, _, Vec<_>, _, _>(
+                0..,
+                (
+                    winnow::combinator::preceded(spaces(), pipe_operator()), // spaces then |
+                    winnow::combinator::preceded(
+                        (linebreak(), spaces()),
+                        command(ctx, tracker, in_brace),
+                    ), /* optional newlines+spaces then command */
                 ),
-            )
-                .parse_next(input)?;
+            ),
+        )
+            .parse_next(input)?;
 
         // Build initial commands vector
         let commands = rest
@@ -144,13 +144,14 @@ fn pipeline_bang<'a>() -> impl ModalParser<StrStream<'a>, usize, ContextError> {
 pub(super) fn pipeline<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::Pipeline, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         let (timed, bang_count) = (pipeline_timed(tracker), pipeline_bang()).parse_next(input)?;
 
         // pipe_sequence is optional - it may fail if there's no command
         // (e.g., standalone '!' or 'time')
-        let seq = winnow::combinator::opt(pipe_sequence(ctx, tracker))
+        let seq = winnow::combinator::opt(pipe_sequence(ctx, tracker, in_brace))
             .parse_next(input)?
             .unwrap_or_default();
 

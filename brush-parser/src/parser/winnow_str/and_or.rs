@@ -28,11 +28,12 @@ pub(super) fn and_or_op<'a>() -> impl ModalParser<StrStream<'a>, bool, ContextEr
 fn and_or_continuation<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::AndOr, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         (
             winnow::combinator::preceded((linebreak(), spaces()), and_or_op()), // optional newlines+spaces, then operator
-            winnow::combinator::preceded((linebreak(), spaces()), pipeline(ctx, tracker)), // optional newlines+spaces, then pipeline
+            winnow::combinator::preceded((linebreak(), spaces()), pipeline(ctx, tracker, in_brace)), // optional newlines+spaces, then pipeline
         )
             .map(|(is_and, pipe): (bool, ast::Pipeline)| {
                 if is_and {
@@ -49,11 +50,12 @@ fn and_or_continuation<'a>(
 pub(super) fn and_or<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::AndOrList, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         (
-            pipeline(ctx, tracker),
-            repeat::<_, _, Vec<_>, _, _>(0.., and_or_continuation(ctx, tracker)),
+            pipeline(ctx, tracker, in_brace),
+            repeat::<_, _, Vec<_>, _, _>(0.., and_or_continuation(ctx, tracker, in_brace)),
         )
             .map(
                 |(first, additional): (ast::Pipeline, Vec<ast::AndOr>)| ast::AndOrList {

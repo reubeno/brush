@@ -66,6 +66,22 @@ pub(super) fn non_reserved_word<'a>(
         .verify(|word: &ast::Word| !super::helpers::is_reserved_word(&word.value))
 }
 
+/// Parse a command word, the first word of a simple command after its prefix.
+///
+/// Bash's lexer stops treating a word as reserved once it has read an
+/// assignment prefix, so `y=1 }` runs a command named `}`. Inside a brace
+/// group the reserved word still closes the group: `{ y=1 }` parses as a
+/// group, so only there is a reserved word refused as a command name.
+pub(super) fn cmd_word<'a>(
+    ctx: &'a ParseContext<'a>,
+    tracker: &'a PositionTracker,
+    in_brace: bool,
+) -> impl ModalParser<StrStream<'a>, ast::Word, ContextError> + 'a {
+    word_as_ast(ctx, tracker).verify(move |word: &ast::Word| {
+        !(in_brace && super::helpers::is_reserved_word(&word.value))
+    })
+}
+
 // ============================================================================
 // Variable Expansions
 // ============================================================================

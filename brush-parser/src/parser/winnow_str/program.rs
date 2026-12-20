@@ -24,7 +24,7 @@ pub(super) fn complete_command<'a>(
 ) -> impl ModalParser<StrStream<'a>, ast::CompleteCommand, ContextError> + 'a {
     trace("complete_command", move |input: &mut StrStream<'a>| {
         let mut items: Vec<ast::CompoundListItem> = vec![];
-        let mut ao = and_or(ctx, tracker).parse_next(input)?;
+        let mut ao = and_or(ctx, tracker, false).parse_next(input)?;
         loop {
             // Trailing spaces and inline comment after an and_or; track comments.
             spaces_tracking(ctx).parse_next(input)?;
@@ -34,7 +34,7 @@ pub(super) fn complete_command<'a>(
             };
             spaces_tracking(ctx).parse_next(input)?;
             items.push(ast::CompoundListItem(ao, sep));
-            match and_or(ctx, tracker).parse_next(input) {
+            match and_or(ctx, tracker, false).parse_next(input) {
                 Ok(next) => ao = next,
                 Err(_) => break,
             }

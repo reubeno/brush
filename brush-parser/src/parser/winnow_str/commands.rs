@@ -10,7 +10,7 @@ use super::helpers::{array_spaces, parse_balanced_delimiters, peek_char, peek_fi
 use super::position::PositionTracker;
 use super::redirections::{io_redirect, optional_redirects};
 use super::types::{ParseContext, StrStream};
-use super::words::{non_reserved_word, word_as_ast, word_part};
+use super::words::{cmd_word, non_reserved_word, word_as_ast, word_part};
 
 // ============================================================================
 // Commands
@@ -347,16 +347,23 @@ pub(super) fn cmd_suffix<'a>(
 pub(super) fn simple_command<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::SimpleCommand, ContextError> + 'a {
     trace("simple_command", move |input: &mut StrStream<'a>| {
         // Try to parse optional prefix (assignments and/or redirects)
         let prefix = winnow::combinator::opt(cmd_prefix(ctx, tracker)).parse_next(input)?;
 
-        // Try to parse optional command name (must not be reserved word).
+        // Try to parse optional command name. A reserved word is a command
+        // name only once an assignment prefix has been read, and not inside a
+        // brace group (which its closing word would end); otherwise it is a
+        // plain non-reserved word.
         // N.B. Must use opt() rather than .ok() so the input position is
         // restored on failure — .ok() discards errors without backtracking.
-        let word_or_name =
-            winnow::combinator::opt(non_reserved_word(ctx, tracker)).parse_next(input)?;
+        let word_or_name = if prefix.is_some() {
+            winnow::combinator::opt(cmd_word(ctx, tracker, in_brace)).parse_next(input)?
+        } else {
+            winnow::combinator::opt(non_reserved_word(ctx, tracker)).parse_next(input)?
+        };
 
         // Try to parse optional suffix (args and/or redirects)
         let suffix = winnow::combinator::opt(cmd_suffix(ctx, tracker)).parse_next(input)?;
@@ -379,6 +386,7 @@ pub(super) fn simple_command<'a>(
 fn simple_command_or_function<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::Command, ContextError> + 'a {
     move |input: &mut StrStream<'a>| {
         // Function names may contain hyphens, dots, and other non-metacharacters
@@ -393,7 +401,7 @@ fn simple_command_or_function<'a>(
         .parse_next(input);
         let looks_like_function = peeked.is_ok();
 
-        let simple = || simple_command(ctx, tracker).map(ast::Command::Simple);
+        let simple = || simple_command(ctx, tracker, in_brace).map(ast::Command::Simple);
         let function =
             || super::compound::function_definition(ctx, tracker).map(ast::Command::Function);
         if looks_like_function {
@@ -422,6 +430,7 @@ fn compound_with_redirects<'a>(
 pub(super) fn command<'a>(
     ctx: &'a ParseContext<'a>,
     tracker: &'a PositionTracker,
+    in_brace: bool,
 ) -> impl ModalParser<StrStream<'a>, ast::Command, ContextError> + 'a {
     trace("command", move |input: &mut StrStream<'a>| {
         spaces().parse_next(input)?; // Consume optional leading spaces
@@ -444,7 +453,7 @@ pub(super) fn command<'a>(
             // Alphabetic: could be keyword or simple command
             c if c.is_alphabetic() || c == '_' => {
                 let Ok(word) = peek_first_word().parse_next(input) else {
-                    return simple_command_or_function(ctx, tracker).parse_next(input);
+                    return simple_command_or_function(ctx, tracker, in_brace).parse_next(input);
                 };
                 // A reserved word assigned to (`case=1`, `in+=x`, `if[0]=y`) is a variable.
                 let assigned: ModalResult<_> = winnow::combinator::peek((
@@ -453,7 +462,7 @@ pub(super) fn command<'a>(
                 ))
                 .parse_next(input);
                 if assigned.is_ok() {
-                    return simple_command(ctx, tracker)
+                    return simple_command(ctx, tracker, in_brace)
                         .map(ast::Command::Simple)
                         .parse_next(input);
                 }
@@ -469,10 +478,10 @@ pub(super) fn command<'a>(
                     "then" | "else" | "elif" | "fi" | "do" | "done" | "esac" | "in" => {
                         fail.parse_next(input)
                     }
-                    _ => simple_command_or_function(ctx, tracker).parse_next(input),
+                    _ => simple_command_or_function(ctx, tracker, in_brace).parse_next(input),
                 }
             }
-            _ => simple_command_or_function(ctx, tracker).parse_next(input),
+            _ => simple_command_or_function(ctx, tracker, in_brace).parse_next(input),
         }
     })
 }
