@@ -428,6 +428,16 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         self.last_background_pid
     }
 
+    /// Records the process ID of the job most recently placed in the background, which `$!`
+    /// gives, as `bg` does for a job that it resumes.
+    ///
+    /// # Arguments
+    ///
+    /// * `pid` - The process ID of the job, if it has one.
+    pub const fn set_last_background_pid(&mut self, pid: Option<sys::process::ProcessId>) {
+        self.last_background_pid = pid;
+    }
+
     pub(crate) const fn command_number(&self) -> usize {
         self.command_number
     }

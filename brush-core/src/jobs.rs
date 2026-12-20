@@ -6,6 +6,7 @@ use std::fmt::Display;
 
 use futures::FutureExt;
 
+use crate::ExecutionExitCode;
 use crate::ExecutionResult;
 use crate::error;
 use crate::processes;
@@ -43,6 +44,13 @@ impl JobTask {
     /// Returns whether the task is an external process.
     pub const fn is_external(&self) -> bool {
         matches!(self, Self::External(_))
+    }
+
+    const fn process_id(&self) -> Option<sys::process::ProcessId> {
+        match self {
+            Self::External(process) => process.pid(),
+            Self::Internal(_) => None,
+        }
     }
 
     /// Waits for the task to complete. Returns the result of the wait.
@@ -363,6 +371,12 @@ pub struct Job {
 
     /// The current operational state of the job.
     pub state: JobState,
+
+    /// The process IDs of the job's processes, those that have ended included.
+    process_ids: Vec<sys::process::ProcessId>,
+
+    /// The exit code of the job, once a wait has returned it.
+    exit_code: Option<ExecutionExitCode>,
 }
 
 impl Display for Job {
@@ -387,12 +401,17 @@ impl Job {
     where
         I: IntoIterator<Item = JobTask>,
     {
+        let tasks: VecDeque<JobTask> = tasks.into_iter().collect();
+        let process_ids = tasks.iter().filter_map(JobTask::process_id).collect();
+
         Self {
             id: 0,
-            tasks: tasks.into_iter().collect(),
+            tasks,
             annotation: JobAnnotation::None,
             command_line,
             state,
+            process_ids,
+            exit_code: None,
         }
     }
 
@@ -467,6 +486,10 @@ impl Job {
             return Ok(ExecutionResult::stopped());
         }
 
+        if let Some(exit_code) = self.exit_code {
+            return Ok(exit_code.into());
+        }
+
         let mut result = ExecutionResult::success();
 
         while let Some(task) = self.tasks.back_mut() {
@@ -483,6 +506,7 @@ impl Job {
         }
 
         self.state = JobState::Done;
+        self.exit_code = Some(result.exit_code);
 
         Ok(result)
     }
@@ -572,15 +596,12 @@ impl Job {
 
     /// Tries to retrieve a "representative" pid for the job.
     pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
-        self.process_ids().next()
+        self.tasks.iter().find_map(JobTask::process_id)
     }
 
-    /// Returns the known process IDs of the job's processes.
+    /// Returns the known process IDs of the job's processes, those that have ended included.
     pub fn process_ids(&self) -> impl Iterator<Item = sys::process::ProcessId> + '_ {
-        self.tasks.iter().filter_map(|task| match task {
-            JobTask::External(process) => process.pid(),
-            JobTask::Internal(_) => None,
-        })
+        self.process_ids.iter().copied()
     }
 
     /// Tries to retrieve the process group ID (PGID) of the job: that of its own process group,
@@ -774,6 +795,17 @@ mod tests {
             u8::from(ExecutionResult::stopped().exit_code)
         );
         assert!(matches!(job.state, JobState::Stopped));
+    }
+
+    #[test]
+    fn wait_returns_the_status_again_for_a_job_whose_status_was_taken() {
+        let mut job = finished_job(7);
+
+        let first = futures::executor::block_on(job.wait()).unwrap();
+        let again = futures::executor::block_on(job.wait()).unwrap();
+
+        assert_eq!(u8::from(first.exit_code), 7);
+        assert_eq!(u8::from(again.exit_code), 7);
     }
 
     #[test]

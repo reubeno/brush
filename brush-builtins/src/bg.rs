@@ -27,6 +27,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
                 if let Some(job) = context.shell.jobs_mut().resolve_job_spec(job_spec) {
                     let running = running_job_id(job);
                     job.move_to_background()?;
+                    let pid = job.representative_pid();
+                    context.shell.set_last_background_pid(pid);
                     warn_if_running(&context, running)?;
                 } else {
                     writeln!(
@@ -42,6 +44,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
             if let Some(job) = context.shell.jobs_mut().current_job_mut() {
                 let running = running_job_id(job);
                 job.move_to_background()?;
+                let pid = job.representative_pid();
+                context.shell.set_last_background_pid(pid);
                 warn_if_running(&context, running)?;
             } else {
                 writeln!(context.stderr(), "{}: no current job", context.command_name)?;

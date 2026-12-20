@@ -173,6 +173,26 @@ cases:
       bg %1 >/dev/null; wait %1; echo "first stopped job: $?"
       bg %2 >/dev/null; wait %2; echo "second stopped job: $?"
 
+  - name: "bg sets $!"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ > pid; kill -STOP $$; exit 6'
+      bg >/dev/null; [ "$!" = "$(cat pid)" ] && echo "bg sets \$!"; wait "$!"; echo "wait \$!: $?"
+      sh -c 'echo $$ > pid; kill -STOP $$; exit 7'
+      bg %1 >/dev/null; [ "$!" = "$(cat pid)" ] && echo "bg %1 sets \$!"; wait "$!"; echo "wait \$!: $?"
+      rm pid
+
+  - name: "wait takes a PID again once it returned the job's status"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ > pid; kill -STOP $$; exit 6'
+      bg >/dev/null; p=$(cat pid); wait "$p" "$p"; echo "wait PID PID: $?"
+      sh -c 'echo $$ > pid; kill -STOP $$; exit 7'
+      bg >/dev/null; p=$(cat pid); wait "$p"; echo "first: $?"; wait "$p"; echo "again: $?"
+      rm pid
+
   - name: "wait takes the process ID of a stopped job"
     ignore_stderr: true
     stdin: |
