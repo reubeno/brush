@@ -13,6 +13,8 @@
 //! that delimiter, so `a : b` under `IFS=': '` is two fields, not three. A hard delimiter
 //! at the very end closes the field before it but does not open an empty one after it.
 
+use bstr::{ByteSlice as _, ByteVec as _};
+
 use super::{Expansion, ExpansionPiece, WordField};
 
 /// Where the splitter is relative to the field boundaries it has emitted.
@@ -77,16 +79,22 @@ pub(super) fn split_fields(ifs: &str, expansion: Expansion) -> Vec<WordField> {
                     state = SplitState::InField;
                 }
                 ExpansionPiece::Splittable(s) => {
-                    for c in s.chars() {
+                    // Delimiters are decided per character, as in bash, but each
+                    // character is copied as its original bytes: a byte that is not
+                    // valid UTF-8 decodes to one replacement character and is copied
+                    // back unchanged.
+                    for (start, end, c) in s.char_indices() {
                         // An ordinary character extends the open field, or opens one.
                         // It joins the trailing splittable piece if there is one, so a
                         // field's text stays in as few pieces as possible.
                         if !ifs.contains(c) {
                             match current_field.0.last_mut() {
-                                Some(ExpansionPiece::Splittable(last)) => last.push(c),
+                                Some(ExpansionPiece::Splittable(last)) => {
+                                    last.push_str(&s[start..end]);
+                                }
                                 _ => current_field
                                     .0
-                                    .push(ExpansionPiece::Splittable(c.to_string())),
+                                    .push(ExpansionPiece::Splittable(s[start..end].into())),
                             }
                             state = SplitState::InField;
                             continue;
