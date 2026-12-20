@@ -85,8 +85,9 @@ impl JobManager {
     /// Adds a job to the job manager and marks it as the current job;
     /// returns an immutable reference to the job.
     ///
-    /// The old current job becomes the previous job. The new job gets the ID after the highest
-    /// ID of the managed jobs.
+    /// First, the jobs whose status was already returned are no longer managed. The old current
+    /// job becomes the previous job. The new job gets the ID after the highest ID of the managed
+    /// jobs.
     ///
     /// # Arguments
     ///
@@ -96,6 +97,10 @@ impl JobManager {
         reason = "push() guarantees the vector length is >= 1"
     )]
     pub fn add_as_current(&mut self, mut job: Job) -> &Job {
+        while let Some(index) = self.jobs.iter().position(Job::is_done) {
+            self.remove_job(index);
+        }
+
         for j in &mut self.jobs {
             j.annotation = match j.annotation {
                 JobAnnotation::Current => JobAnnotation::Previous,
@@ -172,9 +177,10 @@ impl JobManager {
         Ok(self.sweep_completed_jobs())
     }
 
-    /// Waits for the first of the given running jobs to complete or stop, and returns its
-    /// result. A job that completes is no longer managed; one that stops stays managed. Returns
-    /// `None` if no running job has one of the given IDs.
+    /// Waits for the first of the given running jobs to complete, and returns its result; that
+    /// job is then no longer managed. A job that stops stays managed, and the wait goes on for
+    /// the others. Returns `None` if no running job has one of the given IDs, or if each of them
+    /// stops.
     ///
     /// # Arguments
     ///
@@ -183,29 +189,32 @@ impl JobManager {
         &mut self,
         job_ids: &[usize],
     ) -> Result<Option<ExecutionResult>, error::Error> {
-        let waits: Vec<_> = self
-            .jobs
-            .iter_mut()
-            .filter(|job| job_ids.contains(&job.id) && matches!(job.state, JobState::Running))
-            .map(|job| Box::pin(async move { (job.id, job.wait().await) }))
-            .collect();
+        loop {
+            let waits: Vec<_> = self
+                .jobs
+                .iter_mut()
+                .filter(|job| job_ids.contains(&job.id) && matches!(job.state, JobState::Running))
+                .map(|job| Box::pin(async move { (job.id, job.wait().await) }))
+                .collect();
 
-        if waits.is_empty() {
-            return Ok(None);
-        }
+            if waits.is_empty() {
+                return Ok(None);
+            }
 
-        let ((job_id, result), _, _) = futures::future::select_all(waits).await;
-        let result = result?;
+            let ((job_id, result), _, _) = futures::future::select_all(waits).await;
+            let result = result?;
 
-        if let Some(index) = self
-            .jobs
-            .iter()
-            .position(|job| job.id == job_id && matches!(job.state, JobState::Done))
-        {
+            let Some(index) = self
+                .jobs
+                .iter()
+                .position(|job| job.id == job_id && job.is_done())
+            else {
+                continue;
+            };
+
             self.remove_job(index);
+            return Ok(Some(result));
         }
-
-        Ok(Some(result))
     }
 
     /// Polls all managed jobs for completion.
@@ -246,9 +255,16 @@ impl JobManager {
 
     fn remove_job(&mut self, index: usize) -> Job {
         let job = self.jobs.remove(index);
+        self.clear_marks_of_done_jobs();
         self.restore_current_job();
         self.restore_previous_job();
         job
+    }
+
+    fn clear_marks_of_done_jobs(&mut self) {
+        for job in self.jobs.iter_mut().filter(|job| job.is_done()) {
+            job.annotation = JobAnnotation::None;
+        }
     }
 
     fn restore_current_job(&mut self) {
@@ -260,7 +276,7 @@ impl JobManager {
             .jobs
             .iter()
             .position(Job::is_prev)
-            .or_else(|| self.jobs.len().checked_sub(1))
+            .or_else(|| self.jobs.iter().rposition(|job| !job.is_done()))
         else {
             return;
         };
@@ -273,7 +289,12 @@ impl JobManager {
             return;
         }
 
-        let Some(job) = self.jobs.iter_mut().rev().find(|job| !job.is_current()) else {
+        let Some(job) = self
+            .jobs
+            .iter_mut()
+            .rev()
+            .find(|job| !job.is_current() && !job.is_done())
+        else {
             return;
         };
 
@@ -408,6 +429,10 @@ impl Job {
         matches!(self.annotation, JobAnnotation::Previous)
     }
 
+    const fn is_done(&self) -> bool {
+        matches!(self.state, JobState::Done)
+    }
+
     /// Polls whether the job has completed.
     pub fn poll_done(
         &mut self,
@@ -436,8 +461,12 @@ impl Job {
         Ok(result)
     }
 
-    /// Waits for the job to complete.
+    /// Waits for the job to complete or stop. Returns at once for a job that is already stopped.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
+        if matches!(self.state, JobState::Stopped) {
+            return Ok(ExecutionResult::stopped());
+        }
+
         let mut result = ExecutionResult::success();
 
         while let Some(task) = self.tasks.back_mut() {
@@ -534,22 +563,24 @@ impl Job {
             self.continue_job()?;
         }
 
+        if sys::signal::ends_stop(signal) && matches!(self.state, JobState::Stopped) {
+            self.state = JobState::Running;
+        }
+
         Ok(())
     }
 
     /// Tries to retrieve a "representative" pid for the job.
     pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
-        for task in &self.tasks {
-            match task {
-                JobTask::External(p) => {
-                    if let Some(pid) = p.pid() {
-                        return Some(pid);
-                    }
-                }
-                JobTask::Internal(_) => (),
-            }
-        }
-        None
+        self.process_ids().next()
+    }
+
+    /// Returns the known process IDs of the job's processes.
+    pub fn process_ids(&self) -> impl Iterator<Item = sys::process::ProcessId> + '_ {
+        self.tasks.iter().filter_map(|task| match task {
+            JobTask::External(process) => process.pid(),
+            JobTask::Internal(_) => None,
+        })
     }
 
     /// Tries to retrieve the process group ID (PGID) of the job: that of its own process group,
@@ -730,5 +761,47 @@ mod tests {
 
         assert!(result.is_none());
         assert_eq!(job_ids(&manager), vec![1]);
+    }
+
+    #[test]
+    fn wait_returns_at_once_for_a_stopped_job() {
+        let mut job = stopped_job();
+
+        let result = job.wait().now_or_never().unwrap().unwrap();
+
+        assert_eq!(
+            u8::from(result.exit_code),
+            u8::from(ExecutionResult::stopped().exit_code)
+        );
+        assert!(matches!(job.state, JobState::Stopped));
+    }
+
+    #[test]
+    fn add_as_current_removes_a_job_whose_status_was_taken() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(2));
+        let taken = futures::executor::block_on(manager.jobs[1].wait()).unwrap();
+
+        manager.add_as_current(running_job());
+
+        assert_eq!(u8::from(taken.exit_code), 2);
+        assert_eq!(job_ids(&manager), vec![1, 2]);
+        assert_eq!(annotations(&manager), vec!["-", "+"]);
+    }
+
+    #[test]
+    fn removing_a_job_clears_the_marks_of_jobs_whose_status_was_taken() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(2));
+        manager.add_as_current(finished_job(3));
+        let taken = futures::executor::block_on(manager.jobs[1].wait()).unwrap();
+
+        futures::executor::block_on(manager.wait_for_first(&[3])).unwrap();
+
+        assert_eq!(u8::from(taken.exit_code), 2);
+        assert_eq!(job_ids(&manager), vec![1, 2]);
+        assert_eq!(annotations(&manager), vec!["+", ""]);
     }
 }

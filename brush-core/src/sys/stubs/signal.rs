@@ -74,6 +74,10 @@ pub(crate) const fn continue_stopped_on(_signal: traps::TrapSignal) -> bool {
     false
 }
 
+pub(crate) const fn ends_stop(_signal: traps::TrapSignal) -> bool {
+    false
+}
+
 pub(crate) fn lead_new_process_group() -> Result<(), error::Error> {
     Ok(())
 }

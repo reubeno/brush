@@ -2305,14 +2305,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             brush_parser::word::SpecialParameter::ProcessId => {
                 Expansion::from(sys::process::id().to_string())
             }
-            brush_parser::word::SpecialParameter::LastBackgroundProcessId => {
-                if let Some(job) = self.shell.jobs().current_job()
-                    && let Some(pid) = job.representative_pid()
-                {
-                    return Expansion::from(pid.to_string());
-                }
-                Expansion::from(String::new())
-            }
+            brush_parser::word::SpecialParameter::LastBackgroundProcessId => Expansion::from(
+                self.shell
+                    .last_background_pid()
+                    .map_or_else(String::new, |pid| pid.to_string()),
+            ),
             brush_parser::word::SpecialParameter::ShellName => Expansion::from(
                 self.shell
                     .current_shell_name()

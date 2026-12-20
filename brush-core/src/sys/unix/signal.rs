@@ -60,6 +60,15 @@ pub(crate) const fn continue_stopped_on(signal: traps::TrapSignal) -> bool {
     )
 }
 
+/// Returns whether the given signal ends the stop of a stopped process: it continues the
+/// process, or ends it.
+pub(crate) const fn ends_stop(signal: traps::TrapSignal) -> bool {
+    matches!(
+        signal,
+        traps::TrapSignal::Signal(Signal::SIGCONT | Signal::SIGKILL)
+    )
+}
+
 fn real_signal(signal: traps::TrapSignal) -> Result<Signal, error::Error> {
     match signal {
         traps::TrapSignal::Signal(signal) => Ok(signal),

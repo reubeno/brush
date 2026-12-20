@@ -188,6 +188,33 @@ fn kill_suspended_pipeline() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test_with::executable(sh, sleep, cat)]
+#[test]
+fn wait_takes_the_process_id_of_a_later_process_of_a_resumed_pipeline() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+
+    session.send_line("sleep 2 | sh -c 'echo pid-$$; exec cat'")?;
+    let found = session.expect(expectrl::Regex("pid-([0-9]+)"))?;
+    let pid = String::from_utf8(found.get(1).context("PID of the second process")?.to_vec())?;
+    session.suspend()?;
+    session
+        .expect_prompt()
+        .context("Prompt after suspending pipeline")?;
+
+    session.send_line("bg")?;
+    session.expect_prompt()?;
+    let output = session.exec_output(format!("wait {pid}; echo \"status: $?\""))?;
+    assert!(
+        output.contains("status: 0"),
+        "wait should take the PID of the pipeline's second process: {output}"
+    );
+
+    session.exit()?;
+
+    Ok(())
+}
+
 #[test_with::executable(sh, sleep, pgrep)]
 #[test]
 fn terminate_suspended_pipeline() -> anyhow::Result<()> {

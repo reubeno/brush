@@ -89,7 +89,7 @@ cases:
       echo "wait -n: $?"
 
   # Each job ends on a line that waits for it, since brush drops a finished job before the next
-  # line; see "wait -n returns each job's status in turn".
+  # line; see "wait -n returns the status of each job that ended before it".
   - name: "wait -n waits for the first of the listed jobs to end"
     stdin: |
       { until [ -e go ]; do sleep 0.05; done; exit 3; } & (exit 4) & wait -n %1 %2; echo "first: $?"
@@ -125,6 +125,54 @@ cases:
   - name: "wait -n on the previous job makes the newest other job previous"
     stdin: |
       { sleep 0.2; exit 1; } & { sleep 0.2; exit 2; } & (exit 3) & { sleep 0.2; exit 4; } & wait -n %3; wait %-; echo "%-: $?"; wait %+; echo "%+: $?"; wait
+
+  - name: "a new job replaces a job whose status wait returned"
+    stdin: |
+      { sleep 0.5; exit 1; } & { sleep 0.1; exit 2; } & wait %2; echo "wait %2: $?"; (exit 3) & wait -n %3 2>/dev/null; echo "wait -n %3: $?"; wait %+; echo "wait %+: $?"; wait %-; echo "wait %-: $?"
+
+  - name: "a job whose status wait returned does not become the current job"
+    stdin: |
+      { sleep 0.5; exit 1; } & { sleep 0.1; exit 2; } & { sleep 0.2; exit 3; } & wait %2; echo "wait %2: $?"; wait -n %3; echo "wait -n %3: $?"; wait %+; echo "wait %+: $?"
+
+  - name: "wait -n goes on waiting when a job that it waits for stops"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; kill -STOP $$; exit 0'
+      bg >/dev/null; { sleep 0.3; exit 7; } & wait -n %1 %2; echo "wait -n %1 %2: $?"
+      wait -n %1; echo "wait -n %1: $?"
+      kill -CONT %1; wait %1; echo "wait %1: $?"
+
+  - name: "wait -n waits for a stopped job that kill -CONT continued"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 4'
+      kill -CONT %1; wait -n %1; echo "wait -n after kill -CONT: $?"
+
+  - name: "wait returns at once for a stopped job"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ > pid; kill -STOP $$; exit 6'
+      wait "$(cat pid)"; [ $? -gt 128 ] && echo "wait PID: stopped"
+      wait %1; [ $? -gt 128 ] && echo "wait %1: stopped"
+      bg >/dev/null; wait %1; echo "after bg: $?"
+      rm pid
+
+  - name: "a stopped job does not change $!"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 6'
+      [ -z "$!" ] && echo "no \$! after a stopped job"
+      (exit 3) & before=$!
+      wait -n %2; echo "wait -n: $?"
+      [ "$!" = "$before" ] && echo "same \$! after wait -n"
+      sh -c 'kill -STOP $$; exit 7'
+      [ "$!" = "$before" ] && echo "same \$! after another stop"
+      bg %1 >/dev/null; wait %1; echo "first stopped job: $?"
+      bg %2 >/dev/null; wait %2; echo "second stopped job: $?"
 
   - name: "wait takes the process ID of a stopped job"
     ignore_stderr: true

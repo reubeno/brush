@@ -60,7 +60,7 @@ impl<'a> Operand<'a> {
             .and_then(|pid| {
                 jobs.jobs
                     .iter_mut()
-                    .find(|job| job.representative_pid() == Some(pid))
+                    .find(|job| job.process_ids().any(|job_pid| job_pid == pid))
             })
             .map_or(Self::NotAChild, Self::Job)
     }
