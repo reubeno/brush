@@ -1772,7 +1772,13 @@ pub(crate) async fn setup_redirect(
         }
 
         ast::IoRedirect::OutputAndErrorProcessSubstitution(kind, command, _) => {
-            let file = setup_redirect_process_substitution(shell, params, kind, command)?;
+            let file = setup_redirect_process_substitution(
+                shell,
+                params,
+                kind,
+                command,
+                ProcessSubstitutionEnd::Writable,
+            )?;
             set_output_and_error(params, file);
         }
 
@@ -1933,11 +1939,24 @@ pub(crate) async fn setup_redirect(
                         | ast::IoFileRedirectKind::Append
                         | ast::IoFileRedirectKind::ReadAndWrite
                         | ast::IoFileRedirectKind::Clobber => {
+                            // Output redirects need an end of the pipe they can write to,
+                            // even when the substitution is `<(...)`; bash opens the
+                            // `/dev/fd/N` path for writing in that case.
+                            let end = match kind {
+                                ast::IoFileRedirectKind::Write
+                                | ast::IoFileRedirectKind::Append
+                                | ast::IoFileRedirectKind::Clobber => {
+                                    ProcessSubstitutionEnd::Writable
+                                }
+                                _ => ProcessSubstitutionEnd::Substitution,
+                            };
+
                             let target_file = setup_redirect_process_substitution(
                                 shell,
                                 params,
                                 substitution_kind,
                                 subshell_cmd,
+                                end,
                             )?;
 
                             let fd_num = specified_fd_num
@@ -1953,10 +1972,20 @@ pub(crate) async fn setup_redirect(
                                 params,
                                 substitution_kind,
                                 subshell_cmd,
+                                ProcessSubstitutionEnd::Writable,
                             )?;
                             set_output_and_error(params, file);
                         }
                         ast::IoFileRedirectKind::DuplicateOutput => {
+                            // bash still expands (and so launches) the substitution
+                            // before reporting the redirect as ambiguous; match that,
+                            // but don't install its pipe anywhere.
+                            let _ = setup_process_substitution(
+                                shell,
+                                params,
+                                substitution_kind,
+                                subshell_cmd,
+                            )?;
                             return Err(error::ErrorKind::InvalidRedirection.into());
                         }
                         ast::IoFileRedirectKind::DuplicateInput => {
@@ -2040,15 +2069,29 @@ fn set_output_and_error(params: &mut ExecutionParameters, file: OpenFile) {
     params.open_files.set_fd(OpenFiles::STDOUT_FD, file);
 }
 
+/// Which end of a process substitution's pipe a redirect should be connected to.
+#[derive(Clone, Copy)]
+enum ProcessSubstitutionEnd {
+    /// The end the substitution hands to the shell (the read end for `<(...)`,
+    /// the write end for `>(...)`).
+    Substitution,
+    /// The write end of the pipe, whatever the substitution's kind.
+    Writable,
+}
+
 fn setup_redirect_process_substitution(
     shell: &Shell<impl extensions::ShellExtensions>,
     params: &mut ExecutionParameters,
     kind: &ast::ProcessSubstitutionKind,
     command: &ast::SubshellCommand,
+    end: ProcessSubstitutionEnd,
 ) -> Result<OpenFile, error::Error> {
-    let (fd, file) = setup_process_substitution(shell, params, kind, command)?;
+    let (fd, file, writer) = spawn_process_substitution(shell, params, kind, command)?;
     params.open_files.set_fd(fd, file.clone());
-    Ok(file)
+    Ok(match end {
+        ProcessSubstitutionEnd::Substitution => file,
+        ProcessSubstitutionEnd::Writable => writer,
+    })
 }
 
 const fn get_default_fd_for_redirect_kind(kind: &ast::IoFileRedirectKind) -> ShellFd {
@@ -2069,6 +2112,18 @@ fn setup_process_substitution(
     kind: &ast::ProcessSubstitutionKind,
     subshell_cmd: &ast::SubshellCommand,
 ) -> Result<(ShellFd, OpenFile), error::Error> {
+    let (fd, file, _) = spawn_process_substitution(shell, params, kind, subshell_cmd)?;
+    Ok((fd, file))
+}
+
+/// Spawns a process substitution, returning the fd it should be installed at, the
+/// end of the pipe the shell keeps, and the write end of the same pipe.
+fn spawn_process_substitution(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    kind: &ast::ProcessSubstitutionKind,
+    subshell_cmd: &ast::SubshellCommand,
+) -> Result<(ShellFd, OpenFile, OpenFile), error::Error> {
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
     let mut subshell = shell.clone();
@@ -2079,16 +2134,18 @@ fn setup_process_substitution(
 
     // Set up pipe so we can connect to the command.
     let (reader, writer) = sys::pipes::pipe()?;
-    let (reader, writer) = (reader.into(), writer.into());
+    let (reader, writer): (OpenFile, OpenFile) = (reader.into(), writer.into());
 
-    let target_file = match kind {
+    let (target_file, writable_file) = match kind {
         ast::ProcessSubstitutionKind::Read => {
-            child_params.open_files.set_fd(OpenFiles::STDOUT_FD, writer);
-            reader
+            child_params
+                .open_files
+                .set_fd(OpenFiles::STDOUT_FD, writer.clone());
+            (reader, writer)
         }
         ast::ProcessSubstitutionKind::Write => {
             child_params.open_files.set_fd(OpenFiles::STDIN_FD, reader);
-            writer
+            (writer.clone(), writer)
         }
     };
 
@@ -2113,7 +2170,7 @@ fn setup_process_substitution(
         }
     }
 
-    Ok((candidate_fd_num, target_file))
+    Ok((candidate_fd_num, target_file, writable_file))
 }
 
 fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Error> {
