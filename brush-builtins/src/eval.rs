@@ -35,7 +35,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for EvalCommand {
             // exit, break, continue) should propagate.
             context
                 .shell
-                .run_string(args_concatenated, &source_info, &context.params)
+                .eval_string(args_concatenated, &source_info, &context.params)
                 .await
         } else {
             Ok(ExecutionResult::success())
