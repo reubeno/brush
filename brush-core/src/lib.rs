@@ -74,29 +74,14 @@ pub use variables::{ShellValue, ShellVariable};
 /// Re-export of [`bstr::BString`] for downstream use.
 pub use bstr::{BString, ByteSlice};
 
-#[cfg(unix)]
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-/// Converts an [`OsString`] to a [`bstr::BString`], preserving raw bytes on Unix
-/// (so non-UTF-8 paths/environment values are not corrupted). On non-Unix
-/// platforms a lossy conversion is used as a fallback.
-pub fn os_string_to_bstring(value: std::ffi::OsString) -> bstr::BString {
-    cfg_if::cfg_if! {
-        if #[cfg(unix)] {
-            bstr::BString::new(value.into_vec())
-        } else {
-            bstr::BString::from(value.to_string_lossy().into_owned())
-        }
-    }
+/// Converts an [`OsString`] to a [`BString`], keeping raw bytes where the
+/// platform has them so non-UTF-8 values are not corrupted.
+pub fn os_string_to_bstring(value: std::ffi::OsString) -> BString {
+    sys::env::os_string_into_bytes(value).into()
 }
 
-/// Converts a [`Path`] to a [`bstr::BString`], preserving raw bytes on Unix.
-pub fn path_to_bstring(path: impl AsRef<std::path::Path>) -> bstr::BString {
-    cfg_if::cfg_if! {
-        if #[cfg(unix)] {
-            bstr::BString::new(path.as_ref().as_os_str().as_bytes().to_vec())
-        } else {
-            bstr::BString::from(path.as_ref().to_string_lossy().into_owned())
-        }
-    }
+/// Converts a [`Path`](std::path::Path) to a [`BString`], keeping raw bytes
+/// where the platform has them.
+pub fn path_to_bstring(path: impl AsRef<std::path::Path>) -> BString {
+    sys::fs::path_into_bytes(path.as_ref()).into()
 }

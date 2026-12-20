@@ -144,3 +144,32 @@ pub(crate) fn resolve_executable_path(
 ) -> std::path::PathBuf {
     path
 }
+
+/// Returns the bytes of an OS string, keeping bytes that are not valid UTF-8.
+///
+/// This platform has no raw byte view of an OS string, so the lossy UTF-8
+/// representation is used.
+pub fn os_str_bytes(name: &std::ffi::OsStr) -> std::borrow::Cow<'_, [u8]> {
+    match name.to_str() {
+        Some(name) => std::borrow::Cow::Borrowed(name.as_bytes()),
+        None => std::borrow::Cow::Owned(name.to_string_lossy().into_owned().into_bytes()),
+    }
+}
+
+/// Builds an OS string from bytes, keeping bytes that are not valid UTF-8.
+///
+/// This platform has no raw byte view of an OS string, so the lossy UTF-8
+/// representation is used.
+pub fn os_str_from_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    std::borrow::Cow::Owned(std::ffi::OsString::from(
+        String::from_utf8_lossy(bytes).into_owned(),
+    ))
+}
+
+/// Returns the bytes of a path, keeping bytes that are not valid UTF-8.
+///
+/// This platform has no raw byte view of a path, so the lossy UTF-8
+/// representation is used.
+pub fn path_into_bytes(path: &std::path::Path) -> Vec<u8> {
+    path.to_string_lossy().into_owned().into_bytes()
+}

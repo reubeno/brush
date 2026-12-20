@@ -4,23 +4,6 @@ use crate::{error, regex, sys, trace_categories};
 use bstr::{BStr, BString, ByteSlice};
 use std::{borrow::Cow, collections::VecDeque, path::Path};
 
-/// Returns the raw bytes of an [`OsStr`] file-name component. On Unix this
-/// preserves non-UTF-8 bytes losslessly; on other platforms it falls back to
-/// the lossy UTF-8 representation.
-fn file_name_bytes(name: &std::ffi::OsStr) -> Cow<'_, [u8]> {
-    cfg_if::cfg_if! {
-        if #[cfg(unix)] {
-            use std::os::unix::ffi::OsStrExt;
-            Cow::Borrowed(name.as_bytes())
-        } else {
-            match name.to_str() {
-                Some(name) => Cow::Borrowed(name.as_bytes()),
-                None => Cow::Owned(name.to_string_lossy().into_owned().into_bytes()),
-            }
-        }
-    }
-}
-
 /// Represents a piece of a shell pattern.
 #[derive(Clone, Debug)]
 pub(crate) enum PatternPiece {
@@ -333,13 +316,14 @@ impl Pattern {
                     || subpattern_starts_with_dot;
 
                 let matches_dotfile_policy = |dir_entry: &std::fs::DirEntry| {
-                    !file_name_bytes(&dir_entry.file_name()).starts_with(b".") || allow_dot_files
+                    !sys::fs::os_str_bytes(&dir_entry.file_name()).starts_with(b".")
+                        || allow_dot_files
                 };
 
                 let regex = subpattern.to_regex(true, true)?;
                 let matches_regex = |dir_entry: &std::fs::DirEntry| {
                     let file_name = dir_entry.file_name();
-                    let name = file_name_bytes(&file_name);
+                    let name = sys::fs::os_str_bytes(&file_name);
                     let normalized = normalize_bytes_for_matching(&name);
                     regex.is_match(normalized.as_ref()).unwrap_or(false)
                 };
@@ -1142,15 +1126,23 @@ mod tests {
     /// Two file names that differ only in a byte that is not valid UTF-8 decode
     /// to the same text, but a pattern naming one of the bytes matches only its
     /// own file.
-    #[cfg(unix)]
+    ///
+    /// Skipped where the platform or file system does not keep such names
+    /// (macOS rejects them; Windows has no byte view of a name).
     #[test]
     fn test_glob_tells_non_utf8_file_names_apart() -> Result<()> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
         let scratch = tempfile::tempdir()?;
-        std::fs::write(scratch.path().join(OsStr::from_bytes(b"a\xff.txt")), "")?;
-        std::fs::write(scratch.path().join(OsStr::from_bytes(b"a\xfe.txt")), "")?;
+        for name in [b"a\xff.txt".as_slice(), b"a\xfe.txt"] {
+            let path = scratch.path().join(&*sys::fs::os_str_from_bytes(name));
+            if std::fs::write(&path, "").is_err() {
+                return Ok(());
+            }
+            // If the file system stored something else, there is nothing to test.
+            let stored = sys::fs::os_str_bytes(path.file_name().unwrap());
+            if stored.as_ref() != name {
+                return Ok(());
+            }
+        }
 
         // The `?` makes this a glob, so the directory is actually walked.
         let pattern = Pattern::from(vec![PatternPiece::Pattern(BString::from(

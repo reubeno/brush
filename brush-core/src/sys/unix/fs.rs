@@ -339,6 +339,27 @@ pub(crate) const fn resolve_executable_path(path: PathBuf, _working_dir: &Path) 
     path
 }
 
+/// Returns the bytes of an OS string, keeping bytes that are not valid UTF-8.
+pub fn os_str_bytes(name: &std::ffi::OsStr) -> std::borrow::Cow<'_, [u8]> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    std::borrow::Cow::Borrowed(name.as_bytes())
+}
+
+/// Builds an OS string from bytes, keeping bytes that are not valid UTF-8.
+pub fn os_str_from_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    std::borrow::Cow::Borrowed(std::ffi::OsStr::from_bytes(bytes))
+}
+
+/// Returns the bytes of a path, keeping bytes that are not valid UTF-8.
+pub fn path_into_bytes(path: &std::path::Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    path.as_os_str().as_bytes().to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
