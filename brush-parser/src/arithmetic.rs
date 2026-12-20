@@ -11,7 +11,9 @@ use crate::error;
 /// * `input` - The arithmetic expression to parse, in string form.
 pub fn parse(input: &str) -> Result<ast::ArithmeticExpr, error::WordParseError> {
     thread_local! {
-        static CACHE: cache::Cache<String, ast::ArithmeticExpr> = cache::new();
+        static CACHE: cache::Cache<String, ast::ArithmeticExpr> = cache::new(|input, expr| {
+            input.len() + std::mem::size_of_val(expr)
+        });
     }
     cache::get_or_parse(&CACHE, input.to_owned(), || cacheable_parse(input))
 }

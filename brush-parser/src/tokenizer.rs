@@ -679,7 +679,9 @@ pub fn tokenize_str_with_options(
     options: &TokenizerOptions,
 ) -> Result<Vec<Token>, TokenizerError> {
     thread_local! {
-        static CACHE: cache::Cache<(String, TokenizerOptions), Vec<Token>> = cache::new();
+        static CACHE: cache::Cache<(String, TokenizerOptions), Vec<Token>> = cache::new(
+            |(input, _), tokens| input.len() + tokens.len() * std::mem::size_of::<Token>(),
+        );
     }
     cache::get_or_parse(&CACHE, (input.to_owned(), options.clone()), || {
         uncached_tokenize_str(input, options)

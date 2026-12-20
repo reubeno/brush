@@ -51,7 +51,11 @@ fn parse_string_impl(
 ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
     thread_local! {
         static CACHE: cache::Cache<(String, brush_parser::ParserOptions), brush_parser::ast::Program> =
-            cache::new();
+            cache::new(|(s, _), program| {
+                s.len()
+                    + program.complete_commands.len()
+                        * std::mem::size_of::<brush_parser::ast::CompleteCommand>()
+            });
     }
     cache::get_or_parse(&CACHE, (s.to_owned(), parser_options.clone()), || {
         uncached_parse_string(s, parser_options)

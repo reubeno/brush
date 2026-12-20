@@ -534,7 +534,9 @@ pub fn parse(
 ) -> Result<Vec<WordPieceWithSource>, error::WordParseError> {
     thread_local! {
         static CACHE: cache::Cache<(String, ParserOptions), Vec<WordPieceWithSource>> =
-            cache::new();
+            cache::new(|(word, _), pieces| {
+                word.len() + pieces.len() * std::mem::size_of::<WordPieceWithSource>()
+            });
     }
     cache::get_or_parse(&CACHE, (word.to_owned(), options.clone()), || {
         cacheable_parse(word, options)

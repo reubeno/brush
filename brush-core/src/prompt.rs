@@ -66,7 +66,10 @@ fn parse_prompt(
 ) -> Result<Vec<brush_parser::prompt::PromptPiece>, brush_parser::WordParseError> {
     thread_local! {
         static CACHE: cache::Cache<String, Vec<brush_parser::prompt::PromptPiece>> =
-            cache::new();
+            cache::new(|spec, pieces| {
+                spec.len()
+                    + pieces.len() * std::mem::size_of::<brush_parser::prompt::PromptPiece>()
+            });
     }
     cache::get_or_parse(&CACHE, spec.to_owned(), || {
         brush_parser::prompt::parse(spec)
