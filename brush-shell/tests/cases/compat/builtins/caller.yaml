@@ -115,3 +115,19 @@ cases:
           echo a
           false
           echo done
+
+  - name: "caller gives the line of the command that ran a trap, with eval in or around the trap"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          where() { caller; }
+          trap 'eval where' ERR
+          :
+          false
+          trap 'eval "echo t
+          where"' ERR
+          false
+          trap 'where' ERR
+          eval ':
+          false'
