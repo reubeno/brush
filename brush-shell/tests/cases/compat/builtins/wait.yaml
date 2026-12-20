@@ -166,8 +166,7 @@ cases:
       set -m
       sh -c 'kill -STOP $$; exit 6'
       [ -z "$!" ] && echo "no \$! after a stopped job"
-      (exit 3) & before=$!
-      wait -n %2; echo "wait -n: $?"
+      (exit 3) & before=$!; wait -n %2; echo "wait -n: $?"
       [ "$!" = "$before" ] && echo "same \$! after wait -n"
       sh -c 'kill -STOP $$; exit 7'
       [ "$!" = "$before" ] && echo "same \$! after another stop"
