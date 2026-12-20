@@ -85,6 +85,9 @@ impl JobManager {
     /// Adds a job to the job manager and marks it as the current job;
     /// returns an immutable reference to the job.
     ///
+    /// The old current job becomes the previous job. The new job gets the ID after the highest
+    /// ID of the managed jobs.
+    ///
     /// # Arguments
     ///
     /// * `job` - The job to add.
@@ -94,14 +97,13 @@ impl JobManager {
     )]
     pub fn add_as_current(&mut self, mut job: Job) -> &Job {
         for j in &mut self.jobs {
-            if matches!(j.annotation, JobAnnotation::Current) {
-                j.annotation = JobAnnotation::Previous;
-                break;
-            }
+            j.annotation = match j.annotation {
+                JobAnnotation::Current => JobAnnotation::Previous,
+                JobAnnotation::Previous | JobAnnotation::None => JobAnnotation::None,
+            };
         }
 
-        let id = self.jobs.len() + 1;
-        job.id = id;
+        job.id = self.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
         job.annotation = JobAnnotation::Current;
         self.jobs.push(job);
 
@@ -170,9 +172,9 @@ impl JobManager {
         Ok(self.sweep_completed_jobs())
     }
 
-    /// Waits for the first of the given jobs to complete or stop, and returns its result. A job
-    /// that completes is no longer managed; one that stops stays managed. Returns `None` if no
-    /// managed job has one of the given IDs.
+    /// Waits for the first of the given running jobs to complete or stop, and returns its
+    /// result. A job that completes is no longer managed; one that stops stays managed. Returns
+    /// `None` if no running job has one of the given IDs.
     ///
     /// # Arguments
     ///
@@ -184,7 +186,7 @@ impl JobManager {
         let waits: Vec<_> = self
             .jobs
             .iter_mut()
-            .filter(|job| job_ids.contains(&job.id))
+            .filter(|job| job_ids.contains(&job.id) && matches!(job.state, JobState::Running))
             .map(|job| Box::pin(async move { (job.id, job.wait().await) }))
             .collect();
 
@@ -200,7 +202,7 @@ impl JobManager {
             .iter()
             .position(|job| job.id == job_id && matches!(job.state, JobState::Done))
         {
-            self.jobs.remove(index);
+            self.remove_job(index);
         }
 
         Ok(Some(result))
@@ -213,12 +215,12 @@ impl JobManager {
         let mut i = 0;
         while i != self.jobs.len() {
             if let Some(result) = self.jobs[i].poll_done()? {
-                let job = self.jobs.remove(i);
+                let job = self.remove_job(i);
                 results.push((job, result));
             } else if matches!(self.jobs[i].state, JobState::Done) {
                 // TODO(jobs): This is a workaround to remove jobs that are done but for which we
                 // don't know what happened.
-                results.push((self.jobs.remove(i), Ok(ExecutionResult::success())));
+                results.push((self.remove_job(i), Ok(ExecutionResult::success())));
             } else {
                 i += 1;
             }
@@ -233,13 +235,49 @@ impl JobManager {
         let mut i = 0;
         while i != self.jobs.len() {
             if self.jobs[i].tasks.is_empty() {
-                completed_jobs.push(self.jobs.remove(i));
+                completed_jobs.push(self.remove_job(i));
             } else {
                 i += 1;
             }
         }
 
         completed_jobs
+    }
+
+    fn remove_job(&mut self, index: usize) -> Job {
+        let job = self.jobs.remove(index);
+        self.restore_current_job();
+        self.restore_previous_job();
+        job
+    }
+
+    fn restore_current_job(&mut self) {
+        if self.current_job().is_some() {
+            return;
+        }
+
+        let Some(index) = self
+            .jobs
+            .iter()
+            .position(Job::is_prev)
+            .or_else(|| self.jobs.len().checked_sub(1))
+        else {
+            return;
+        };
+
+        self.jobs[index].annotation = JobAnnotation::Current;
+    }
+
+    fn restore_previous_job(&mut self) {
+        if self.prev_job().is_some() {
+            return;
+        }
+
+        let Some(job) = self.jobs.iter_mut().rev().find(|job| !job.is_current()) else {
+            return;
+        };
+
+        job.annotation = JobAnnotation::Previous;
     }
 }
 
@@ -553,12 +591,110 @@ mod tests {
         job_with_task(futures::future::pending())
     }
 
+    fn stopped_job() -> Job {
+        Job {
+            state: JobState::Stopped,
+            ..running_job()
+        }
+    }
+
     fn finished_job(exit_code: u8) -> Job {
         job_with_task(async move { Ok(Ok(ExecutionExitCode::Custom(exit_code).into())) })
     }
 
     fn job_ids(manager: &JobManager) -> Vec<usize> {
         manager.jobs.iter().map(|job| job.id).collect()
+    }
+
+    fn annotations(manager: &JobManager) -> Vec<String> {
+        manager
+            .jobs
+            .iter()
+            .map(|job| job.annotation.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn add_as_current_leaves_one_previous_job() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(running_job());
+        manager.add_as_current(running_job());
+
+        assert_eq!(annotations(&manager), vec!["", "-", "+"]);
+    }
+
+    #[test]
+    fn add_as_current_gives_a_new_job_the_id_after_the_highest_id() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(4));
+        manager.add_as_current(running_job());
+        futures::executor::block_on(manager.wait_for_first(&[2])).unwrap();
+
+        manager.add_as_current(running_job());
+
+        assert_eq!(job_ids(&manager), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn wait_for_first_skips_a_job_whose_status_was_taken() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(finished_job(7));
+        let taken = futures::executor::block_on(manager.jobs[0].wait()).unwrap();
+
+        let result = futures::executor::block_on(manager.wait_for_first(&[1])).unwrap();
+
+        assert_eq!(u8::from(taken.exit_code), 7);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn wait_for_first_skips_a_stopped_job() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(stopped_job());
+
+        let result = manager.wait_for_first(&[1]).now_or_never();
+
+        assert!(matches!(result, Some(Ok(None))));
+        assert_eq!(job_ids(&manager), vec![1]);
+    }
+
+    #[test]
+    fn removing_the_current_job_makes_the_previous_job_current() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(4));
+
+        futures::executor::block_on(manager.wait_for_first(&[3])).unwrap();
+
+        assert_eq!(annotations(&manager), vec!["-", "+"]);
+    }
+
+    #[test]
+    fn removing_the_previous_job_makes_the_newest_other_job_previous() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(4));
+        manager.add_as_current(running_job());
+
+        futures::executor::block_on(manager.wait_for_first(&[3])).unwrap();
+
+        assert_eq!(annotations(&manager), vec!["", "-", "+"]);
+    }
+
+    #[test]
+    fn poll_makes_the_previous_job_current_when_it_removes_the_current_job() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(running_job());
+        manager.add_as_current(running_job());
+        manager.add_as_current(finished_job(4));
+
+        manager.poll().unwrap();
+
+        assert_eq!(annotations(&manager), vec!["-", "+"]);
     }
 
     #[test]

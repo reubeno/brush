@@ -33,15 +33,16 @@ cases:
       wait
       echo "after wait all"
 
-  - name: "wait -n returns each job's status in turn"
-    known_failure: true # TODO(jobs): the shell drops a finished job, and its status, before the next command, so the second wait -n finds no job
+  - name: "wait -n returns the status of each job that ended before it"
+    known_failure: true # TODO(jobs): the shell drops a finished job, and its status, before the next command, so wait -n finds no job
     stdin: |
-      (exit 0) &
-      (exit 5) &
-      wait -n
-      echo "first done, status: $?"
-      wait -n
-      echo "second done, status: $?"
+      { touch one; exit 4; } &
+      until [ -e one ]; do sleep 0.05; done; sleep 0.2
+      { touch two; exit 5; } &
+      until [ -e two ]; do sleep 0.05; done; sleep 0.2
+      wait -n; echo "first: $?"
+      wait -n; echo "second: $?"
+      rm one two
 
   - name: "Background job failure with wait"
     known_failure: true # TODO(jobs): wait should return job's exit status
@@ -95,6 +96,35 @@ cases:
       touch go; wait -n; echo "next: $?"
       wait -n; echo "none: $?"
       rm go
+
+  - name: "wait -n skips a job that wait already returned"
+    stdin: |
+      (exit 7) & wait %1; wait -n; echo "wait -n: $?"
+
+  - name: "wait -n skips a stopped job"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 6'
+      wait -n %1; echo "wait -n %1: $?"
+      wait -n; echo "wait -n: $?"
+      bg >/dev/null; wait %1; echo "wait %1: $?"
+
+  - name: "a new job gets the number after the highest job number"
+    stdin: |
+      { sleep 0.2; exit 1; } & (exit 2) & { sleep 0.2; exit 3; } & wait -n %2; (exit 4) & wait %4; echo "%4: $?"; wait %3; echo "%3: $?"; wait
+
+  - name: "%- names the job before the current job"
+    stdin: |
+      { sleep 0.2; exit 1; } & { sleep 0.2; exit 2; } & { sleep 0.2; exit 3; } & wait %-; echo "%-: $?"; wait
+
+  - name: "wait -n on the current job makes the previous job current"
+    stdin: |
+      { sleep 0.2; exit 1; } & { sleep 0.2; exit 2; } & (exit 3) & wait -n %3; wait %-; echo "%-: $?"; wait %+; echo "%+: $?"
+
+  - name: "wait -n on the previous job makes the newest other job previous"
+    stdin: |
+      { sleep 0.2; exit 1; } & { sleep 0.2; exit 2; } & (exit 3) & { sleep 0.2; exit 4; } & wait -n %3; wait %-; echo "%-: $?"; wait %+; echo "%+: $?"; wait
 
   - name: "wait takes the process ID of a stopped job"
     ignore_stderr: true
