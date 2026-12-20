@@ -694,7 +694,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                         Ok(ExecutionSpawnResult::StartedTask(task.await))
                     }
                     commands::ShellForCommand::ParentShell(shell) => {
-                        Ok(compound.execute(shell, &params).await?.into())
+                        match compound.execute(shell, &params).await {
+                            Ok(result) => Ok(result.into()),
+                            Err(err) => Err(shell.report_error(&mut params.stderr(shell), err)),
+                        }
                     }
                 }
             }
