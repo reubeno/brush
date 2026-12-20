@@ -156,6 +156,8 @@ cases:
       cat <(emit 1>& >(tr a-z A-Z))
 
   - name: "Output redirects to input process substitutions"
+    # macOS opens /dev/fd/N as a dup of the read end, so bash's writes fail there.
+    incompatible_platforms: ["macos"]
     stdin: |
       emit() { echo out; echo err >&2; }
       emit &> <(:)
