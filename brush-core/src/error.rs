@@ -160,6 +160,10 @@ pub enum ErrorKind {
     #[error("failed to decode utf-8")]
     Utf8Error(#[from] std::str::Utf8Error),
 
+    /// A named redirection's variable can't hold a file descriptor.
+    #[error("{0}: cannot assign fd to variable")]
+    CannotAssignFdToVariable(String),
+
     /// An attempt was made to modify a readonly variable.
     #[error("cannot mutate readonly variable")]
     ReadonlyVariable,

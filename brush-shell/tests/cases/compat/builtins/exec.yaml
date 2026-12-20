@@ -16,6 +16,45 @@ cases:
       exec 3>some-file.txt
       echo "Hello, fd 3!" >&3
 
+  - name: "Exec with named output fds and reuse after close"
+    ignore_stderr: true
+    stdin: |
+      exec 10>fixed.txt
+      exec {out}>output.txt {append}>>output.txt
+      echo "allocated: $out $append"
+      echo first >&"$out"
+      echo second >&"$append"
+      exec {out}>&-
+      (echo closed >&"$out") || echo "closed: $?"
+      exec {next}>&10
+      echo "reused: $next"
+      echo fixed >&"$next"
+      cat output.txt fixed.txt
+
+  - name: "Exec with named input and read-write fds"
+    stdin: |
+      printf 'one\ntwo\n' >input.txt
+      exec {input}<input.txt {copy}<&"$input"
+      read -r one <&"$input"
+      exec {input}<&-
+      read -r two <&"$copy"
+      printf '%s %s\n' "$one" "$two"
+      exec {both}<>both.txt
+      echo writable >&"$both"
+      exec {both}<>both.txt
+      read -r line <&"$both"
+      echo "$line"
+
+  - name: "Exec with named here-document and here-string fds"
+    stdin: |
+      exec {doc}<<EOF
+      document
+      EOF
+      exec {str}<<<string
+      read -r document <&"$doc"
+      read -r string <&"$str"
+      printf '%s %s\n' "$document" "$string"
+
   - name: "Exec with no arguments and redirection of stderr"
     stdin: |
       exec 2>/dev/null

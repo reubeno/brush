@@ -68,6 +68,90 @@ cases:
     stdin: |
       echo hi 4>file.txt >&4
 
+  - name: "Named fd duplication and persistence"
+    stdin: |
+      {f}>&1 echo hello >&$f
+      echo "allocated: $f"
+      echo later >&"$f"
+      {f}>&- :
+      echo still-open >&"$f"
+
+  - name: "Named fd with varredir_close"
+    min_oracle_version: "5.3"
+    ignore_stderr: true
+    stdin: |
+      shopt -s varredir_close
+      echo temporary {f}>&1 >&"$f"
+      echo "allocated: $f"
+      (echo closed >&"$f") || echo "closed: $?"
+      exec {f}>&1
+      echo persistent >&"$f"
+
+  - name: "Named fd is assigned after the command words expand"
+    stdin: |
+      unset f
+      {f}>&1 printf '<%s>\n' "$f"
+      echo "after: ${f-unset}"
+      unset f
+      cmd=
+      $cmd {f}>&1
+      echo "empty command: ${f-unset}"
+
+  - name: "Named fd in a redirection-only command"
+    ignore_stderr: true
+    stdin: |
+      unset f
+      {f}>&1 >&$f
+      echo "status: $? f: ${f-unset}"
+      f=keep
+      {f}>&1 >&"$f"
+      echo "f: $f"
+      f=5 {f}>&1
+      echo "assigned: $f"
+      unset f
+      {f}>&1 x="<$f>"
+      echo "x: $x f: ${f-unset}"
+      (echo leaked >&10) || echo "fd 10 closed"
+
+  - name: "Named fd for external commands and subshells"
+    ignore_stderr: true
+    stdin: |
+      unset f
+      cat /dev/null {f}>&1
+      echo "external: ${f-unset}"
+      command cat /dev/null {f}>&1
+      echo "command external: ${f-unset}"
+      ( echo "inside: $f" ) {f}>&1
+      echo "subshell: ${f-unset}"
+      (echo leaked >&10) || echo "fd 10 closed"
+      : {f}>&1
+      echo "builtin: $f"
+      unset g
+      fn() { echo "in function: $g"; }
+      fn {g}>&1
+      echo "function: $g"
+
+  - name: "Named fd into a readonly variable"
+    ignore_stderr: true
+    stdin: |
+      readonly ro=1
+      exec {ro}>&1
+      echo "status: $? ro: $ro"
+
+  - name: "Named fd inside a block that closes the same fd"
+    stdin: |
+      { {f}>&1 :; echo hi >&$f; } 10>&-
+      echo "status: $?"
+
+  - name: "Named fd requires a contiguous unquoted identifier"
+    stdin: |
+      echo '{f}'>out.txt
+      echo {f} >>out.txt
+      echo {9f}>>out.txt
+      {f}>unused.txt
+      echo "unassigned: ${f-unset}"
+      cat out.txt
+
   - name: "Process substitution: basic"
     ignore_stdout: true # Specific fd-based paths may vary across runs
     stdin: |
