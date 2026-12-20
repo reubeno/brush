@@ -266,8 +266,8 @@ pub fn rfind_path_separator(s: &str) -> Option<usize> {
 /// Splits a string on path separator characters, returning an iterator of components.
 ///
 /// On Windows, both `/` and `\` are used as separators.
-pub fn split_path_for_pattern(s: &str) -> impl Iterator<Item = &str> {
-    s.split(PATH_SEPARATORS)
+pub fn split_path_for_pattern(s: &[u8]) -> impl Iterator<Item = &[u8]> {
+    s.split(|&b| b == b'/' || b == b'\\')
 }
 
 /// Returns the root path for an absolute pattern, if the first component indicates one.
@@ -356,17 +356,17 @@ mod tests {
 
     #[test]
     fn split_path_for_pattern_both_slashes() {
-        let parts: Vec<_> = split_path_for_pattern("a/b/c").collect();
-        assert_eq!(parts, vec!["a", "b", "c"]);
+        let parts: Vec<_> = split_path_for_pattern(b"a/b/c").collect();
+        assert_eq!(parts, [b"a".as_slice(), b"b", b"c"]);
 
-        let parts: Vec<_> = split_path_for_pattern(r"a\b\c").collect();
-        assert_eq!(parts, vec!["a", "b", "c"]);
+        let parts: Vec<_> = split_path_for_pattern(br"a\b\c").collect();
+        assert_eq!(parts, [b"a".as_slice(), b"b", b"c"]);
 
-        let parts: Vec<_> = split_path_for_pattern(r"a/b\c").collect();
-        assert_eq!(parts, vec!["a", "b", "c"]);
+        let parts: Vec<_> = split_path_for_pattern(br"a/b\c").collect();
+        assert_eq!(parts, [b"a".as_slice(), b"b", b"c"]);
 
-        let parts: Vec<_> = split_path_for_pattern("/a/b").collect();
-        assert_eq!(parts, vec!["", "a", "b"]);
+        let parts: Vec<_> = split_path_for_pattern(b"/a/b").collect();
+        assert_eq!(parts, [b"".as_slice(), b"a", b"b"]);
     }
 
     #[test]

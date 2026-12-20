@@ -538,11 +538,9 @@ impl From<ExpansionPiece> for String {
 impl From<ExpansionPiece> for patterns::PatternPiece {
     fn from(piece: ExpansionPiece) -> Self {
         match piece {
-            ExpansionPiece::Unsplittable(s) => Self::Literal(bstring_to_string(s)),
-            ExpansionPiece::Splittable(s) | ExpansionPiece::UnquotedLiteral(s) => {
-                Self::Pattern(bstring_to_string(s))
-            }
-            ExpansionPiece::EmptyListElement { .. } => Self::Literal(String::new()),
+            ExpansionPiece::Unsplittable(s) => Self::Literal(s),
+            ExpansionPiece::Splittable(s) | ExpansionPiece::UnquotedLiteral(s) => Self::Pattern(s),
+            ExpansionPiece::EmptyListElement { .. } => Self::Literal(BString::new(Vec::new())),
         }
     }
 }
@@ -971,7 +969,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .map(patterns::PatternPiece::from)
                     .collect::<Vec<_>>()
             })
-            .intersperse(vec![patterns::PatternPiece::Literal(String::from(" "))])
+            .intersperse(vec![patterns::PatternPiece::Literal(" ".into())])
             .flatten()
             .collect();
 

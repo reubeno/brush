@@ -92,8 +92,8 @@ pub fn rfind_path_separator(s: &str) -> Option<usize> {
 /// Splits a string on path separator characters, returning an iterator of components.
 ///
 /// In the stub implementation, only `/` is used as a separator.
-pub fn split_path_for_pattern(s: &str) -> impl Iterator<Item = &str> {
-    s.split('/')
+pub fn split_path_for_pattern(s: &[u8]) -> impl Iterator<Item = &[u8]> {
+    s.split(|&b| b == b'/')
 }
 
 /// Returns the root path for an absolute pattern, if the first component indicates one.
