@@ -245,6 +245,17 @@ cases:
       printf '[%(%s)T]\n' ''; echo "status $?"
       printf '[%(%s)T]\n' ' 42'; echo "status $?"
 
+  - name: "printf %T with a bad time format prints the spec as text"
+    ignore_stderr: true
+    stdin: |
+      printf '[%(a)b)T]\n' 0; echo "status $?"
+      printf '[%-5(a)b)T %s]\n' x y; echo "status $?"
+      printf '[%(a(b)T]\n'; echo "status $?"
+      printf '[%(abc\n'; echo "status $?"
+      printf '[%(a)'; echo; echo "status $?"
+      printf -v v '[%(a)b)T]'; echo "v=$v status $?"
+      { printf '%(a)b)T %s|' x y 2>&1 >/dev/null; } | grep -c 'warning: .*invalid time format specification'
+
   # Test argument reuse with bash-specific formats
   - name: "printf %q argument reuse"
     stdin: |
