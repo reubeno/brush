@@ -89,8 +89,8 @@ impl FakeSignal {
         Self {}
     }
 
-    pub async fn recv(&self) {
-        futures::future::pending::<()>().await;
+    pub async fn recv(&self) -> Option<()> {
+        futures::future::pending::<Option<()>>().await
     }
 }
 

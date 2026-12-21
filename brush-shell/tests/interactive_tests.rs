@@ -523,25 +523,49 @@ fn report_job_that_stops_again_in_foreground_as_current() -> anyhow::Result<()> 
     let mut session = start_shell_session()?;
     session.expect_prompt()?;
 
-    session.send_line("sh -c 'echo ready-$((1 + 1)); sleep 1071; :'")?;
+    session.send_line("sh -c 'sleep 1071 & echo ready-$((1 + 1)); wait'")?;
     session.expect("ready-2")?;
     session.suspend()?;
     session.expect_prompt()?;
 
-    session.send_line("sh -c 'echo ready-$((1 + 2)); sleep 1072; :'")?;
+    session.send_line("sh -c 'sleep 1072 & echo ready-$((1 + 2)); wait'")?;
     session.expect("ready-3")?;
     session.suspend()?;
     session.expect_prompt()?;
 
     session.send_line("fg %1")?;
-    session.expect("sleep 1071; :")?;
+    session.expect("1071 & echo")?;
     session.suspend()?;
     session
         .expect(expectrl::Regex(r"\[1\]\+\s*Stopped"))
         .context("Notice that job 1 stopped again, as the current job")?;
     session.expect_prompt()?;
 
-    session.send_line("kill -9 %1 %2")?;
+    session.send_line("kill -9 %1")?;
+    session.expect_prompt()?;
+    session.send_line("kill -9 %2")?;
+    session.expect_prompt()?;
+
+    session.exit()?;
+
+    Ok(())
+}
+
+#[test_with::executable(sh, sleep)]
+#[test]
+fn report_background_job_that_stops_before_a_builtin_looks() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+
+    session.send_line("sh -c 'kill -STOP $$; exit 3' & sleep 0.3; wait %9 2>/dev/null")?;
+    session
+        .expect(expectrl::Regex(
+            r"\[1\]\+\s*Stopped\s+sh -c 'kill -STOP \$\$; exit 3'",
+        ))
+        .context("Notice that the background job stopped")?;
+    session.expect_prompt()?;
+
+    session.send_line("kill -9 %1")?;
     session.expect_prompt()?;
 
     session.exit()?;

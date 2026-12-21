@@ -172,16 +172,19 @@ impl WaitCommand {
         &self,
         context: ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, brush_core::Error> {
+        if let Some(exit_code) = self
+            .ids
+            .iter()
+            .find_map(|id| Self::ended_exit_code(&context, id))
+        {
+            return Ok(exit_code.into());
+        }
+
         let mut job_ids = vec![];
-        let mut ended_exit_code = None;
 
         for id in &self.ids {
-            let operand_exit_code = Self::ended_exit_code(&context, id);
             match Operand::resolve(context.shell.jobs_mut(), id) {
                 Operand::Job(job) => job_ids.push(job.id),
-                Operand::NotAChild if operand_exit_code.is_some() => {
-                    ended_exit_code = ended_exit_code.or(operand_exit_code);
-                }
                 Operand::NoSuchJob => {
                     writeln!(
                         context.stderr(),
@@ -213,10 +216,6 @@ impl WaitCommand {
             }
         }
 
-        if let Some(exit_code) = ended_exit_code {
-            return Ok(exit_code.into());
-        }
-
         if self.ids.is_empty() {
             job_ids = context.shell.jobs().jobs.iter().map(|job| job.id).collect();
         }
@@ -225,7 +224,7 @@ impl WaitCommand {
             return Ok(ExecutionExitCode::NotFound.into());
         };
 
-        if let Some(pid) = job.process_ids().last() {
+        if let Some(pid) = job.last_stage_process_id() {
             context
                 .shell
                 .keep_ended_process_status(pid, result.exit_code);

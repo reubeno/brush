@@ -315,6 +315,80 @@ cases:
       set -m
       sh -c 'sleep 0.05; kill -STOP $$; exit 4' >/dev/null 2>&1 & { sleep 0.3; exit 9; } & wait %1 %+; [ $? -gt 128 ] && echo "%+ is the stopped job"; kill -9 %1; wait %2
 
+  - name: "wait -n waits for a stopped job while another job runs"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'p=$$; (sleep .25; kill -CONT "$p") & kill -STOP $$; exit 4' 2>/dev/null
+        sleep .5 & wait -n %1; echo "continued: $?"
+        sh -c 'kill -STOP $$; exit 5' 2>/dev/null
+        sleep .3 & wait -n %3; echo "never continued: $?"; kill -9 %3; wait %3; true
+
+  - name: "wait with no operands waits for a stopped job that another process continues"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'p=$$; (sleep .2; kill -CONT "$p") & kill -STOP $$; sleep .4; echo child' 2>/dev/null
+        sleep .35 & wait >/dev/null; echo parent
+
+  - name: "the job poll keeps the status that wait returned"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 7' 2>/dev/null
+      bg >/dev/null; p=$!; wait "$p"; echo "first: $?"
+      wait "$p"; echo "again: $?"
+
+  - name: "the marks follow the order in which background jobs stopped"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'sleep .25; kill -STOP $$; exit 4' >/dev/null 2>&1 &
+        sh -c 'kill -STOP $$; exit 5' >/dev/null 2>&1 &
+        sleep .5; bg >/dev/null; wait -n; echo "wait -n: $?"; bg >/dev/null; wait %1 %2; true
+
+  - name: "a background job that stops again is a stopped job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; sleep .1; kill -STOP $$; exit 3' >/dev/null 2>&1 &
+        wait %1; bg >/dev/null; sleep .5 & sleep .25; jobs >j.txt; grep -q Stopped j.txt && echo "stopped" || echo "running"
+        bg %1 >/dev/null; wait %1 %2; rm j.txt
+
+  - name: "a job that fg finished is no longer a job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; sleep .1; exit 7' 2>/dev/null; bg >/dev/null; p=$!; fg >/dev/null; wait "$p"; echo "wait PID: $?"
+        sh -c 'kill -STOP $$; sleep .1; exit 7' 2>/dev/null; bg >/dev/null; fg >/dev/null; wait %1; echo "wait %1: $?"
+
+  - name: "the status that wait -n keeps belongs to the last stage of a pipeline"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 3' 2>/dev/null | false; bg >/dev/null; p=$!; wait -n; echo "wait -n: $?"; wait "$p"; echo "first stage: $?"
+
+  - name: "wait -n reports no operand when a kept status answers it"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 5' 2>/dev/null; bg >/dev/null; p=$!; wait -n; wait -n %9 "$p" %8 2>err.txt; echo "wait -n: $?"; [ -s err.txt ] || echo "no messages"; rm err.txt
+
   - name: "wait returns at once for a stopped job"
     ignore_stderr: true
     stdin: |

@@ -122,7 +122,7 @@ impl ChildProcess {
     }
 
     /// Returns whether the process has stopped, consuming its stop status.
-    fn poll_for_stop(&self) -> Result<bool, error::Error> {
+    pub(crate) fn poll_for_stop(&self) -> Result<bool, error::Error> {
         match self.pid {
             Some(pid) => sys::signal::poll_for_stopped_children(pid),
             None => Ok(false),

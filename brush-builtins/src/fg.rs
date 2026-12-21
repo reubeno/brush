@@ -79,18 +79,23 @@ impl FgCommand {
             sys::terminal::move_self_to_foreground()?;
         }
 
-        if stopped {
-            context.shell.jobs_mut().refresh_job_states()?;
-            if let Some(job) = context
-                .shell
-                .jobs()
-                .jobs
-                .iter()
-                .find(|job| job.id == job_id)
-            {
-                // N.B. We use the '\r' to overwrite any ^Z output.
-                writeln!(context.stderr(), "\r{job}")?;
-            }
+        if !stopped {
+            context.shell.jobs_mut().forget_job(job_id);
+            return Ok(result);
+        }
+
+        context.shell.jobs_mut().refresh_job_states()?;
+        let mut stderr = context.stderr();
+        if let Some(job) = context
+            .shell
+            .jobs_mut()
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == job_id)
+        {
+            // N.B. We use the '\r' to overwrite any ^Z output.
+            writeln!(stderr, "\r{job}")?;
+            job.mark_stop_reported();
         }
 
         Ok(result)
