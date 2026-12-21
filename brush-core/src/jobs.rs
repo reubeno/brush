@@ -307,7 +307,7 @@ impl JobManager {
 
     /// Waits for the first of the given jobs to complete; returns its result and the job, which
     /// is then no longer managed. As in bash, while a job runs, a given job whose status `wait`
-    /// already returned is returned first. A job that stops stays managed, and the wait goes on for the
+    /// already returned is returned first, once another job ends or stops. A job that stops stays managed, and the wait goes on for the
     /// others. While one of the given jobs runs, the wait also watches the given stopped jobs,
     /// and waits for one again once it is continued. Returns `None` if none of the given jobs
     /// runs.
@@ -323,11 +323,17 @@ impl JobManager {
             self.refresh_job_states()?;
 
             if self.jobs.iter().any(Job::has_running_tasks)
-                && let Some(index) = self
+                && let Some(job_id) = self
                     .jobs
                     .iter()
-                    .position(|job| job_ids.contains(&job.id) && job.is_done())
+                    .find(|job| job_ids.contains(&job.id) && job.is_done())
+                    .map(|job| job.id)
             {
+                self.wait_for_next_change().await?;
+
+                let Some(index) = self.jobs.iter().position(|job| job.id == job_id) else {
+                    continue;
+                };
                 let job = self.remove_job(index);
                 return Ok(Some((job.exit_code().into(), job)));
             }
@@ -442,8 +448,31 @@ impl JobManager {
 
     fn remove_job(&mut self, index: usize) -> Job {
         let job = self.jobs.remove(index);
-        self.update_marks();
+        if matches!(job.annotation, JobAnnotation::None) {
+            self.update_marks_if_states_changed();
+        } else {
+            self.update_marks();
+        }
         job
+    }
+
+    /// Waits until one of the jobs whose tasks run ends or stops; then brings the states of
+    /// the jobs up to date.
+    async fn wait_for_next_change(&mut self) -> Result<(), error::Error> {
+        if !self.jobs.iter().any(Job::has_running_tasks) {
+            return self.refresh_job_states();
+        }
+
+        let changes: Vec<JobEventFuture<'_>> = self
+            .jobs
+            .iter_mut()
+            .filter(|job| job.has_running_tasks())
+            .map(Job::next_change)
+            .collect();
+        let ((_, result), _, _) = futures::future::select_all(changes).await;
+        result?;
+
+        self.refresh_job_states()
     }
 }
 

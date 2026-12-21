@@ -599,6 +599,38 @@ fn report_background_job_that_stops_again_after_bg() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test_with::executable(sleep)]
+#[test]
+fn interrupt_wait_for_a_background_job() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+
+    session.send_line("sleep 5 & wait -n")?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    session.interrupt()?;
+    session
+        .expect_prompt()
+        .context("Prompt after interrupting wait -n")?;
+    let output = session.exec_output("echo \"status=$?\"")?;
+    assert!(output.contains("status=130"), "unexpected output: {output}");
+
+    session.send_line("wait")?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    session.interrupt()?;
+    session
+        .expect_prompt()
+        .context("Prompt after interrupting wait")?;
+    let output = session.exec_output("echo \"status=$?\"")?;
+    assert!(output.contains("status=130"), "unexpected output: {output}");
+
+    let output = session.exec_output("jobs")?;
+    assert!(output.contains("Running"), "unexpected output: {output}");
+
+    session.exit()?;
+
+    Ok(())
+}
+
 #[test_with::executable(sh, sleep)]
 #[test]
 fn report_background_job_that_stops() -> anyhow::Result<()> {

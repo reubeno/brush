@@ -496,6 +496,39 @@ cases:
         set -m
         sh -c 'kill -STOP $$; exit 4' 2>/dev/null; bg >/dev/null; wait %1; jobs -p; jobs; echo end
 
+  - name: "a negated background pipeline keeps errexit and the ERR trap off"
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -e
+        f() { false; echo reached; }
+        ! f & wait %1 || echo "exit=$?"
+        set +e
+        set -E
+        trap 'echo err' ERR
+        ! false & wait %1 || echo "status=$?"
+
+  - name: "wait -n waits for the next job before it returns a status that wait returned"
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        (exit 3) & (sleep .4; echo child; exit 4) & wait %1; wait -n; echo "parent $?"; wait -n; echo "next $?"
+        (exit 3) & (sleep .4; echo child; exit 4) & wait %1; wait -n %1; echo "parent $?"; wait -n; echo "next $?"
+        (exit 3) & (sleep .4; echo child; exit 4) & (sleep .8; echo late; exit 5) & wait %1; wait -n; echo "first $?"; wait -n; echo "second $?"; wait -n; echo "third $?"
+
+  - name: "removing a job without a mark keeps the current job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; exit 4' 2>/dev/null
+        sh -c 'kill -STOP $$; sleep .5; exit 5' 2>/dev/null
+        sleep .1 & kill -CONT %2; wait -n %3; wait %+; echo "current=$?"; bg %1 >/dev/null; wait %1; echo "first=$?"
+
   - name: "wait returns at once for a stopped job"
     ignore_stderr: true
     stdin: |

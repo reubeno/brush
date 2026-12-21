@@ -319,8 +319,9 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     let mut cloned_shell = shell.clone();
     let mut cloned_params = params.clone();
     let mut cloned_ao_list = ao_list.clone();
-    if cloned_ao_list.additional.is_empty() {
+    if cloned_ao_list.additional.is_empty() && cloned_ao_list.first.bang {
         cloned_ao_list.first.bang = false;
+        cloned_params.suppress_errexit = true;
     }
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.

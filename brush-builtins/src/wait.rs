@@ -77,6 +77,26 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
+        if !context.shell.options().interactive {
+            return self.wait(context).await;
+        }
+
+        let wait = self.wait(context);
+        tokio::pin!(wait);
+
+        tokio::select! {
+            result = &mut wait => result,
+            _ = brush_core::sys::signal::await_ctrl_c() => Ok(ExecutionExitCode::Interrupted.into()),
+        }
+    }
+}
+
+impl WaitCommand {
+    /// Waits as the options and operands say.
+    async fn wait<SE: brush_core::ShellExtensions>(
+        self,
+        context: ExecutionContext<'_, SE>,
+    ) -> Result<ExecutionResult, brush_core::Error> {
         context.shell.jobs_mut().refresh_job_states()?;
 
         if self.wait_for_terminate {
@@ -133,9 +153,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
         Ok(result)
     }
-}
 
-impl WaitCommand {
     /// Returns the exit code that the shell kept for the process that an operand names, if the
     /// operand is a process ID and the shell kept one.
     fn ended_exit_code<SE: brush_core::ShellExtensions>(
