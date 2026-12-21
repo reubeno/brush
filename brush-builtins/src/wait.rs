@@ -72,6 +72,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
+        context.shell.jobs_mut().take_over_stopped_pipelines();
+
         if self.wait_for_terminate {
             return error::unimp("wait -f");
         }

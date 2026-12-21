@@ -519,6 +519,31 @@ fn osc_command_markers_stay_paired_when_preexec_exits() -> anyhow::Result<()> {
 
 #[test_with::executable(sh, sleep)]
 #[test]
+fn report_background_job_that_stops() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+
+    session.send_line("sh -c 'kill -STOP $$; exit 3' &")?;
+    session.send_line("sleep 0.5")?;
+    session
+        .expect(expectrl::Regex(
+            r"\[1\]\+\s*Stopped\s+sh -c 'kill -STOP \$\$; exit 3'",
+        ))
+        .context("Notice that the background job stopped")?;
+    session.send_line("echo done-$((1 + 1))")?;
+    session.expect("done-2")?;
+    session.expect_prompt()?;
+
+    session.send_line("kill -9 %1")?;
+    session.expect_prompt()?;
+
+    session.exit()?;
+
+    Ok(())
+}
+
+#[test_with::executable(sh, sleep)]
+#[test]
 fn suspend_program_while_background_jobs_wait() -> anyhow::Result<()> {
     let mut session = start_shell_session()?;
     session.expect_prompt()?;

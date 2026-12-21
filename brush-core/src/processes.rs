@@ -112,6 +112,15 @@ impl ChildProcess {
         }
     }
 
+    /// Returns whether the process was continued since it was last found stopped, consuming
+    /// that report.
+    pub(crate) fn poll_for_continue(&self) -> Result<bool, error::Error> {
+        match self.pid {
+            Some(pid) => sys::signal::poll_for_continued_child(pid),
+            None => Ok(false),
+        }
+    }
+
     /// Returns whether the process has stopped, consuming its stop status.
     fn poll_for_stop(&self) -> Result<bool, error::Error> {
         match self.pid {

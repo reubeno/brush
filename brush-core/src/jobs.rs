@@ -112,6 +112,14 @@ impl JobTask {
         }
     }
 
+    /// Returns whether the task's process was continued since it was last found stopped.
+    fn poll_for_continue(&self) -> Result<bool, error::Error> {
+        match self {
+            Self::External(process) => process.poll_for_continue(),
+            Self::Internal(_) => Ok(false),
+        }
+    }
+
     /// Polls the task for completion. Returns `Some(result)` if the task has completed,
     /// or `None` if it is still running. The result is the execution result of the task.
     /// Behaves in a best-effort manner; if an internal error occurs during polling,
@@ -265,6 +273,14 @@ impl JobManager {
 
             self.remove_job(index);
             return Ok(Some(result));
+        }
+    }
+
+    /// Has each background job take over the pipeline that it ran, if that pipeline stopped
+    /// and the job has not yet taken it over.
+    pub fn take_over_stopped_pipelines(&mut self) {
+        for job in &mut self.jobs {
+            job.take_over_stopped_pipeline();
         }
     }
 
@@ -628,6 +644,42 @@ impl Job {
         Ok(self.exit_code().into())
     }
 
+    /// For a pipeline that stopped: finds each stopped stage that ended, or that was continued,
+    /// since it stopped. It waits again for a continued stage, until that stage ends or stops
+    /// again, and records the exit code of each stage that ended. Returns whether a stage is
+    /// still stopped; if none is, the job is done.
+    pub(crate) async fn settle_stopped_stages(&mut self) -> Result<bool, error::Error> {
+        let mut index = 0;
+        while index < self.tasks.len() {
+            if let Some(result) = self.tasks[index].poll() {
+                self.tasks.remove(index);
+                self.record_exit_code_of_unfinished_stage(
+                    index,
+                    result.map_or(ExecutionExitCode::GeneralError, |result| result.exit_code),
+                );
+                index = 0;
+                continue;
+            }
+
+            if !self.tasks[index].poll_for_continue()? {
+                index += 1;
+                continue;
+            }
+
+            if let JobTaskWaitResult::Completed(result) = self.tasks[index].wait().await? {
+                self.tasks.remove(index);
+                self.record_exit_code_of_unfinished_stage(index, result.exit_code);
+            }
+            index = 0;
+        }
+
+        if self.tasks.is_empty() {
+            self.state = JobState::Done;
+        }
+
+        Ok(!self.tasks.is_empty())
+    }
+
     /// Takes over the job that the background job's pipeline made when it stopped, if it made
     /// one: the job then has that pipeline's stages, and is stopped. Returns whether it did.
     fn take_over_stopped_pipeline(&mut self) -> bool {
@@ -645,6 +697,27 @@ impl Job {
         self.status_stage = pipeline.status_stage;
         self.state = JobState::Stopped;
         true
+    }
+
+    /// Records the exit code of the stage of the given task, which has ended.
+    ///
+    /// # Arguments
+    ///
+    /// * `task_index` - The index of the task among the job's tasks.
+    /// * `exit_code` - The exit code of the stage.
+    fn record_exit_code_of_unfinished_stage(
+        &mut self,
+        task_index: usize,
+        exit_code: ExecutionExitCode,
+    ) {
+        if let Some(stage_exit_code) = self
+            .stage_exit_codes
+            .iter_mut()
+            .filter(|code| code.is_none())
+            .nth(task_index)
+        {
+            *stage_exit_code = Some(exit_code);
+        }
     }
 
     /// Records the exit code of the first of the job's tasks, which has ended.
@@ -668,7 +741,7 @@ impl Job {
 
     /// Returns the job's exit code: that of the stage of its pipeline that gives the job its
     /// status, or success if there's no such stage.
-    fn exit_code(&self) -> ExecutionExitCode {
+    pub(crate) fn exit_code(&self) -> ExecutionExitCode {
         let mut exit_codes = self.stage_exit_codes.iter().rev().flatten();
         let exit_code = match self.status_stage {
             StatusStage::Last => exit_codes.next(),
@@ -982,6 +1055,45 @@ mod tests {
         );
 
         assert_eq!(job.process_ids().collect::<Vec<_>>(), vec![101, 202, 303]);
+    }
+
+    fn stage_exit_codes(job: &Job) -> Vec<Option<u8>> {
+        job.stage_exit_codes
+            .iter()
+            .map(|exit_code| exit_code.map(u8::from))
+            .collect()
+    }
+
+    #[test]
+    fn settle_stopped_stages_records_the_stages_that_ended_since_the_stop() {
+        let mut job = pipeline_job(
+            [JobStage::Task(task(4)), JobStage::Task(task(0))],
+            StatusStage::LastFailed,
+        );
+
+        let still_stopped = futures::executor::block_on(job.settle_stopped_stages()).unwrap();
+
+        assert!(!still_stopped);
+        assert!(matches!(job.state, JobState::Done));
+        assert_eq!(u8::from(job.exit_code()), 4);
+    }
+
+    #[test]
+    fn settle_stopped_stages_keeps_a_stage_that_is_still_stopped() {
+        let mut job = pipeline_job(
+            [
+                JobStage::Task(JobTask::Internal(tasks::TaskHandle::from_future(
+                    futures::future::pending(),
+                ))),
+                JobStage::Task(task(9)),
+            ],
+            StatusStage::Last,
+        );
+
+        let still_stopped = futures::executor::block_on(job.settle_stopped_stages()).unwrap();
+
+        assert!(still_stopped);
+        assert_eq!(stage_exit_codes(&job), vec![None, Some(9)]);
     }
 
     fn background_job_whose_pipeline_stops(pipeline: Job) -> Job {

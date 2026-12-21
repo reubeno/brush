@@ -278,6 +278,20 @@ impl Execute for ast::CompoundList {
     }
 }
 
+/// Hands the job of a background job's pipeline that stopped to that background job, unless no
+/// stage stays stopped; returns the pipeline's status.
+async fn hand_off_stopped_pipeline(
+    mut job: jobs::Job,
+    slot: jobs::StoppedPipelineSlot,
+) -> Result<ExecutionResult, error::Error> {
+    if !job.settle_stopped_stages().await? {
+        return Ok(job.exit_code().into());
+    }
+
+    slot.put(job);
+    Ok(ExecutionResult::stopped())
+}
+
 /// Starts running a compound command in a subshell of its own.
 ///
 /// Borrowing `shell` for its task spawner inside an `async fn` makes the
@@ -312,6 +326,10 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     // Redirect stdin to null, per spec.
     if let Ok(null) = openfiles::null() {
         cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
+    }
+
+    if shell.options().enable_job_control && !shell.is_subshell() {
+        cloned_params.process_group_policy = ProcessGroupPolicy::NewProcessGroup;
     }
 
     let stopped_pipeline_slot = jobs::StoppedPipelineSlot::default();
@@ -617,9 +635,10 @@ async fn wait_for_pipeline_processes_and_update_status(
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
+    let waits_for_each_stage = stopped_pipeline_slot.is_some();
     while let Some(child) = process_spawn_results.pop_front() {
         let process_id = child.process_id();
-        let wait_result = if stopped {
+        let wait_result = if stopped && !waits_for_each_stage {
             child.poll().await?
         } else {
             child.wait().await?
@@ -686,8 +705,7 @@ async fn wait_for_pipeline_processes_and_update_status(
     );
 
     if let Some(slot) = stopped_pipeline_slot {
-        slot.put(job);
-        return Ok(result);
+        return hand_off_stopped_pipeline(job, slot).await;
     }
 
     let job = shell.jobs_mut().add_as_current(job);

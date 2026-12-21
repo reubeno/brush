@@ -191,6 +191,21 @@ pub(crate) fn poll_for_stopped_child(pid: sys::process::ProcessId) -> Result<boo
     }
 }
 
+/// Returns whether the given child process was continued since that was last reported,
+/// consuming that report. Doesn't reap the child if it has exited.
+///
+/// # Arguments
+///
+/// * `pid` - The child's process ID.
+pub(crate) fn poll_for_continued_child(pid: sys::process::ProcessId) -> Result<bool, error::Error> {
+    let flags = nix::sys::wait::WaitPidFlag::WCONTINUED | nix::sys::wait::WaitPidFlag::WNOHANG;
+    match waitid_one(pid, flags) {
+        Ok(nix::sys::wait::WaitStatus::Continued(..)) => Ok(true),
+        Ok(_) | Err(nix::errno::Errno::ECHILD) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[cfg(not(any(target_os = "netbsd", target_os = "openbsd")))]
 fn waitid_for(
     pid: sys::process::ProcessId,

@@ -41,6 +41,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for JobsCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
+        context.shell.jobs_mut().take_over_stopped_pipelines();
+
         if self.also_show_pids {
             return error::unimp("jobs -l");
         }
