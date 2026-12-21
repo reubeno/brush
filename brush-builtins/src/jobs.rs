@@ -68,6 +68,9 @@ impl JobsCommand {
         context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
         job: &jobs::Job,
     ) -> Result<(), brush_core::Error> {
+        if matches!(job.state, jobs::JobState::Done) {
+            return Ok(());
+        }
         if self.running_jobs_only && !matches!(job.state, jobs::JobState::Running) {
             return Ok(());
         }

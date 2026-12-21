@@ -318,7 +318,10 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     // Clone the inputs.
     let mut cloned_shell = shell.clone();
     let mut cloned_params = params.clone();
-    let cloned_ao_list = ao_list.clone();
+    let mut cloned_ao_list = ao_list.clone();
+    if cloned_ao_list.additional.is_empty() {
+        cloned_ao_list.first.bang = false;
+    }
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
     cloned_shell.options_mut().interactive = false;
@@ -333,7 +336,7 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     }
 
     let stopped_pipeline_slot = jobs::StoppedPipelineSlot::default();
-    if ao_list.additional.is_empty() && !ao_list.first.bang {
+    if cloned_ao_list.additional.is_empty() {
         cloned_params.stopped_pipeline_slot = Some(stopped_pipeline_slot.clone());
     }
 

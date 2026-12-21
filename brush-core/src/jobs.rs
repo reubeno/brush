@@ -258,7 +258,8 @@ impl JobManager {
 
         match remainder {
             "" | "%" | "+" => self.current_job_mut(),
-            "-" => self.prev_job_mut(),
+            "-" if self.prev_job().is_some() => self.prev_job_mut(),
+            "-" => self.current_job_mut(),
             s if s.chars().all(char::is_numeric) => {
                 let id = s.parse::<usize>().ok()?;
                 self.jobs.iter_mut().find(|j| j.id == id)
@@ -368,7 +369,7 @@ impl JobManager {
                 continue;
             };
 
-            self.update_marks_if_states_changed();
+            self.refresh_job_states()?;
 
             let Some(index) = self
                 .jobs
@@ -533,6 +534,9 @@ pub struct Job {
 
     /// Whether the shell reported the job's last stop to the user.
     stop_reported: bool,
+
+    /// The error of a task that a refresh found failed, for the next poll or wait to give.
+    task_error: Option<error::Error>,
 }
 
 impl Display for Job {
@@ -645,6 +649,7 @@ impl Job {
             stopped_at,
             state_changed: false,
             stop_reported: true,
+            task_error: None,
         }
     }
 
@@ -716,6 +721,10 @@ impl Job {
 
         self.state = JobState::Done;
 
+        if let Some(error) = self.task_error.take() {
+            return Ok(Some(Err(error)));
+        }
+
         Ok(result.map(|result| result.map(|_| self.exit_code().into())))
     }
 
@@ -731,6 +740,10 @@ impl Job {
         }
 
         self.state = JobState::Done;
+
+        if let Some(error) = self.task_error.take() {
+            return Err(error);
+        }
 
         Ok(self.exit_code().into())
     }
@@ -770,11 +783,7 @@ impl Job {
         let mut index = 0;
         while index < self.tasks.len() {
             if let Some(result) = self.tasks[index].task.poll() {
-                self.tasks.remove(index);
-                self.record_exit_code_of_unfinished_stage(
-                    index,
-                    result.map_or(ExecutionExitCode::GeneralError, |result| result.exit_code),
-                );
+                self.take_ended_task(index, result);
                 index = 0;
                 continue;
             }
@@ -871,11 +880,7 @@ impl Job {
         let mut index = 0;
         while index < self.tasks.len() {
             if let Some(result) = self.tasks[index].task.poll() {
-                self.tasks.remove(index);
-                self.record_exit_code_of_unfinished_stage(
-                    index,
-                    result.map_or(ExecutionExitCode::GeneralError, |result| result.exit_code),
-                );
+                self.take_ended_task(index, result);
                 continue;
             }
 
@@ -956,6 +961,25 @@ impl Job {
     /// above a running one, and a more recently stopped job, or else a newer job, ranks higher.
     const fn mark_rank(&self) -> (Option<std::time::Instant>, usize) {
         (self.stopped_at, self.id)
+    }
+
+    /// Removes a task that a poll found ended, and records the exit code of its stage; keeps
+    /// the error of a task that failed.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - The index of the task among the job's tasks.
+    /// * `result` - The result of the task.
+    fn take_ended_task(&mut self, index: usize, result: Result<ExecutionResult, error::Error>) {
+        self.tasks.remove(index);
+        let exit_code = match result {
+            Ok(result) => result.exit_code,
+            Err(error) => {
+                self.task_error = Some(error);
+                ExecutionExitCode::GeneralError
+            }
+        };
+        self.record_exit_code_of_unfinished_stage(index, exit_code);
     }
 
     /// Records the exit code of the stage of the given task, which has ended.
@@ -1421,6 +1445,19 @@ mod tests {
         assert!(job.poll_done().unwrap().is_none());
 
         assert!(matches!(job.state, JobState::Stopped));
+    }
+
+    #[test]
+    fn poll_returns_the_error_of_a_task() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(job_with_task(async {
+            Ok(Err(error::ErrorKind::FailedToSendSignal.into()))
+        }));
+
+        let results = manager.poll().unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].1.is_err());
     }
 
     #[test]

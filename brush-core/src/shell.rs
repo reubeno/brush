@@ -437,6 +437,10 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// `wait` returned, which the job manager then no longer manages, so that `wait PID` can
     /// give it again.
     pub(crate) fn add_job(&mut self, job: jobs::Job) -> &jobs::Job {
+        if let Err(error) = self.jobs.refresh_job_states() {
+            tracing::debug!(target: crate::trace_categories::JOBS, "failed to refresh the job states: {error}");
+        }
+
         let statuses: Vec<_> = self
             .jobs
             .jobs
