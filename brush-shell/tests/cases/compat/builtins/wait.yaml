@@ -33,15 +33,34 @@ cases:
       wait
       echo "after wait all"
 
-  - name: "wait -n not implemented"
-    known_failure: true # TODO(builtins): wait -n not implemented
+  - name: "wait -n returns the status of the first job that ends"
+    stdin: |
+      { sleep 0.3; exit 3; } & { sleep 0.1; exit 5; } & wait -n; echo "first: $?"; wait -n; echo "second: $?"; wait -n; echo "third: $?"
+
+  - name: "wait -n with job specs waits only for the named jobs"
+    stdin: |
+      { sleep 0.1; exit 3; } & { sleep 0.3; exit 4; } & { sleep 0.2; exit 5; } & wait -n %2 %3; echo "first: $?"; wait -n %2; echo "second: $?"; wait -n %1; echo "third: $?"
+
+  - name: "wait -n in a loop returns each job once"
+    stdin: |
+      for i in 1 2 3; do { sleep "0.$i"; exit "$i"; } & done; for i in 1 2 3; do wait -n; echo "got: $?"; done; wait -n; echo "after: $?"
+
+  - name: "wait -n with no jobs returns 127"
+    stdin: |
+      wait -n
+      echo "status: $?"
+
+  - name: "wait -n returns the status of each job that ended before its line"
+    known_failure: true # TODO(jobs): brush drops a job that ended before the next line, as in "wait %job for a job that already finished"
     stdin: |
       (exit 0) &
+      sleep 0.1
       (exit 5) &
+      sleep 0.1
       wait -n
-      echo "first done, status: $?"
+      echo "first: $?"
       wait -n
-      echo "second done, status: $?"
+      echo "second: $?"
 
   - name: "Background job failure with wait"
     known_failure: true # TODO(jobs): wait should return job's exit status

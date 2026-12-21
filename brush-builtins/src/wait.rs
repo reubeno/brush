@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use brush_core::{ExecutionExitCode, ExecutionResult, builtins, error};
+use brush_core::{ExecutionExitCode, ExecutionResult, builtins, error, jobs};
 
 /// Wait for jobs to terminate.
 #[derive(winnow_args::Args)]
@@ -26,6 +26,47 @@ pub(crate) struct WaitCommand {
 
 brush_winnow_args_adapter::impl_parse_args!(WaitCommand);
 
+impl WaitCommand {
+    async fn wait_for_first<SE: brush_core::ShellExtensions>(
+        &self,
+        context: brush_core::ExecutionContext<'_, SE>,
+    ) -> Result<ExecutionResult, brush_core::Error> {
+        let mut job_ids = Vec::with_capacity(self.ids.len());
+        for id in &self.ids {
+            if !id.starts_with('%') {
+                return error::unimp("wait with process IDs");
+            }
+            if let Some(job) = context.shell.jobs_mut().resolve_job_spec(id) {
+                job_ids.push(job.id);
+            } else {
+                writeln!(
+                    context.stderr(),
+                    "{}: no such job: {}",
+                    context.command_name,
+                    id
+                )?;
+            }
+        }
+
+        let waits: Vec<_> = context
+            .shell
+            .jobs_mut()
+            .jobs
+            .iter_mut()
+            .filter(|job| matches!(job.state, jobs::JobState::Running))
+            .filter(|job| self.ids.is_empty() || job_ids.contains(&job.id))
+            .map(|job| Box::pin(job.wait()))
+            .collect();
+
+        if waits.is_empty() {
+            return Ok(ExecutionExitCode::NotFound.into());
+        }
+
+        let (result, _, _) = futures::future::select_all(waits).await;
+        Ok(result?.exit_code.into())
+    }
+}
+
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
     type Error = brush_core::Error;
 
@@ -36,11 +77,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         if self.wait_for_terminate {
             return error::unimp("wait -f");
         }
-        if self.wait_for_first_or_next {
-            return error::unimp("wait -n");
-        }
         if self.variable_to_receive_id.is_some() {
             return error::unimp("wait -p");
+        }
+        if self.wait_for_first_or_next {
+            return self.wait_for_first(context).await;
         }
 
         let mut result = ExecutionResult::success();
