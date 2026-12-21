@@ -537,7 +537,7 @@ impl Job {
 
         self.state = JobState::Done;
 
-        Ok(result)
+        Ok(result.map(|result| result.map(|_| self.exit_code().into())))
     }
 
     /// Waits for the job to complete or stop. Returns at once for a job that is already stopped.
@@ -842,6 +842,49 @@ mod tests {
         end_last.send(()).unwrap();
 
         assert_eq!(wait_for_exit_code(&mut job), 4);
+    }
+
+    fn poll_for_exit_code(job: &mut Job) -> Option<u8> {
+        let result = job.poll_done().unwrap()?;
+        Some(u8::from(result.unwrap().exit_code))
+    }
+
+    #[test]
+    fn poll_done_returns_the_status_of_a_last_stage_that_ended_before_the_job_was_made() {
+        let mut job = pipeline_job(
+            [JobStage::Task(task(4)), JobStage::Ended(9.into())],
+            StatusStage::Last,
+        );
+
+        assert_eq!(poll_for_exit_code(&mut job), Some(9));
+    }
+
+    #[test]
+    fn poll_done_counts_a_failed_stage_that_ended_before_the_job_was_made_with_pipefail() {
+        let mut job = pipeline_job(
+            [JobStage::Ended(4.into()), JobStage::Task(task(0))],
+            StatusStage::LastFailed,
+        );
+
+        assert_eq!(poll_for_exit_code(&mut job), Some(4));
+    }
+
+    #[test]
+    fn poll_returns_the_status_of_a_pipeline_that_has_completed() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(pipeline_job(
+            [JobStage::Ended(4.into()), JobStage::Task(task(0))],
+            StatusStage::LastFailed,
+        ));
+
+        let exit_codes: Vec<u8> = manager
+            .poll()
+            .unwrap()
+            .into_iter()
+            .map(|(_, result)| u8::from(result.unwrap().exit_code))
+            .collect();
+
+        assert_eq!(exit_codes, vec![4]);
     }
 
     fn job_ids(manager: &JobManager) -> Vec<usize> {
