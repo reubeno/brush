@@ -4,6 +4,7 @@ use utf8_chars::BufReadCharsExt;
 
 use crate::{SourcePosition, SourceSpan};
 
+mod case_pattern;
 mod char_reader;
 use char_reader::CharReader;
 
@@ -335,6 +336,8 @@ struct ExpansionFrame {
     /// arithmetic expansion's contents, `<<` is always a shift; see
     /// [`NestedExpansion::is_arithmetic`].)
     arithmetic_command_parens: usize,
+    /// Counts a case pattern's implicit opener inside command substitutions.
+    case_position: case_pattern::Position,
 }
 
 impl ExpansionFrame {
@@ -509,6 +512,23 @@ impl TokenParseState {
                 reason,
                 token: None,
             }));
+        }
+
+        // Observe tokens at their source position, before a pending here-document
+        // can hold them back or deliver them out of order. Tags and bodies are data.
+        let frame = &mut cross_token_state.frame;
+        if frame.expansion == Some(NestedExpansion::CommandSubstitution)
+            && frame.arithmetic_command_parens == 0
+            && matches!(
+                frame.here_state,
+                HereState::None | HereState::NextLineIsHereDoc
+            )
+        {
+            frame.case_position.observe(
+                self.current_token(),
+                self.token_is_operator,
+                &mut frame.closers_needed,
+            );
         }
 
         let current_here_state = std::mem::take(&mut cross_token_state.frame.here_state);
@@ -2492,6 +2512,115 @@ HERE2
             "echo “é”"
         );
         Ok(())
+    }
+
+    /// Both the outer tokenizer and word expansion must agree on the byte after
+    /// the substitution. The suffix catches a lost or extra closing parenthesis.
+    fn check_substitution(body: &str) -> Result<()> {
+        use crate::word::{WordPiece, WordPieceWithSource};
+
+        let opts = crate::ParserOptions::default();
+        let input = format!("$({body})tail");
+        let tokens = uncached_tokenize_str(&input, &opts.tokenizer_options())?;
+        assert_eq!(tokens.len(), 1, "{input}");
+        assert_eq!(tokens[0].location().end.byte_offset, input.len(), "{input}");
+        let pieces = crate::word::parse(&input, &opts)?;
+        assert_matches!(
+            pieces.as_slice(),
+            [WordPieceWithSource { piece: WordPiece::CommandSubstitution(command), .. },
+             WordPieceWithSource { piece: WordPiece::Text(suffix), .. }]
+             if command == body && suffix == "tail"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn case_pattern_boundaries() -> Result<()> {
+        for body in [
+            "case x in x) echo yes;; *) echo no;; esac",
+            "  case  in  in  in) echo in;;  esac",
+            "case case in case|other) echo esac;; esac",
+            "case x in  esac",
+            "case x in x) ;; (y) :;; *) :; esac",
+            "case x in (x) echo x;& y) echo y;;& *) :;; esac",
+            "case x in\n# )\n x) printf '%s' ')'\n ;;\n esac",
+            "case é in é|ß) printf ok;; esac",
+            "case x
+in
+  x) :;;
+ esac",
+            "case x in x) echo ok; esac",
+            "while false; do case x in x) :;; esac; done",
+            "case x in x) :;; (esac) echo literal;; esac",
+            "echo $(case x in x) echo hi;; esac)",
+            r#"case "$x" in ")"|\)) :;; @(a|b)) :;; esac"#,
+            "case x in x) echo $(echo inner);; esac; printf done",
+            "case $(echo x) in $(echo x)) :;; esac",
+            "case x in x) case y in y) :;; esac;; *) :;; esac",
+            " (case x in x) (echo ok);; esac) ",
+            " (case x in (x) echo ok;; esac) ",
+            "if true; then case a in a) :;; esac; fi",
+            "true && case x in x) :;; esac | cat",
+            "{ case x in x) :;; esac; }",
+            "case x in x) cat <<EOF\n) ;; esac\nEOF\n;; *) :;; esac",
+        ] {
+            check_substitution(body)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_keywords_as_data() -> Result<()> {
+        for body in [
+            "echo case in",
+            "printf '%s' case x in",
+            "printf '%s' 'case x in' ';;' esac",
+            "echo $(echo case x in)",
+            "items=(case x in); echo ok",
+            "for v in case x in; do echo $v; done",
+            "cat <<EOF\ncase\nEOF\necho in",
+            "cat <<case\n)\ncase\necho in",
+            "echo ${case:-in value} $((case + in + (3)))",
+            "items=(
+case x in
+); echo ok",
+            "for ((i=0;;i++)); do echo ok; break; done",
+            "[[ case == case && in == in ]]; echo ok",
+            "case x in x) echo 'esac' case in;; esac",
+            "case x in x) echo case x in;; esac",
+        ] {
+            check_substitution(body)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_substitution_in_shell_modes() -> Result<()> {
+        let input = r#"v=$(case "$x" in x) echo yes;; *) echo no;; esac); echo "$v""#;
+        for sh in [false, true] {
+            let opts = crate::ParserOptions {
+                sh_mode: sh,
+                posix_mode: sh,
+                enable_extended_globbing: !sh,
+                ..Default::default()
+            };
+            let tokens = uncached_tokenize_str(input, &opts.tokenizer_options())?;
+            assert_eq!(tokens.len(), 4);
+            assert_eq!(tokens[1].to_str(), ";");
+            crate::parse_tokens(&tokens, &opts)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_pattern_does_not_complete_unclosed_substitution() {
+        for input in [
+            "$(case x in x)",
+            "$(case x in x) :;; esac",
+            "$(case x in (x)",
+        ] {
+            assert!(tokenize_str(input).is_err(), "{input}");
+        }
     }
 
     #[test]
