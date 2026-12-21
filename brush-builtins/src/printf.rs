@@ -44,11 +44,14 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
         // and in its exit code, then formats it as 0 and carries on; the
         // exit code is how we return 1 for it, as bash does.
         uucore::error::set_exit_code(0);
+        let clock = Clock {
+            started: epoch_seconds(context.shell.started()),
+        };
 
         if let Some(variable_name) = self.output_variables.last() {
             // Format to a u8 vector.
             let mut result: Vec<u8> = vec![];
-            format(self.format_and_args.as_slice(), &mut result)?;
+            format(self.format_and_args.as_slice(), &clock, &mut result)?;
 
             // Convert to a string.
             let result_str = String::from_utf8(result).map_err(|_| {
@@ -64,7 +67,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             )
             .await?;
         } else {
-            format(self.format_and_args.as_slice(), context.stdout())?;
+            format(self.format_and_args.as_slice(), &clock, context.stdout())?;
             context.stdout().flush()?;
         }
 
@@ -90,10 +93,14 @@ fn valid_output_variable(name: &str, options: &brush_parser::ParserOptions) -> b
     }
 }
 
-fn format(format_and_args: &[String], writer: impl Write) -> Result<(), brush_core::Error> {
+fn format(
+    format_and_args: &[String],
+    clock: &Clock,
+    writer: impl Write,
+) -> Result<(), brush_core::Error> {
     match format_and_args {
         // Handle format string with arguments using uucore
-        [fmt, args @ ..] => format_via_uucore(fmt, args.iter(), writer),
+        [fmt, args @ ..] => format_via_uucore(fmt, args.iter(), clock, writer),
         // Handle case with no format string (we shouldn't be able to get here since parsing
         // fails when the format string is missing)
         [] => Err(ErrorKind::PrintfInvalidUsage("missing operand".into()).into()),
@@ -103,6 +110,7 @@ fn format(format_and_args: &[String], writer: impl Write) -> Result<(), brush_co
 fn format_via_uucore(
     format_string: &str,
     args: impl Iterator<Item = impl Into<OsString>>,
+    clock: &Clock,
     mut writer: impl Write,
 ) -> Result<(), brush_core::Error> {
     // Convert string arguments to FormatArgument::Unparsed
@@ -120,15 +128,25 @@ fn format_via_uucore(
     // doesn't, then we must only run through it once -- even when extra arguments are provided --
     // since otherwise we'd loop forever waiting for arguments that will never be consumed. This
     // matches the behavior of other shells, which print such a format string exactly once.
-    let format_consumes_args = format_items
-        .iter()
-        .any(|(item, _)| matches!(item, format::FormatItem::Spec(_)));
+    let format_consumes_args = format_items.iter().any(|item| {
+        matches!(
+            item,
+            Item::Format(format::FormatItem::Spec(_), _) | Item::Time(_)
+        )
+    });
 
     // Keep going until we've exhausted all format arguments. Also make sure to run at least once
     // even if there's no format arguments.
     while format_args.is_empty() || !format_args_wrapper.is_exhausted() {
         // Process all format items, in order. We'll bail when we're told to stop.
-        for (item, backslash_quote) in &format_items {
+        for item in &format_items {
+            let (item, backslash_quote) = match item {
+                Item::Format(item, backslash_quote) => (item, backslash_quote),
+                Item::Time(spec) => {
+                    write_time(spec, &mut format_args_wrapper, clock, &mut writer)?;
+                    continue;
+                }
+            };
             if let (format::FormatItem::Spec(format::Spec::QuotedString { position }), true) =
                 (item, *backslash_quote)
             {
@@ -183,15 +201,139 @@ fn quote_printf_q(s: &str) -> String {
     escape::quote(s, &options).into_owned()
 }
 
-type ParsedFormatItem = (format::FormatItem<format::EscapedChar>, bool);
+/// A format item: one that uucore writes, with whether a `%q` gets bash's quoting, or a
+/// `%(format)T`.
+enum Item {
+    Format(format::FormatItem<format::EscapedChar>, bool),
+    Time(TimeSpec),
+}
 
-fn parse_format_string(format_string: &str) -> Result<Vec<ParsedFormatItem>, brush_core::Error> {
+/// A `%[flags][width][.precision](format)T` spec: a time in seconds since the epoch, with
+/// a `strftime`-style format. A width or a precision of `None` is a `*`.
+struct TimeSpec {
+    left: bool,
+    width: Option<i64>,
+    precision: Option<i64>,
+    format: String,
+}
+
+/// What a `%(format)T` spec needs from the shell: the time that it started, for the
+/// argument `-2`.
+#[derive(Default)]
+struct Clock {
+    started: i64,
+}
+
+fn epoch_seconds(time: std::time::SystemTime) -> i64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+fn parse_format_string(format_string: &str) -> Result<Vec<Item>, brush_core::Error> {
+    let mut items = vec![];
+    let mut rest = format_string;
+    while let Some((before, time, after)) = split_time_spec(rest) {
+        items.extend(parse_uucore_items(before)?);
+        items.push(Item::Time(time));
+        rest = after;
+    }
+    items.extend(parse_uucore_items(rest)?);
+    Ok(items)
+}
+
+/// Finds the first `%[flags][width][.precision](format)T` of a format. Returns the text
+/// before it, its spec, and the text after it. A `%%` is plain text.
+fn split_time_spec(text: &str) -> Option<(&str, TimeSpec, &str)> {
+    let mut start = 0;
+    while let Some(offset) = text.get(start..)?.find('%') {
+        let after = start + offset + 1;
+        let tail = text.get(after..)?;
+        if tail.starts_with('%') {
+            start = after + 1;
+            continue;
+        }
+        if let Some((time, length)) = time_spec(tail) {
+            return Some((text.get(..after - 1)?, time, text.get(after + length..)?));
+        }
+        start = after;
+    }
+    None
+}
+
+/// Parses `[flags][width][.precision](format)T`, the text after a `%`. Returns the spec and
+/// the length of the text that it takes. The format ends at the first `)`.
+fn time_spec(text: &str) -> Option<(TimeSpec, usize)> {
+    let (modifiers, rest) = text.split_at(text.find('(')?);
+    let close = rest.find(")T")?;
+    let format = rest.get(1..close)?;
+    if format.contains(')') {
+        return None;
+    }
+    let (flags, counts) = modifiers.split_at(
+        modifiers
+            .find(|c| !"-+ #0".contains(c))
+            .unwrap_or(modifiers.len()),
+    );
+    let (width, precision) = counts
+        .split_once('.')
+        .map_or((counts, None), |(w, p)| (w, Some(p)));
+    let count = |t: &str| match t {
+        "*" => Some(None),
+        "" => Some(Some(0)),
+        _ => t.parse().ok().map(Some),
+    };
+    let spec = TimeSpec {
+        left: flags.contains('-'),
+        width: count(width)?,
+        precision: precision.map_or(Some(Some(-1)), count)?,
+        format: format.to_owned(),
+    };
+    Some((spec, text.len() - rest.len() + close + 2))
+}
+
+/// Writes the time of a `%(format)T` spec, as bash does. No argument and `-1` are now, and
+/// `-2` is the time that the shell started. A time outside the range of dates writes
+/// nothing.
+fn write_time(
+    spec: &TimeSpec,
+    args: &mut format::FormatArguments<'_>,
+    clock: &Clock,
+    mut writer: impl Write,
+) -> Result<(), brush_core::Error> {
+    let Ok(format::Spec::QuotedString { position: next }) = format::Spec::parse(&mut &b"q"[..])
+    else {
+        return Ok(());
+    };
+    let width = spec.width.unwrap_or_else(|| args.next_i64(next));
+    let precision = spec.precision.unwrap_or_else(|| args.next_i64(next));
+    let seconds = match args.peek_arg().map(|_| args.next_i64(next)) {
+        None | Some(-1) => epoch_seconds(std::time::SystemTime::now()),
+        Some(-2) => clock.started,
+        Some(seconds) => seconds,
+    };
+    let text = brush_core::timing::format_epoch(seconds, &spec.format).unwrap_or_default();
+    let text: String = text
+        .chars()
+        .take(usize::try_from(precision).unwrap_or(usize::MAX))
+        .collect();
+    let fill = usize::try_from(width.unsigned_abs()).map_or(0, |w| w.saturating_sub(text.len()));
+    if spec.left || width < 0 {
+        write!(writer, "{text}{}", " ".repeat(fill))?;
+    } else {
+        write!(writer, "{}{text}", " ".repeat(fill))?;
+    }
+    Ok(())
+}
+
+fn parse_uucore_items(format_string: &str) -> Result<Vec<Item>, brush_core::Error> {
     let format_items: Result<Vec<_>, _> = format::parse_spec_and_escape(format_string.as_bytes())
         .map(|result| match result {
             Ok(item @ format::FormatItem::Spec(format::Spec::QuotedString { .. })) => {
-                Ok((item, true))
+                Ok(Item::Format(item, true))
             }
-            Ok(item) => Ok((item, false)),
+            Ok(item) => Ok(Item::Format(item, false)),
             // Fixed q/Q modifiers are deliberately ignored; dynamic modifiers remain unsupported
             // until uucore exposes quoted-string metadata.
             Err(format::FormatError::SpecError(spec, span))
@@ -203,7 +345,7 @@ fn parse_format_string(format_string: &str) -> Result<Vec<ParsedFormatItem>, bru
                 let item = format::Spec::parse(&mut bare_q)
                     .map(format::FormatItem::Spec)
                     .map_err(|spec| format::FormatError::SpecError(spec.to_vec(), span))?;
-                Ok((item, !spec.contains(&b'#')))
+                Ok(Item::Format(item, !spec.contains(&b'#')))
             }
             Err(error) => Err(error),
         })
@@ -227,7 +369,7 @@ mod tests {
         args: impl Iterator<Item = impl Into<OsString>>,
     ) -> Result<String> {
         let mut result = vec![];
-        format_via_uucore(format_string, args, &mut result)?;
+        format_via_uucore(format_string, args, &Clock::default(), &mut result)?;
 
         Ok(String::from_utf8(result)?)
     }
@@ -246,6 +388,26 @@ mod tests {
 
         assert_eq!(sprintf_via_uucore("xyz", empty.iter())?, "xyz");
         assert_eq!(sprintf_via_uucore("%s|", empty.iter())?, "|");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_sprintf_time() -> Result<()> {
+        let clock = Clock { started: 86_400 };
+        let mut result = vec![];
+        format_via_uucore("%(%s)T|", ["0", "-2"].iter(), &clock, &mut result)?;
+        assert_eq!(String::from_utf8(result)?, "0|86400|");
+        assert_eq!(
+            sprintf_via_uucore(
+                "[%-4(%s)T][%.1(%s)T][%*(%s)T]",
+                ["7", "42", "3", "7"].iter()
+            )?,
+            "[7   ][4][  7]"
+        );
+        let empty: [&str; 0] = [];
+        assert_eq!(sprintf_via_uucore("%%(%%)T", empty.iter())?, "%(%)T");
+        assert!(sprintf_via_uucore("%(a)b)T", ["0"].iter()).is_err());
 
         Ok(())
     }

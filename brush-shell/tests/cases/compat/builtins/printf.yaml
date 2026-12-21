@@ -214,9 +214,36 @@ cases:
       printf "%-10b|\n" "tab\\there"
 
   - name: "printf %T (date/time formatting)"
-    known_failure: true # Not supported by uucore
     stdin: |
       printf "%(%Y-%m-%d)T\n" 1234567890
+
+  - name: "printf %T without an argument, with -1, and with -2"
+    stdin: |
+      [[ $(printf '%(%Y)T') == "$(date +%Y)" ]] && echo "no argument is now"
+      now=$(date +%s)
+      t=$(printf '%(%s)T' -1)
+      (( t >= now - 2 && t <= now + 2 )) && echo "-1 is now"
+      a=$(printf '%(%s)T' -2)
+      SECONDS=500
+      b=$(printf '%(%s)T' -2)
+      [[ $a == "$b" ]] && echo "-2 stays the start of the shell"
+      (( a <= now )) && echo "-2 is not later than now"
+
+  - name: "printf %T with a width, a precision, and argument reuse"
+    stdin: |
+      printf '[%12(%s)T][%-12(%s)T][%.4(%Y)T][%*(%s)T]\n' 1234567890 1234567890 1234567890 12 1234567890
+      printf '[%012(%s)T][%+(%s)T][%#(%s)T]\n' 42 42 42
+      printf '%s at %(%s)T;' a 1 b 2
+      echo
+      printf -v when '%(%s)T' 42
+      echo "when=$when"
+
+  - name: "printf %T with an argument that is not a number"
+    ignore_stderr: true
+    stdin: |
+      printf '[%(%s)T]\n' abc; echo "status $?"
+      printf '[%(%s)T]\n' ''; echo "status $?"
+      printf '[%(%s)T]\n' ' 42'; echo "status $?"
 
   # Test argument reuse with bash-specific formats
   - name: "printf %q argument reuse"
