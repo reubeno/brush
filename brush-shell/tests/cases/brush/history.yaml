@@ -1,0 +1,35 @@
+name: "History tests"
+cases:
+  - name: "history -a with empty HISTFILE emits diagnostic with shell name"
+    args: ["-o", "history", "-c", "history -a", "custom-shell"]
+    env:
+      HISTFILE: ""
+    expected_exit_code: 0
+    expected_stderr: "custom-shell: history: HISTFILE: parameter null or not set\n"
+
+  - name: "history -w with empty HISTFILE emits diagnostic with shell name"
+    args: ["-o", "history", "-c", "history -w", "custom-shell"]
+    env:
+      HISTFILE: ""
+    expected_exit_code: 0
+    expected_stderr: "custom-shell: history: HISTFILE: parameter null or not set\n"
+
+  - name: "history -a with unset HISTFILE respects custom shell name"
+    args: ["-o", "history", "-c", "unset HISTFILE; history -a", "custom-shell"]
+    expected_exit_code: 0
+    expected_stderr: "custom-shell: history: HISTFILE: parameter null or not set\n"
+
+  - name: "history -w with unset HISTFILE respects custom shell name"
+    args: ["-o", "history", "-c", "unset HISTFILE; history -w", "custom-shell"]
+    expected_exit_code: 0
+    expected_stderr: "custom-shell: history: HISTFILE: parameter null or not set\n"
+
+  - name: "history -a with empty shell name omits shell prefix"
+    args: ["-o", "history", "-c", "unset HISTFILE; history -a", ""]
+    expected_exit_code: 0
+    expected_stderr: "history: HISTFILE: parameter null or not set\n"
+
+  - name: "history -w with empty shell name omits shell prefix"
+    args: ["-o", "history", "-c", "unset HISTFILE; history -w", ""]
+    expected_exit_code: 0
+    expected_stderr: "history: HISTFILE: parameter null or not set\n"
