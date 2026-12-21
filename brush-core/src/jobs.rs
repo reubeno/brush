@@ -144,16 +144,14 @@ impl JobTask {
     }
 
     /// Polls the task for completion. Returns `Some(result)` if the task has completed,
-    /// or `None` if it is still running. The result is the execution result of the task.
-    /// Behaves in a best-effort manner; if an internal error occurs during polling,
-    /// it will return `None`.
+    /// or `None` if it is still running. The result is the execution result of the task,
+    /// or the error of a task that failed.
     fn poll(&mut self) -> Option<Result<ExecutionResult, error::Error>> {
         match self {
             Self::External(process) => process.poll(),
-            Self::Internal(handle) => {
-                let checkable_handle = handle;
-                checkable_handle.now_or_never().and_then(|r| r.ok())
-            }
+            Self::Internal(handle) => handle
+                .now_or_never()
+                .map(|result| result.and_then(|task_result| task_result)),
         }
     }
 }
@@ -200,11 +198,11 @@ impl JobManager {
     }
 
     /// Gives the current-job and previous-job marks as bash does. Stopped jobs come first, the
-    /// most recently stopped first; then the other jobs, the newest first. A job whose status
-    /// `wait` returned has no mark.
+    /// most recently stopped first; then the other jobs, the newest first. A job that has ended
+    /// has no mark.
     fn update_marks(&mut self) {
         let mut ranked: Vec<usize> = (0..self.jobs.len())
-            .filter(|&index| !self.jobs[index].is_done())
+            .filter(|&index| !self.jobs[index].has_terminated())
             .collect();
         ranked.sort_by_key(|&index| std::cmp::Reverse(self.jobs[index].mark_rank()));
 
@@ -307,7 +305,8 @@ impl JobManager {
     }
 
     /// Waits for the first of the given jobs to complete; returns its result and the job, which
-    /// is then no longer managed. A job that stops stays managed, and the wait goes on for the
+    /// is then no longer managed. As in bash, while a job runs, a given job whose status `wait`
+    /// already returned is returned first. A job that stops stays managed, and the wait goes on for the
     /// others. While one of the given jobs runs, the wait also watches the given stopped jobs,
     /// and waits for one again once it is continued. Returns `None` if none of the given jobs
     /// runs.
@@ -321,6 +320,16 @@ impl JobManager {
     ) -> Result<Option<(ExecutionResult, Job)>, error::Error> {
         loop {
             self.refresh_job_states()?;
+
+            if self.jobs.iter().any(Job::has_running_tasks)
+                && let Some(index) = self
+                    .jobs
+                    .iter()
+                    .position(|job| job_ids.contains(&job.id) && job.is_done())
+            {
+                let job = self.remove_job(index);
+                return Ok(Some((job.exit_code().into(), job)));
+            }
 
             let selected_job_runs = self
                 .jobs
@@ -1412,6 +1421,19 @@ mod tests {
         assert!(job.poll_done().unwrap().is_none());
 
         assert!(matches!(job.state, JobState::Stopped));
+    }
+
+    #[test]
+    fn poll_reports_a_task_that_failed() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(job_with_task(async {
+            Err(error::ErrorKind::FailedToSendSignal.into())
+        }));
+
+        let results = manager.poll().unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert!(manager.jobs.is_empty());
     }
 
     #[test]
