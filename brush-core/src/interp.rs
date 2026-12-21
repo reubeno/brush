@@ -595,14 +595,15 @@ async fn wait_for_pipeline_processes_and_update_status(
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
     let mut result = ExecutionResult::success();
-    let mut stopped_children = vec![];
+    let mut stages = vec![];
+    let mut stopped = false;
     let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
 
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
     while let Some(child) = process_spawn_results.pop_front() {
-        let wait_result = if !stopped_children.is_empty() {
+        let wait_result = if stopped {
             child.poll().await?
         } else {
             child.wait().await?
@@ -620,6 +621,8 @@ async fn wait_for_pipeline_processes_and_update_status(
                 if !result.is_success() {
                     last_failure_exit_code = Some(result.exit_code);
                 }
+
+                stages.push(jobs::JobStage::Ended(result.exit_code));
             }
             ExecutionWaitResult::Stopped(child) => {
                 result = ExecutionResult::stopped();
@@ -628,7 +631,8 @@ async fn wait_for_pipeline_processes_and_update_status(
                     .last_pipeline_statuses_mut()
                     .push(result.exit_code.into());
 
-                stopped_children.push(jobs::JobTask::External(child));
+                stopped = true;
+                stages.push(jobs::JobStage::Task(jobs::JobTask::External(child)));
             }
         }
     }
@@ -646,11 +650,17 @@ async fn wait_for_pipeline_processes_and_update_status(
 
     // If there were stopped jobs, then encapsulate the pipeline as a managed job and hand it
     // off to the job manager.
-    if !stopped_children.is_empty() {
-        let job = shell.jobs_mut().add_as_current(jobs::Job::new(
-            stopped_children,
+    if stopped {
+        let status_stage = if shell.options().return_last_failure_from_pipeline {
+            jobs::StatusStage::LastFailed
+        } else {
+            jobs::StatusStage::Last
+        };
+        let job = shell.jobs_mut().add_as_current(jobs::Job::from_stages(
+            stages,
             pipeline.to_string(),
             jobs::JobState::Stopped,
+            status_stage,
         ));
 
         let formatted = job.to_string();

@@ -202,9 +202,7 @@ fn wait_takes_the_process_id_of_a_later_process_of_a_resumed_pipeline() -> anyho
         .expect_prompt()
         .context("Prompt after suspending pipeline")?;
 
-    session.send_line("bg")?;
-    session.expect_prompt()?;
-    let output = session.exec_output(format!("wait {pid}; echo \"status: $?\""))?;
+    let output = session.exec_output(format!("bg; wait {pid}; echo \"status: $?\""))?;
     assert!(
         output.contains("status: 0"),
         "wait should take the PID of the pipeline's second process: {output}"

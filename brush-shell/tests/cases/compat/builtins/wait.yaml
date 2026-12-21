@@ -202,6 +202,37 @@ cases:
       bg >/dev/null; wait "$(cat pid.txt)"; echo "status: $?"
       rm pid.txt
 
+  - name: "wait returns the status of the last stage of a resumed pipeline"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; sleep 0.2; exit 4' | sh -c 'sleep 0.4; exit 9'
+      bg >/dev/null; wait %%; echo "wait: $?"
+      sh -c 'kill -STOP $$; sleep 0.2; exit 4' | sh -c 'sleep 0.4; exit 9'
+      bg >/dev/null; wait -n %%; echo "wait -n: $?"
+      sh -c 'sleep 0.2; kill -STOP $$; sleep 0.2; exit 4' | sh -c 'exit 9'
+      bg >/dev/null; wait %%; echo "last stage ended before the stop: $?"
+
+  - name: "wait for the process ID of a stage of a resumed pipeline returns the pipeline's status"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ >pid.txt; kill -STOP $$; sleep 0.2; exit 4' | sh -c 'sleep 0.4; exit 9'
+      bg >/dev/null; wait "$(cat pid.txt)"; echo "status: $?"
+      rm pid.txt
+
+  - name: "wait returns the status of the last failed stage of a resumed pipeline with pipefail"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      set -o pipefail
+      sh -c 'kill -STOP $$; sleep 0.2; exit 5' | sh -c 'sleep 0.3; exit 7' | sh -c 'sleep 0.4; exit 0'
+      set +o pipefail; bg >/dev/null; wait %%; echo "pipefail at the stop: $?"
+      sh -c 'kill -STOP $$; sleep 0.2; exit 4' | sh -c 'sleep 0.4; exit 0'
+      set -o pipefail; bg >/dev/null; wait %%; echo "pipefail at the wait only: $?"
+      sh -c 'exit 4' | sh -c 'sleep 0.2; kill -STOP $$; sleep 0.2; exit 0'
+      bg >/dev/null; wait %%; echo "failed stage ended before the stop: $?"
+
   - name: "wait reports a job spec that names no job"
     # The leading "file: line N:" a shell prefixes is stripped.
     stdin: |
@@ -227,6 +258,21 @@ cases:
       strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
       wait -n 12345 2>err.txt; echo "wait -n 12345: $?"; strip < err.txt
       wait -n abc 2>err.txt; echo "wait -n abc: $?"; strip < err.txt
+      rm err.txt
+
+  - name: "wait reports a number too large for a process ID as an operand that isn't one"
+    # The leading "file: line N:" a shell prefixes is stripped.
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      wait 2147483648 2>err.txt; echo "wait 2147483648: $?"; strip < err.txt
+      wait -n 2147483648 2>err.txt; echo "wait -n 2147483648: $?"; strip < err.txt
+      rm err.txt
+
+  - name: "wait -n reports an empty operand without a warning"
+    # The leading "file: line N:" a shell prefixes is stripped.
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      wait -n '' 2>err.txt; echo "wait -n '': $?"; strip < err.txt
       rm err.txt
 
   - name: "kill and wait take a job's $!"

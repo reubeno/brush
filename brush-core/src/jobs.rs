@@ -32,6 +32,23 @@ pub enum JobTask {
     Internal(tasks::TaskHandle<Result<ExecutionResult, error::Error>>),
 }
 
+/// A stage of the pipeline that a job runs.
+pub(crate) enum JobStage {
+    /// A stage that ended before the job was made, with its exit code.
+    Ended(ExecutionExitCode),
+    /// A stage that has a task to wait for.
+    Task(JobTask),
+}
+
+/// Which stage of a job's pipeline gives the job its status.
+#[derive(Clone, Copy)]
+pub(crate) enum StatusStage {
+    /// The last stage.
+    Last,
+    /// The last stage that failed, if one failed; as with `pipefail`.
+    LastFailed,
+}
+
 /// Represents the result of waiting on a job task.
 pub enum JobTaskWaitResult {
     /// The task has completed.
@@ -375,8 +392,12 @@ pub struct Job {
     /// The process IDs of the job's processes, those that have ended included.
     process_ids: Vec<sys::process::ProcessId>,
 
-    /// The exit code of the job, once a wait has returned it.
-    exit_code: Option<ExecutionExitCode>,
+    /// The exit codes of the stages of the job's pipeline, in order: `None` for a stage whose
+    /// task has not ended.
+    stage_exit_codes: Vec<Option<ExecutionExitCode>>,
+
+    /// Which stage of the job's pipeline gives the job its status.
+    status_stage: StatusStage,
 }
 
 impl Display for Job {
@@ -401,7 +422,44 @@ impl Job {
     where
         I: IntoIterator<Item = JobTask>,
     {
-        let tasks: VecDeque<JobTask> = tasks.into_iter().collect();
+        Self::from_stages(
+            tasks.into_iter().map(JobStage::Task),
+            command_line,
+            state,
+            StatusStage::Last,
+        )
+    }
+
+    /// Returns a new job object for a pipeline, some stages of which may have ended.
+    ///
+    /// # Arguments
+    ///
+    /// * `stages` - The stages of the job's pipeline, in order.
+    /// * `command_line` - The command line of the job.
+    /// * `state` - The current operational state of the job.
+    /// * `status_stage` - Which stage gives the job its status.
+    pub(crate) fn from_stages<I>(
+        stages: I,
+        command_line: String,
+        state: JobState,
+        status_stage: StatusStage,
+    ) -> Self
+    where
+        I: IntoIterator<Item = JobStage>,
+    {
+        let mut tasks = VecDeque::new();
+        let mut stage_exit_codes = vec![];
+
+        for stage in stages {
+            match stage {
+                JobStage::Ended(exit_code) => stage_exit_codes.push(Some(exit_code)),
+                JobStage::Task(task) => {
+                    stage_exit_codes.push(None);
+                    tasks.push_back(task);
+                }
+            }
+        }
+
         let process_ids = tasks.iter().filter_map(JobTask::process_id).collect();
 
         Self {
@@ -411,7 +469,8 @@ impl Job {
             command_line,
             state,
             process_ids,
-            exit_code: None,
+            stage_exit_codes,
+            status_stage,
         }
     }
 
@@ -460,17 +519,18 @@ impl Job {
 
         tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", self.id);
 
-        while !self.tasks.is_empty() {
-            let task = &mut self.tasks[0];
-            match task.poll() {
-                Some(r) => {
-                    self.tasks.remove(0);
-                    result = Some(r);
-                }
-                None => {
-                    return Ok(None);
-                }
-            }
+        while let Some(task) = self.tasks.front_mut() {
+            let Some(task_result) = task.poll() else {
+                return Ok(None);
+            };
+
+            self.tasks.pop_front();
+            self.record_exit_code_of_first_task(
+                task_result
+                    .as_ref()
+                    .map_or(ExecutionExitCode::GeneralError, |result| result.exit_code),
+            );
+            result = Some(task_result);
         }
 
         tracing::debug!(target: trace_categories::JOBS, "Job {} has completed.", self.id);
@@ -486,17 +546,11 @@ impl Job {
             return Ok(ExecutionResult::stopped());
         }
 
-        if let Some(exit_code) = self.exit_code {
-            return Ok(exit_code.into());
-        }
-
-        let mut result = ExecutionResult::success();
-
         while let Some(task) = self.tasks.back_mut() {
             match task.wait().await? {
-                JobTaskWaitResult::Completed(execution_result) => {
-                    result = execution_result;
+                JobTaskWaitResult::Completed(result) => {
                     self.tasks.pop_back();
+                    self.record_exit_code_of_last_task(result.exit_code);
                 }
                 JobTaskWaitResult::Stopped => {
                     self.state = JobState::Stopped;
@@ -506,9 +560,39 @@ impl Job {
         }
 
         self.state = JobState::Done;
-        self.exit_code = Some(result.exit_code);
 
-        Ok(result)
+        Ok(self.exit_code().into())
+    }
+
+    /// Records the exit code of the first of the job's tasks, which has ended.
+    fn record_exit_code_of_first_task(&mut self, exit_code: ExecutionExitCode) {
+        if let Some(stage_exit_code) = self.stage_exit_codes.iter_mut().find(|code| code.is_none())
+        {
+            *stage_exit_code = Some(exit_code);
+        }
+    }
+
+    /// Records the exit code of the last of the job's tasks, which has ended.
+    fn record_exit_code_of_last_task(&mut self, exit_code: ExecutionExitCode) {
+        if let Some(stage_exit_code) = self
+            .stage_exit_codes
+            .iter_mut()
+            .rfind(|code| code.is_none())
+        {
+            *stage_exit_code = Some(exit_code);
+        }
+    }
+
+    /// Returns the job's exit code: that of the stage of its pipeline that gives the job its
+    /// status, or success if there's no such stage.
+    fn exit_code(&self) -> ExecutionExitCode {
+        let mut exit_codes = self.stage_exit_codes.iter().rev().flatten();
+        let exit_code = match self.status_stage {
+            StatusStage::Last => exit_codes.next(),
+            StatusStage::LastFailed => exit_codes.find(|exit_code| !exit_code.is_success()),
+        };
+
+        exit_code.copied().unwrap_or_default()
     }
 
     /// Moves the job to execute in the background.
@@ -652,6 +736,112 @@ mod tests {
 
     fn finished_job(exit_code: u8) -> Job {
         job_with_task(async move { Ok(Ok(ExecutionExitCode::Custom(exit_code).into())) })
+    }
+
+    fn task(exit_code: u8) -> JobTask {
+        JobTask::Internal(tasks::TaskHandle::from_future(async move {
+            Ok(Ok(ExecutionExitCode::from(exit_code).into()))
+        }))
+    }
+
+    fn task_that_ends_on_signal(exit_code: u8) -> (JobTask, futures::channel::oneshot::Sender<()>) {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        let task = JobTask::Internal(tasks::TaskHandle::from_future(async move {
+            let _ = receiver.await;
+            Ok(Ok(ExecutionExitCode::from(exit_code).into()))
+        }));
+        (task, sender)
+    }
+
+    fn pipeline_job(stages: impl IntoIterator<Item = JobStage>, status_stage: StatusStage) -> Job {
+        Job::from_stages(stages, String::from("job"), JobState::Running, status_stage)
+    }
+
+    fn wait_for_exit_code(job: &mut Job) -> u8 {
+        let result = futures::executor::block_on(job.wait()).unwrap();
+        u8::from(result.exit_code)
+    }
+
+    #[test]
+    fn wait_returns_the_status_of_the_last_stage_of_a_pipeline() {
+        let mut job = pipeline_job(
+            [JobStage::Task(task(4)), JobStage::Task(task(9))],
+            StatusStage::Last,
+        );
+
+        assert_eq!(wait_for_exit_code(&mut job), 9);
+    }
+
+    #[test]
+    fn wait_returns_the_status_of_a_last_stage_that_ended_before_the_job_was_made() {
+        let mut job = pipeline_job(
+            [JobStage::Task(task(4)), JobStage::Ended(9.into())],
+            StatusStage::Last,
+        );
+
+        assert_eq!(wait_for_exit_code(&mut job), 9);
+    }
+
+    #[test]
+    fn wait_returns_the_status_of_the_last_failed_stage_with_pipefail() {
+        let mut job = pipeline_job(
+            [
+                JobStage::Task(task(5)),
+                JobStage::Task(task(7)),
+                JobStage::Task(task(0)),
+            ],
+            StatusStage::LastFailed,
+        );
+
+        assert_eq!(wait_for_exit_code(&mut job), 7);
+    }
+
+    #[test]
+    fn wait_counts_a_failed_stage_that_ended_before_the_job_was_made_with_pipefail() {
+        let mut job = pipeline_job(
+            [JobStage::Ended(4.into()), JobStage::Task(task(0))],
+            StatusStage::LastFailed,
+        );
+
+        assert_eq!(wait_for_exit_code(&mut job), 4);
+    }
+
+    #[test]
+    fn wait_returns_success_with_pipefail_when_no_stage_failed() {
+        let mut job = pipeline_job(
+            [JobStage::Ended(0.into()), JobStage::Task(task(0))],
+            StatusStage::LastFailed,
+        );
+
+        assert_eq!(wait_for_exit_code(&mut job), 0);
+    }
+
+    #[test]
+    fn wait_keeps_the_status_of_a_stage_that_ended_in_a_cancelled_wait() {
+        let (first, end_first) = task_that_ends_on_signal(4);
+        let mut job = pipeline_job(
+            [JobStage::Task(first), JobStage::Task(task(9))],
+            StatusStage::Last,
+        );
+        assert!(job.wait().now_or_never().is_none());
+
+        end_first.send(()).unwrap();
+
+        assert_eq!(wait_for_exit_code(&mut job), 9);
+    }
+
+    #[test]
+    fn poll_done_keeps_the_status_of_a_stage_that_ended_before_the_others() {
+        let (last, end_last) = task_that_ends_on_signal(0);
+        let mut job = pipeline_job(
+            [JobStage::Task(task(4)), JobStage::Task(last)],
+            StatusStage::LastFailed,
+        );
+        assert!(job.poll_done().unwrap().is_none());
+
+        end_last.send(()).unwrap();
+
+        assert_eq!(wait_for_exit_code(&mut job), 4);
     }
 
     fn job_ids(manager: &JobManager) -> Vec<usize> {

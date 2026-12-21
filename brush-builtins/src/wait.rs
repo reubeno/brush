@@ -54,14 +54,13 @@ impl<'a> Operand<'a> {
             return Self::Invalid;
         }
 
-        operand
-            .parse()
-            .ok()
-            .and_then(|pid| {
-                jobs.jobs
-                    .iter_mut()
-                    .find(|job| job.process_ids().any(|job_pid| job_pid == pid))
-            })
+        let Ok(pid) = operand.parse() else {
+            return Self::Invalid;
+        };
+
+        jobs.jobs
+            .iter_mut()
+            .find(|job| job.process_ids().any(|job_pid| job_pid == pid))
             .map_or(Self::NotAChild, Self::Job)
     }
 }
@@ -166,11 +165,13 @@ impl WaitCommand {
                     )?;
                 }
                 Operand::Invalid => {
-                    writeln!(
-                        context.stderr(),
-                        "{}: warning: {id}: job specification requires leading `%'",
-                        context.command_name
-                    )?;
+                    if !id.is_empty() {
+                        writeln!(
+                            context.stderr(),
+                            "{}: warning: {id}: job specification requires leading `%'",
+                            context.command_name
+                        )?;
+                    }
                     writeln!(
                         context.stderr(),
                         "{}: `{id}': not a pid or valid job spec",
