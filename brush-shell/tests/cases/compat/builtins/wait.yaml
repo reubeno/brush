@@ -205,6 +205,53 @@ cases:
         set -m
         sh -c 'kill -STOP $$; exit 3' 2>/dev/null | sh -c 'kill -STOP $$; exit 4' >/dev/null 2>&1 & sleep 0.3; bg %1 >/dev/null; wait %1; echo "wait %1: $?"
 
+  - name: "without job control, a wait goes on through a stop"
+    timeout_in_seconds: 10
+    stdin: |
+      sh -c 'p=$$; (sleep .2; kill -CONT "$p") & kill -STOP $$; exit 8' 2>/dev/null & wait -n; echo "wait -n: $?"
+      sh -c 'p=$$; (sleep .2; kill -CONT "$p") & kill -STOP $$; exit 8' 2>/dev/null & wait %1; echo "wait %1: $?"
+      sh -c 'p=$$; (sleep .2; kill -CONT "$p") & kill -STOP $$; exit 8' 2>/dev/null; echo "foreground: $?"
+
+  - name: "a background job that stops becomes the current job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'sleep .05; kill -STOP $$; exit 4' >/dev/null 2>&1 & sleep .3 & wait %1; bg >/dev/null; wait %1; echo "bg: $?"; wait %2
+      sleep .3 & sh -c 'sleep .05; kill -STOP $$; exit 4' >/dev/null 2>&1 & sleep .2; wait %+; [ $? -gt 128 ] && echo "%+ is the stopped job"; kill -9 %2; wait %1 %2
+
+  - name: "a re-stopped pipeline is stopped only once each of its stages has stopped or ended"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; sleep .35' 2>/dev/null | sh -c 'kill -STOP $$; p=$$; (sleep .12; kill -CONT "$p") & kill -STOP $$; exit 5' >/dev/null 2>&1 & wait %1; bg %1 >/dev/null; wait -n %1; echo "wait -n %1: $?"; sleep .4
+
+  - name: "wait sees a stopped job that kill -CONT continued by PID"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; kill -STOP $$; exit 6' 2>/dev/null; bg >/dev/null; wait %1; kill -CONT "$!"; sleep .1; wait "$!"; echo "wait \$!: $?"
+        sh -c 'kill -STOP $$; kill -STOP $$; exit 7' 2>/dev/null; bg >/dev/null; wait %1; kill -CONT "$!"; sleep .1; wait -n; echo "wait -n: $?"
+
+  - name: "wait -n keeps the status of the job's processes for wait PID"
+    ignore_stderr: true
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      set -m
+      sh -c 'kill -STOP $$; exit 7' 2>/dev/null; bg >/dev/null; wait -n; echo "wait -n: $?"; wait "$!"; echo "wait \$!: $?"
+      wait %1 2>err.txt; echo "wait %1: $?"; strip < err.txt
+      wait -n; echo "wait -n again: $?"
+      rm err.txt
+
+  - name: "wait takes % for the current job"
+    stdin: |
+      sh -c 'sleep .1; exit 7' & wait -n %; echo "wait -n %: $?"
+      sleep .2 & wait %; echo "wait %: $?"
+
   - name: "wait returns at once for a stopped job"
     ignore_stderr: true
     stdin: |

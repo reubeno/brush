@@ -423,7 +423,6 @@ impl Execute for ast::Pipeline {
             .transpose()?;
 
         let mut params = params.clone();
-        let stopped_pipeline_slot = params.stopped_pipeline_slot.take();
 
         // If this pipeline is negated, suppress errexit for commands within it
         if self.bang {
@@ -435,14 +434,10 @@ impl Execute for ast::Pipeline {
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
 
         // Wait for the processes. This also has a side effect of updating pipeline status.
-        let mut result = wait_for_pipeline_processes_and_update_status(
-            self,
-            spawn_results,
-            shell,
-            &params,
-            stopped_pipeline_slot,
-        )
-        .await?;
+        let mut result =
+            wait_for_pipeline_processes_and_update_status(self, spawn_results, shell, &params)
+                .await?;
+        params.stopped_pipeline_slot = None;
 
         // Invert the exit code if requested.
         if self.bang {
@@ -555,6 +550,7 @@ async fn spawn_pipeline_processes(
 
         // Set up parameters appropriate for this command.
         let mut cmd_params = params.clone();
+        cmd_params.stopped_pipeline_slot = None;
 
         // Install pipes.
         if let Some(Some(reader)) = pipe_readers.pop() {
@@ -625,7 +621,6 @@ async fn wait_for_pipeline_processes_and_update_status(
     mut process_spawn_results: VecDeque<ExecutionSpawnResult>,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
-    stopped_pipeline_slot: Option<jobs::StoppedPipelineSlot>,
 ) -> Result<ExecutionResult, error::Error> {
     let mut result = ExecutionResult::success();
     let mut stages = vec![];
@@ -635,10 +630,9 @@ async fn wait_for_pipeline_processes_and_update_status(
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
-    let waits_for_each_stage = stopped_pipeline_slot.is_some();
     while let Some(child) = process_spawn_results.pop_front() {
         let process_id = child.process_id();
-        let wait_result = if stopped && !waits_for_each_stage {
+        let wait_result = if stopped && params.stopped_pipeline_slot.is_none() {
             child.poll().await?
         } else {
             child.wait().await?
@@ -661,6 +655,9 @@ async fn wait_for_pipeline_processes_and_update_status(
                     exit_code: result.exit_code,
                     process_id,
                 });
+            }
+            ExecutionWaitResult::Stopped(child) if !shell.options().enable_job_control => {
+                process_spawn_results.push_front(ExecutionSpawnResult::StartedProcess(child));
             }
             ExecutionWaitResult::Stopped(child) => {
                 result = ExecutionResult::stopped();
@@ -704,8 +701,8 @@ async fn wait_for_pipeline_processes_and_update_status(
         status_stage,
     );
 
-    if let Some(slot) = stopped_pipeline_slot {
-        return hand_off_stopped_pipeline(job, slot).await;
+    if let Some(slot) = params.stopped_pipeline_slot.clone() {
+        return Box::pin(hand_off_stopped_pipeline(job, slot)).await;
     }
 
     let job = shell.jobs_mut().add_as_current(job);

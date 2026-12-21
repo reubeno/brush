@@ -41,7 +41,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
-        context.shell.jobs_mut().take_over_stopped_pipelines();
+        context.shell.jobs_mut().refresh_job_states()?;
 
         let mut signal_zero = false;
 

@@ -35,6 +35,8 @@ enum Operand<'a> {
     Job(&'a mut Job),
     /// A job spec that names no job.
     NoSuchJob,
+    /// A process ID of a job that ended and is no longer managed, with its exit code.
+    Ended(ExecutionExitCode),
     /// A process ID that's no job's.
     NotAChild,
     /// Neither a process ID nor a job spec.
@@ -58,10 +60,16 @@ impl<'a> Operand<'a> {
             return Self::Invalid;
         };
 
-        jobs.jobs
-            .iter_mut()
-            .find(|job| job.process_ids().any(|job_pid| job_pid == pid))
-            .map_or(Self::NotAChild, Self::Job)
+        if let Some(index) = jobs
+            .jobs
+            .iter()
+            .position(|job| job.process_ids().any(|job_pid| job_pid == pid))
+        {
+            return Self::Job(&mut jobs.jobs[index]);
+        }
+
+        jobs.ended_process_status(pid)
+            .map_or(Self::NotAChild, Self::Ended)
     }
 }
 
@@ -72,7 +80,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
-        context.shell.jobs_mut().take_over_stopped_pipelines();
+        context.shell.jobs_mut().refresh_job_states()?;
 
         if self.wait_for_terminate {
             return error::unimp("wait -f");
@@ -94,6 +102,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                 // Take the job's status, but not its control flow: an `exit` in a
                 // background job ends only that job.
                 Operand::Job(job) => job.wait().await?.exit_code.into(),
+                Operand::Ended(exit_code) => exit_code.into(),
                 Operand::NoSuchJob => {
                     writeln!(
                         context.stderr(),
@@ -148,10 +157,14 @@ impl WaitCommand {
         context: ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, brush_core::Error> {
         let mut job_ids = vec![];
+        let mut ended_exit_code = None;
 
         for id in &self.ids {
             match Operand::resolve(context.shell.jobs_mut(), id) {
                 Operand::Job(job) => job_ids.push(job.id),
+                Operand::Ended(exit_code) => {
+                    ended_exit_code = ended_exit_code.or(Some(exit_code));
+                }
                 Operand::NoSuchJob => {
                     writeln!(
                         context.stderr(),
@@ -181,6 +194,10 @@ impl WaitCommand {
                     )?;
                 }
             }
+        }
+
+        if let Some(exit_code) = ended_exit_code {
+            return Ok(exit_code.into());
         }
 
         if self.ids.is_empty() {
