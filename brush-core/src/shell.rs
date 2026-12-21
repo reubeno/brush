@@ -442,10 +442,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             .jobs
             .iter()
             .filter(|job| job.is_done())
-            .filter_map(|job| {
-                job.last_stage_process_id()
-                    .map(|pid| (pid, job.exit_code()))
-            })
+            .filter_map(jobs::Job::last_stage_status)
             .collect();
 
         for (pid, exit_code) in statuses {

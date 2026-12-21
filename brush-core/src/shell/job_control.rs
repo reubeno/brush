@@ -9,9 +9,9 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     pub fn check_for_completed_jobs(&mut self) -> Result<(), error::Error> {
         let results = self.jobs.poll()?;
 
-        for (job, result) in &results {
-            if let (Some(pid), Ok(result)) = (job.last_stage_process_id(), result) {
-                self.keep_ended_process_status(pid, result.exit_code);
+        for (job, _result) in &results {
+            if let Some((pid, exit_code)) = job.last_stage_status() {
+                self.keep_ended_process_status(pid, exit_code);
             }
         }
 

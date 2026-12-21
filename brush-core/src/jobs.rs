@@ -391,6 +391,8 @@ impl JobManager {
 
     /// Polls all managed jobs for completion.
     pub fn poll(&mut self) -> Result<Vec<JobResult>, error::Error> {
+        self.refresh_job_states()?;
+
         let mut results = Vec::with_capacity(self.jobs.len());
 
         let mut i = 0;
@@ -826,14 +828,27 @@ impl Job {
         self.stop_reported = true;
     }
 
-    /// Records that the job and each of its tasks run.
+    /// Records that the job and each of its tasks run, and that the marks need to be given
+    /// again, as for `bg` and `fg`.
     fn mark_running(&mut self) {
+        self.resume_tasks();
+        self.state_changed = true;
+    }
+
+    /// Records that the job and each of its tasks run, but keeps the marks, as for
+    /// `kill -CONT`.
+    fn resume_tasks(&mut self) {
         self.state = JobState::Running;
         self.stopped_at = None;
-        self.state_changed = true;
         for task in &mut self.tasks {
             task.stopped = false;
         }
+    }
+
+    /// Returns whether the job has ended: whether `wait` returned its status, or each of its
+    /// tasks ended.
+    pub fn has_terminated(&self) -> bool {
+        self.is_done() || self.tasks.is_empty()
     }
 
     /// Brings the state of the job up to date: records each task that stopped, was continued,
@@ -862,6 +877,10 @@ impl Job {
                 task.stopped = task.task.poll_for_stop()?;
             }
             index += 1;
+        }
+
+        if self.tasks.is_empty() && self.take_over_stopped_pipeline() {
+            return Ok(());
         }
 
         let each_task_stopped =
@@ -998,7 +1017,9 @@ impl Job {
         } else {
             // As bash does for `fg`, continue it anyway: it may have been stopped without the
             // shell noticing yet (e.g., by reading from the terminal in the background).
-            let _ = self.continue_processes();
+            if self.continue_processes().is_ok() {
+                self.resume_tasks();
+            }
         }
 
         Ok(())
@@ -1007,12 +1028,24 @@ impl Job {
     /// Continues the job's stopped processes: all of its process group, if it has one.
     fn continue_processes(&self) -> Result<(), error::Error> {
         if let Some(pgid) = self.own_process_group() {
-            sys::signal::continue_process_group(pgid)
-        } else if let Some(pid) = self.representative_pid() {
-            sys::signal::continue_process(pid)
-        } else {
-            Err(error::ErrorKind::FailedToSendSignal.into())
+            return sys::signal::continue_process_group(pgid);
         }
+
+        let pids: Vec<_> = self.live_process_ids().collect();
+        if pids.is_empty() {
+            return Err(error::ErrorKind::FailedToSendSignal.into());
+        }
+
+        for pid in pids {
+            sys::signal::continue_process(pid)?;
+        }
+
+        Ok(())
+    }
+
+    /// Returns the process IDs of the job's processes that have not ended.
+    fn live_process_ids(&self) -> impl Iterator<Item = sys::process::ProcessId> + '_ {
+        self.tasks.iter().filter_map(|task| task.task.process_id())
     }
 
     /// Checks whether the job can be signaled.
@@ -1035,10 +1068,14 @@ impl Job {
     pub fn kill(&mut self, signal: traps::TrapSignal) -> Result<(), error::Error> {
         if let Some(pgid) = self.own_process_group() {
             sys::signal::kill_process_group(pgid, signal)?;
-        } else if let Some(pid) = self.representative_pid() {
-            sys::signal::kill_process(pid, signal)?;
         } else {
-            return Err(error::ErrorKind::FailedToSendSignal.into());
+            let pids: Vec<_> = self.live_process_ids().collect();
+            if pids.is_empty() {
+                return Err(error::ErrorKind::FailedToSendSignal.into());
+            }
+            for pid in pids {
+                sys::signal::kill_process(pid, signal)?;
+            }
         }
 
         // As bash does, continue a stopped job sent SIGTERM or SIGHUP, so that it acts on it;
@@ -1047,8 +1084,8 @@ impl Job {
             self.continue_job()?;
         }
 
-        if sys::signal::ends_stop(signal) && matches!(self.state, JobState::Stopped) {
-            self.mark_running();
+        if sys::signal::ends_stop(signal) {
+            self.resume_tasks();
         }
 
         Ok(())
@@ -1064,10 +1101,13 @@ impl Job {
         self.process_ids.iter().copied()
     }
 
-    /// Returns the process ID of the last stage of the job's pipeline, if that stage has a
-    /// process. bash keeps the status of a job for `wait` with this process ID.
-    pub const fn last_stage_process_id(&self) -> Option<sys::process::ProcessId> {
-        self.last_stage_process_id
+    /// Returns the process ID of the last stage of the job's pipeline and that stage's own exit
+    /// code, if that stage had a process and has ended. bash keeps this status for `wait` with
+    /// that process ID.
+    pub fn last_stage_status(&self) -> Option<(sys::process::ProcessId, ExecutionExitCode)> {
+        let pid = self.last_stage_process_id?;
+        let exit_code = (*self.stage_exit_codes.last()?)?;
+        Some((pid, exit_code))
     }
 
     /// Tries to retrieve the process group ID (PGID) of the job: that of its own process group,
@@ -1372,6 +1412,24 @@ mod tests {
         assert!(job.poll_done().unwrap().is_none());
 
         assert!(matches!(job.state, JobState::Stopped));
+    }
+
+    #[test]
+    fn notice_continue_takes_over_a_pipeline_that_stopped_as_its_task_ended() {
+        let stopped_pipeline = stopped_pipeline_job(
+            [JobStage::Task(JobTask::Internal(
+                tasks::TaskHandle::from_future(futures::future::pending()),
+            ))],
+            StatusStage::Last,
+        );
+        let slot = StoppedPipelineSlot::default();
+        let mut job = Job::new_background(task(148), String::from("job"), slot.clone());
+        slot.put(stopped_pipeline);
+
+        job.notice_continue().unwrap();
+
+        assert!(matches!(job.state, JobState::Stopped));
+        assert_eq!(job.tasks.len(), 1);
     }
 
     #[tokio::test]

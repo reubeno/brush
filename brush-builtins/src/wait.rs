@@ -147,6 +147,16 @@ impl WaitCommand {
         }
 
         let pid = operand.parse().ok()?;
+        if context
+            .shell
+            .jobs()
+            .jobs
+            .iter()
+            .any(|job| job.process_ids().any(|job_pid| job_pid == pid))
+        {
+            return None;
+        }
+
         context.shell.ended_process_status(pid)
     }
 
@@ -224,10 +234,8 @@ impl WaitCommand {
             return Ok(ExecutionExitCode::NotFound.into());
         };
 
-        if let Some(pid) = job.last_stage_process_id() {
-            context
-                .shell
-                .keep_ended_process_status(pid, result.exit_code);
+        if let Some((pid, exit_code)) = job.last_stage_status() {
+            context.shell.keep_ended_process_status(pid, exit_code);
         }
 
         Ok(result.exit_code.into())

@@ -27,6 +27,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
         if !self.job_specs.is_empty() {
             for job_spec in &self.job_specs {
                 if let Some(job) = context.shell.jobs_mut().resolve_job_spec(job_spec) {
+                    if job.has_terminated() {
+                        writeln!(
+                            context.stderr(),
+                            "{}: job has terminated",
+                            context.command_name
+                        )?;
+                        exit_code = ExecutionResult::general_error();
+                        continue;
+                    }
+
                     let running = running_job_id(job);
                     job.move_to_background()?;
                     let pid = job.process_ids().next();
@@ -45,6 +55,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
             }
         } else {
             if let Some(job) = context.shell.jobs_mut().current_job_mut() {
+                if job.has_terminated() {
+                    writeln!(
+                        context.stderr(),
+                        "{}: job has terminated",
+                        context.command_name
+                    )?;
+                    return Ok(ExecutionResult::general_error());
+                }
+
                 let running = running_job_id(job);
                 job.move_to_background()?;
                 let pid = job.process_ids().next();

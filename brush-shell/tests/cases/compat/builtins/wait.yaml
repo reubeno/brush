@@ -128,7 +128,7 @@ cases:
 
   - name: "a new job replaces a job whose status wait returned"
     stdin: |
-      { sleep 0.5; exit 1; } & { sleep 0.1; exit 2; } & wait %2; echo "wait %2: $?"; (exit 3) & wait -n %3 2>/dev/null; echo "wait -n %3: $?"; wait %+; echo "wait %+: $?"; wait %-; echo "wait %-: $?"
+      { sleep 0.5; exit 1; } & { sleep 0.1; exit 2; } & wait %2; echo "wait %2: $?"; { sleep 0.2; exit 3; } & wait -n %3 2>/dev/null; echo "wait -n %3: $?"; wait %+; echo "wait %+: $?"; wait %-; echo "wait %-: $?"
 
   - name: "a job whose status wait returned does not become the current job"
     stdin: |
@@ -388,6 +388,60 @@ cases:
     stdin: |
       set -m
       sh -c 'kill -STOP $$; exit 5' 2>/dev/null; bg >/dev/null; p=$!; wait -n; wait -n %9 "$p" %8 2>err.txt; echo "wait -n: $?"; [ -s err.txt ] || echo "no messages"; rm err.txt
+
+  - name: "bg continues each stage of a background pipeline that starts with a builtin"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        : | sh -c 'kill -STOP $$; exit 3' 2>/dev/null | sh -c 'kill -STOP $$; exit 7' >/dev/null 2>&1 & sleep .2; wait %1; bg %1 >/dev/null; wait -n; echo "wait -n: $?"
+
+  - name: "the kept status of a pipeline's last process is its own, with pipefail"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        set -o pipefail
+        sh -c 'exit 4' | sh -c 'echo $$ > lp; sleep .1; kill -STOP $$; exit 0' >/dev/null 2>&1 & wait %1; bg >/dev/null; wait -n; echo "wait -n: $?"; wait "$(cat lp)"; echo "wait PID: $?"; rm lp
+
+  - name: "kill -CONT keeps the current job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; exit 4' 2>/dev/null
+        sh -c 'kill -STOP $$; sleep .2; exit 5' 2>/dev/null
+        kill -CONT %2; wait %+; echo "wait %+: $?"; kill -CONT %1; wait %1
+
+  - name: "bg and fg report a job that has ended"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+        sh -c 'kill -STOP $$; exit 7' 2>/dev/null
+        sh -c 'kill -STOP $$; sleep .3; exit 8' 2>/dev/null
+        bg %1 >/dev/null; bg %2 >/dev/null; last=$!; wait %1; bg %1 2>err.txt; echo "bg: $?"; strip < err.txt; [ "$!" = "$last" ] && echo "\$! kept"; wait %2
+        sh -c 'kill -STOP $$; exit 4' 2>/dev/null
+        bg >/dev/null; p=$!; wait %1; fg %1 2>err.txt; echo "fg: $?"; strip < err.txt; wait "$p"; echo "wait PID: $?"
+        rm err.txt
+
+  - name: "jobs -p gives the first process of a pipeline after it ended"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; exit 4' | sh -c 'kill -STOP $$; sleep .6; exit 5' & sleep .1; wait %1; bg >/dev/null; first=$!; sleep .15; jobs -p >jp.txt; [ "$(cat jp.txt)" = "$first" ] && echo "same PID"; wait %1; rm jp.txt
 
   - name: "wait returns at once for a stopped job"
     ignore_stderr: true

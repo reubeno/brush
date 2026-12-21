@@ -70,6 +70,15 @@ impl FgCommand {
             return Ok(ExecutionResult::general_error());
         };
 
+        if job.has_terminated() {
+            writeln!(
+                context.stderr(),
+                "{}: job has terminated",
+                context.command_name
+            )?;
+            return Ok(ExecutionResult::general_error());
+        }
+
         job.move_to_foreground()?;
         writeln!(stdout, "{}", job.command_line)?;
 
