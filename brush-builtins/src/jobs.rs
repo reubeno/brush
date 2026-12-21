@@ -42,6 +42,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for JobsCommand {
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         context.shell.jobs_mut().refresh_job_states()?;
+        context.shell.forget_done_jobs();
 
         if self.also_show_pids {
             return error::unimp("jobs -l");
@@ -68,9 +69,6 @@ impl JobsCommand {
         context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
         job: &jobs::Job,
     ) -> Result<(), brush_core::Error> {
-        if matches!(job.state, jobs::JobState::Done) {
-            return Ok(());
-        }
         if self.running_jobs_only && !matches!(job.state, jobs::JobState::Running) {
             return Ok(());
         }

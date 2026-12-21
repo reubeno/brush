@@ -2,7 +2,7 @@ use std::io::Write;
 
 use brush_core::{
     ExecutionContext, ExecutionExitCode, ExecutionResult, builtins, error,
-    jobs::{Job, JobManager},
+    jobs::{Job, JobManager, JobState},
 };
 
 /// Wait for jobs to terminate.
@@ -120,7 +120,15 @@ impl WaitCommand {
             result = match Operand::resolve(context.shell.jobs_mut(), id) {
                 // Take the job's status, but not its control flow: an `exit` in a
                 // background job ends only that job.
-                Operand::Job(job) => job.wait().await?.exit_code.into(),
+                Operand::Job(job) => {
+                    let status_returned = matches!(job.state, JobState::Done);
+                    let job_id = job.id;
+                    let result = job.wait().await?.exit_code.into();
+                    if status_returned && is_process_id(id) {
+                        Self::forget_job(context.shell, job_id);
+                    }
+                    result
+                }
                 Operand::NotAChild if ended_exit_code.is_some() => {
                     ended_exit_code.map_or_else(ExecutionResult::success, Into::into)
                 }
@@ -160,7 +168,7 @@ impl WaitCommand {
         context: &ExecutionContext<'_, SE>,
         operand: &str,
     ) -> Option<ExecutionExitCode> {
-        if operand.is_empty() || !operand.bytes().all(|byte| byte.is_ascii_digit()) {
+        if !is_process_id(operand) {
             return None;
         }
 
@@ -176,6 +184,25 @@ impl WaitCommand {
         }
 
         context.shell.ended_process_status(pid)
+    }
+
+    /// Stops managing a job whose status was returned again; keeps the exit code of its last
+    /// stage, so that `wait PID` can give it again.
+    ///
+    /// # Arguments
+    ///
+    /// * `shell` - The shell.
+    /// * `job_id` - The ID of the job.
+    fn forget_job<SE: brush_core::ShellExtensions>(
+        shell: &mut brush_core::Shell<SE>,
+        job_id: usize,
+    ) {
+        let Some(job) = shell.jobs_mut().forget_job(job_id) else {
+            return;
+        };
+        if let Some((pid, exit_code)) = job.last_stage_status() {
+            shell.keep_ended_process_status(pid, exit_code);
+        }
     }
 
     /// Waits for all jobs.
@@ -258,4 +285,13 @@ impl WaitCommand {
 
         Ok(result.exit_code.into())
     }
+}
+
+/// Returns whether an operand is a process ID.
+///
+/// # Arguments
+///
+/// * `operand` - The operand.
+fn is_process_id(operand: &str) -> bool {
+    !operand.is_empty() && operand.bytes().all(|byte| byte.is_ascii_digit())
 }

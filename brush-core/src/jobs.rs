@@ -176,9 +176,7 @@ impl JobManager {
         reason = "push() guarantees the vector length is >= 1"
     )]
     pub fn add_as_current(&mut self, mut job: Job) -> &Job {
-        while let Some(index) = self.jobs.iter().position(Job::is_done) {
-            self.remove_job(index);
-        }
+        self.remove_done_jobs();
 
         job.id = self.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
         self.jobs.push(job);
@@ -186,6 +184,15 @@ impl JobManager {
 
         #[allow(clippy::unwrap_used, reason = "we just pushed an element")]
         self.jobs.last().unwrap()
+    }
+
+    /// Stops managing the jobs whose status was already returned; returns them.
+    pub fn remove_done_jobs(&mut self) -> Vec<Job> {
+        let mut jobs = vec![];
+        while let Some(index) = self.jobs.iter().position(Job::is_done) {
+            jobs.push(self.remove_job(index));
+        }
+        jobs
     }
 
     /// Gives the marks again if a job stopped or ran again since the job manager last gave
@@ -307,7 +314,8 @@ impl JobManager {
 
     /// Waits for the first of the given jobs to complete; returns its result and the job, which
     /// is then no longer managed. As in bash, while a job runs, a given job whose status `wait`
-    /// already returned is returned first, once another job ends or stops. A job that stops stays managed, and the wait goes on for the
+    /// already returned is returned first, once another job ends or stops, unless a given job
+    /// already ended. A job that stops stays managed, and the wait goes on for the
     /// others. While one of the given jobs runs, the wait also watches the given stopped jobs,
     /// and waits for one again once it is continued. Returns `None` if none of the given jobs
     /// runs.
@@ -322,7 +330,13 @@ impl JobManager {
         loop {
             self.refresh_job_states()?;
 
-            if self.jobs.iter().any(Job::has_running_tasks)
+            let selected_job_ended = self
+                .jobs
+                .iter()
+                .any(|job| job_ids.contains(&job.id) && !job.is_done() && job.has_terminated());
+
+            if !selected_job_ended
+                && self.jobs.iter().any(Job::has_running_tasks)
                 && let Some(job_id) = self
                     .jobs
                     .iter()

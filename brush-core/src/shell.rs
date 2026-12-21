@@ -441,19 +441,18 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             tracing::debug!(target: crate::trace_categories::JOBS, "failed to refresh the job states: {error}");
         }
 
-        let statuses: Vec<_> = self
-            .jobs
-            .jobs
-            .iter()
-            .filter(|job| job.is_done())
-            .filter_map(jobs::Job::last_stage_status)
-            .collect();
-
-        for (pid, exit_code) in statuses {
-            self.keep_ended_process_status(pid, exit_code);
-        }
-
+        self.forget_done_jobs();
         self.jobs.add_as_current(job)
+    }
+
+    /// Stops managing the jobs whose status was already returned; keeps the exit code of the
+    /// last stage of each, so that `wait PID` can give it again.
+    pub fn forget_done_jobs(&mut self) {
+        for job in self.jobs.remove_done_jobs() {
+            if let Some((pid, exit_code)) = job.last_stage_status() {
+                self.keep_ended_process_status(pid, exit_code);
+            }
+        }
     }
 
     pub(crate) const fn last_background_pid(&self) -> Option<sys::process::ProcessId> {
