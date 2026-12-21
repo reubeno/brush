@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt::Display;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::FutureExt;
 
@@ -34,10 +35,35 @@ pub enum JobTask {
 
 /// A stage of the pipeline that a job runs.
 pub(crate) enum JobStage {
-    /// A stage that ended before the job was made, with its exit code.
-    Ended(ExecutionExitCode),
+    /// A stage that ended before the job was made.
+    Ended {
+        /// The exit code of the stage.
+        exit_code: ExecutionExitCode,
+        /// The process ID of the stage's process, if it had one.
+        process_id: Option<sys::process::ProcessId>,
+    },
     /// A stage that has a task to wait for.
     Task(JobTask),
+}
+
+/// Where the pipeline of a background job puts the job that it makes when it stops, for the
+/// background job to take over.
+#[derive(Clone, Default)]
+pub(crate) struct StoppedPipelineSlot(Arc<Mutex<Option<Job>>>);
+
+impl StoppedPipelineSlot {
+    /// Puts the job of a pipeline that stopped in the slot.
+    ///
+    /// # Arguments
+    ///
+    /// * `job` - The job of the pipeline.
+    pub(crate) fn put(&self, job: Job) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
+    }
+
+    fn take(&self) -> Option<Job> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 /// Which stage of a job's pipeline gives the job its status.
@@ -398,6 +424,9 @@ pub struct Job {
 
     /// Which stage of the job's pipeline gives the job its status.
     status_stage: StatusStage,
+
+    /// For a background job, where its pipeline puts the job that it makes when it stops.
+    stopped_pipeline_slot: Option<StoppedPipelineSlot>,
 }
 
 impl Display for Job {
@@ -430,6 +459,26 @@ impl Job {
         )
     }
 
+    /// Returns a new job object for a background job: a task that runs a pipeline, which puts
+    /// the job that it makes in the given slot if it stops. The job then takes over that
+    /// pipeline's stages, and is stopped.
+    ///
+    /// # Arguments
+    ///
+    /// * `task` - The task that runs the background job.
+    /// * `command_line` - The command line of the job.
+    /// * `stopped_pipeline_slot` - Where the pipeline puts its job if it stops.
+    pub(crate) fn new_background(
+        task: JobTask,
+        command_line: String,
+        stopped_pipeline_slot: StoppedPipelineSlot,
+    ) -> Self {
+        Self {
+            stopped_pipeline_slot: Some(stopped_pipeline_slot),
+            ..Self::new([task], command_line, JobState::Running)
+        }
+    }
+
     /// Returns a new job object for a pipeline, some stages of which may have ended.
     ///
     /// # Arguments
@@ -449,18 +498,24 @@ impl Job {
     {
         let mut tasks = VecDeque::new();
         let mut stage_exit_codes = vec![];
+        let mut process_ids = vec![];
 
         for stage in stages {
             match stage {
-                JobStage::Ended(exit_code) => stage_exit_codes.push(Some(exit_code)),
+                JobStage::Ended {
+                    exit_code,
+                    process_id,
+                } => {
+                    stage_exit_codes.push(Some(exit_code));
+                    process_ids.extend(process_id);
+                }
                 JobStage::Task(task) => {
                     stage_exit_codes.push(None);
+                    process_ids.extend(task.process_id());
                     tasks.push_back(task);
                 }
             }
         }
-
-        let process_ids = tasks.iter().filter_map(JobTask::process_id).collect();
 
         Self {
             id: 0,
@@ -471,6 +526,7 @@ impl Job {
             process_ids,
             stage_exit_codes,
             status_stage,
+            stopped_pipeline_slot: None,
         }
     }
 
@@ -535,6 +591,10 @@ impl Job {
 
         tracing::debug!(target: trace_categories::JOBS, "Job {} has completed.", self.id);
 
+        if self.take_over_stopped_pipeline() {
+            return Ok(None);
+        }
+
         self.state = JobState::Done;
 
         Ok(result.map(|result| result.map(|_| self.exit_code().into())))
@@ -559,9 +619,32 @@ impl Job {
             }
         }
 
+        if self.take_over_stopped_pipeline() {
+            return Ok(ExecutionResult::stopped());
+        }
+
         self.state = JobState::Done;
 
         Ok(self.exit_code().into())
+    }
+
+    /// Takes over the job that the background job's pipeline made when it stopped, if it made
+    /// one: the job then has that pipeline's stages, and is stopped. Returns whether it did.
+    fn take_over_stopped_pipeline(&mut self) -> bool {
+        let Some(pipeline) = self
+            .stopped_pipeline_slot
+            .as_ref()
+            .and_then(StoppedPipelineSlot::take)
+        else {
+            return false;
+        };
+
+        self.tasks = pipeline.tasks;
+        self.process_ids = pipeline.process_ids;
+        self.stage_exit_codes = pipeline.stage_exit_codes;
+        self.status_stage = pipeline.status_stage;
+        self.state = JobState::Stopped;
+        true
     }
 
     /// Records the exit code of the first of the job's tasks, which has ended.
@@ -753,6 +836,13 @@ mod tests {
         (task, sender)
     }
 
+    fn ended(exit_code: u8) -> JobStage {
+        JobStage::Ended {
+            exit_code: ExecutionExitCode::from(exit_code),
+            process_id: None,
+        }
+    }
+
     fn pipeline_job(stages: impl IntoIterator<Item = JobStage>, status_stage: StatusStage) -> Job {
         Job::from_stages(stages, String::from("job"), JobState::Running, status_stage)
     }
@@ -774,10 +864,7 @@ mod tests {
 
     #[test]
     fn wait_returns_the_status_of_a_last_stage_that_ended_before_the_job_was_made() {
-        let mut job = pipeline_job(
-            [JobStage::Task(task(4)), JobStage::Ended(9.into())],
-            StatusStage::Last,
-        );
+        let mut job = pipeline_job([JobStage::Task(task(4)), ended(9)], StatusStage::Last);
 
         assert_eq!(wait_for_exit_code(&mut job), 9);
     }
@@ -798,20 +885,14 @@ mod tests {
 
     #[test]
     fn wait_counts_a_failed_stage_that_ended_before_the_job_was_made_with_pipefail() {
-        let mut job = pipeline_job(
-            [JobStage::Ended(4.into()), JobStage::Task(task(0))],
-            StatusStage::LastFailed,
-        );
+        let mut job = pipeline_job([ended(4), JobStage::Task(task(0))], StatusStage::LastFailed);
 
         assert_eq!(wait_for_exit_code(&mut job), 4);
     }
 
     #[test]
     fn wait_returns_success_with_pipefail_when_no_stage_failed() {
-        let mut job = pipeline_job(
-            [JobStage::Ended(0.into()), JobStage::Task(task(0))],
-            StatusStage::LastFailed,
-        );
+        let mut job = pipeline_job([ended(0), JobStage::Task(task(0))], StatusStage::LastFailed);
 
         assert_eq!(wait_for_exit_code(&mut job), 0);
     }
@@ -851,20 +932,14 @@ mod tests {
 
     #[test]
     fn poll_done_returns_the_status_of_a_last_stage_that_ended_before_the_job_was_made() {
-        let mut job = pipeline_job(
-            [JobStage::Task(task(4)), JobStage::Ended(9.into())],
-            StatusStage::Last,
-        );
+        let mut job = pipeline_job([JobStage::Task(task(4)), ended(9)], StatusStage::Last);
 
         assert_eq!(poll_for_exit_code(&mut job), Some(9));
     }
 
     #[test]
     fn poll_done_counts_a_failed_stage_that_ended_before_the_job_was_made_with_pipefail() {
-        let mut job = pipeline_job(
-            [JobStage::Ended(4.into()), JobStage::Task(task(0))],
-            StatusStage::LastFailed,
-        );
+        let mut job = pipeline_job([ended(4), JobStage::Task(task(0))], StatusStage::LastFailed);
 
         assert_eq!(poll_for_exit_code(&mut job), Some(4));
     }
@@ -873,7 +948,7 @@ mod tests {
     fn poll_returns_the_status_of_a_pipeline_that_has_completed() {
         let mut manager = JobManager::new();
         manager.add_as_current(pipeline_job(
-            [JobStage::Ended(4.into()), JobStage::Task(task(0))],
+            [ended(4), JobStage::Task(task(0))],
             StatusStage::LastFailed,
         ));
 
@@ -885,6 +960,88 @@ mod tests {
             .collect();
 
         assert_eq!(exit_codes, vec![4]);
+    }
+
+    #[test]
+    fn process_ids_include_the_stages_that_ended_before_the_job_was_made() {
+        let process = processes::ChildProcess::from_future(futures::future::pending())
+            .native_child(Some(202), Some(202));
+        let job = pipeline_job(
+            [
+                JobStage::Ended {
+                    exit_code: ExecutionExitCode::from(4),
+                    process_id: Some(101),
+                },
+                JobStage::Task(JobTask::External(process)),
+                JobStage::Ended {
+                    exit_code: ExecutionExitCode::from(0),
+                    process_id: Some(303),
+                },
+            ],
+            StatusStage::Last,
+        );
+
+        assert_eq!(job.process_ids().collect::<Vec<_>>(), vec![101, 202, 303]);
+    }
+
+    fn background_job_whose_pipeline_stops(pipeline: Job) -> Job {
+        let slot = StoppedPipelineSlot::default();
+        let pipeline_slot = slot.clone();
+        let task = JobTask::Internal(tasks::TaskHandle::from_future(async move {
+            pipeline_slot.put(pipeline);
+            Ok(Ok(ExecutionResult::stopped()))
+        }));
+        Job::new_background(task, String::from("job"), slot)
+    }
+
+    #[test]
+    fn wait_takes_over_the_pipeline_of_a_background_job_that_stops() {
+        let mut job = background_job_whose_pipeline_stops(pipeline_job(
+            [JobStage::Task(task(7))],
+            StatusStage::Last,
+        ));
+
+        let result = futures::executor::block_on(job.wait()).unwrap();
+
+        assert_eq!(
+            u8::from(result.exit_code),
+            u8::from(ExecutionResult::stopped().exit_code)
+        );
+        assert!(matches!(job.state, JobState::Stopped));
+        job.state = JobState::Running;
+        assert_eq!(wait_for_exit_code(&mut job), 7);
+    }
+
+    #[test]
+    fn poll_done_takes_over_the_pipeline_of_a_background_job_that_stops() {
+        let mut job = background_job_whose_pipeline_stops(pipeline_job(
+            [JobStage::Task(JobTask::Internal(
+                tasks::TaskHandle::from_future(futures::future::pending()),
+            ))],
+            StatusStage::Last,
+        ));
+
+        assert!(job.poll_done().unwrap().is_none());
+
+        assert!(matches!(job.state, JobState::Stopped));
+    }
+
+    #[test]
+    fn wait_for_first_skips_a_background_job_whose_pipeline_stops() {
+        let mut manager = JobManager::new();
+        manager.add_as_current(background_job_whose_pipeline_stops(pipeline_job(
+            [JobStage::Task(JobTask::Internal(
+                tasks::TaskHandle::from_future(futures::future::pending()),
+            ))],
+            StatusStage::Last,
+        )));
+        manager.add_as_current(finished_job(5));
+
+        let result = futures::executor::block_on(manager.wait_for_first(&[1, 2])).unwrap();
+
+        assert_eq!(result.map(|result| u8::from(result.exit_code)), Some(5));
+        assert_eq!(job_ids(&manager), vec![1]);
+        assert!(matches!(manager.jobs[0].state, JobState::Stopped));
     }
 
     fn job_ids(manager: &JobManager) -> Vec<usize> {

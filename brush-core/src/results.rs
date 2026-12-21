@@ -3,7 +3,7 @@
 #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
 use std::os::unix::process::ExitStatusExt;
 
-use crate::{error, processes, tasks};
+use crate::{error, processes, sys, tasks};
 
 /// Represents the result of executing a command or similar item.
 #[derive(Default)]
@@ -264,6 +264,14 @@ impl From<ExecutionResult> for ExecutionSpawnResult {
 }
 
 impl ExecutionSpawnResult {
+    /// Returns the process ID of the process that was started, if one was.
+    pub(crate) const fn process_id(&self) -> Option<sys::process::ProcessId> {
+        match self {
+            Self::StartedProcess(child) => child.pid(),
+            Self::Completed(_) | Self::StartedTask(_) => None,
+        }
+    }
+
     /// Waits for the command to complete.
     pub async fn wait(self) -> Result<ExecutionWaitResult, error::Error> {
         let result = match self {

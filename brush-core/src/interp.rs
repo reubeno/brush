@@ -40,6 +40,9 @@ pub struct ExecutionParameters {
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
+    /// For the pipeline of a background job, where the pipeline puts the job that it makes if
+    /// it stops; otherwise, the shell's jobs get it.
+    pub(crate) stopped_pipeline_slot: Option<jobs::StoppedPipelineSlot>,
 }
 
 impl ExecutionParameters {
@@ -311,6 +314,11 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
     }
 
+    let stopped_pipeline_slot = jobs::StoppedPipelineSlot::default();
+    if ao_list.additional.is_empty() && !ao_list.first.bang {
+        cloned_params.stopped_pipeline_slot = Some(stopped_pipeline_slot.clone());
+    }
+
     // The job runs in a shell of its own, so only its status leaves it.
     let join_handle = shell.task_spawner().spawn(async move {
         let result = cloned_ao_list
@@ -319,10 +327,10 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
     });
 
-    shell.add_background_job(jobs::Job::new(
-        [jobs::JobTask::Internal(join_handle)],
+    shell.add_background_job(jobs::Job::new_background(
+        jobs::JobTask::Internal(join_handle),
         ao_list.to_string(),
-        jobs::JobState::Running,
+        stopped_pipeline_slot,
     ))
 }
 
@@ -397,6 +405,7 @@ impl Execute for ast::Pipeline {
             .transpose()?;
 
         let mut params = params.clone();
+        let stopped_pipeline_slot = params.stopped_pipeline_slot.take();
 
         // If this pipeline is negated, suppress errexit for commands within it
         if self.bang {
@@ -408,9 +417,14 @@ impl Execute for ast::Pipeline {
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
 
         // Wait for the processes. This also has a side effect of updating pipeline status.
-        let mut result =
-            wait_for_pipeline_processes_and_update_status(self, spawn_results, shell, &params)
-                .await?;
+        let mut result = wait_for_pipeline_processes_and_update_status(
+            self,
+            spawn_results,
+            shell,
+            &params,
+            stopped_pipeline_slot,
+        )
+        .await?;
 
         // Invert the exit code if requested.
         if self.bang {
@@ -593,6 +607,7 @@ async fn wait_for_pipeline_processes_and_update_status(
     mut process_spawn_results: VecDeque<ExecutionSpawnResult>,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
+    stopped_pipeline_slot: Option<jobs::StoppedPipelineSlot>,
 ) -> Result<ExecutionResult, error::Error> {
     let mut result = ExecutionResult::success();
     let mut stages = vec![];
@@ -603,6 +618,7 @@ async fn wait_for_pipeline_processes_and_update_status(
     shell.last_pipeline_statuses_mut().clear();
 
     while let Some(child) = process_spawn_results.pop_front() {
+        let process_id = child.process_id();
         let wait_result = if stopped {
             child.poll().await?
         } else {
@@ -622,7 +638,10 @@ async fn wait_for_pipeline_processes_and_update_status(
                     last_failure_exit_code = Some(result.exit_code);
                 }
 
-                stages.push(jobs::JobStage::Ended(result.exit_code));
+                stages.push(jobs::JobStage::Ended {
+                    exit_code: result.exit_code,
+                    process_id,
+                });
             }
             ExecutionWaitResult::Stopped(child) => {
                 result = ExecutionResult::stopped();
@@ -649,25 +668,33 @@ async fn wait_for_pipeline_processes_and_update_status(
     }
 
     // If there were stopped jobs, then encapsulate the pipeline as a managed job and hand it
-    // off to the job manager.
-    if stopped {
-        let status_stage = if shell.options().return_last_failure_from_pipeline {
-            jobs::StatusStage::LastFailed
-        } else {
-            jobs::StatusStage::Last
-        };
-        let job = shell.jobs_mut().add_as_current(jobs::Job::from_stages(
-            stages,
-            pipeline.to_string(),
-            jobs::JobState::Stopped,
-            status_stage,
-        ));
-
-        let formatted = job.to_string();
-
-        // N.B. We use the '\r' to overwrite any ^Z output.
-        writeln!(params.stderr(shell), "\r{formatted}")?;
+    // off to the job manager, or to the background job that runs the pipeline.
+    if !stopped {
+        return Ok(result);
     }
+
+    let status_stage = if shell.options().return_last_failure_from_pipeline {
+        jobs::StatusStage::LastFailed
+    } else {
+        jobs::StatusStage::Last
+    };
+    let job = jobs::Job::from_stages(
+        stages,
+        pipeline.to_string(),
+        jobs::JobState::Stopped,
+        status_stage,
+    );
+
+    if let Some(slot) = stopped_pipeline_slot {
+        slot.put(job);
+        return Ok(result);
+    }
+
+    let job = shell.jobs_mut().add_as_current(job);
+    let formatted = job.to_string();
+
+    // N.B. We use the '\r' to overwrite any ^Z output.
+    writeln!(params.stderr(shell), "\r{formatted}")?;
 
     Ok(result)
 }

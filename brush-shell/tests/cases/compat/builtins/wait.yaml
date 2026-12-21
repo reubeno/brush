@@ -150,6 +150,29 @@ cases:
       sh -c 'kill -STOP $$; exit 4'
       kill -CONT %1; wait -n %1; echo "wait -n after kill -CONT: $?"
 
+  - name: "wait -n skips a background job that stops, and the job stays"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 3' & { sleep 0.3; exit 5; } & wait -n %1 %2; echo "wait -n %1 %2: $?"
+      jobs >jobs.txt; grep -q Stopped jobs.txt && echo "job 1 is stopped"
+      sh -c 'kill -STOP $$; exit 4' & { sleep 0.3; exit 6; } & wait -n; echo "wait -n: $?"
+      bg %1 >/dev/null; wait %1; echo "job 1: $?"
+      bg %2 >/dev/null; wait %2; echo "job 2: $?"
+      rm jobs.txt
+
+  - name: "wait returns at once for a background job that stops, and the job stays"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 3' &
+      sleep 0.2
+      jobs >jobs.txt; grep -q Stopped jobs.txt && echo "job 1 is stopped"
+      wait %1; [ $? -gt 128 ] && echo "wait %1: stopped"
+      jobs >jobs.txt; grep -q Stopped jobs.txt && echo "job 1 is still stopped"
+      bg %1 >/dev/null; wait %1; echo "after bg: $?"
+      rm jobs.txt
+
   - name: "wait returns at once for a stopped job"
     ignore_stderr: true
     stdin: |
@@ -181,6 +204,17 @@ cases:
       bg >/dev/null; [ "$!" = "$(cat pid)" ] && echo "bg sets \$!"; wait "$!"; echo "wait \$!: $?"
       sh -c 'echo $$ > pid; kill -STOP $$; exit 7'
       bg %1 >/dev/null; [ "$!" = "$(cat pid)" ] && echo "bg %1 sets \$!"; wait "$!"; echo "wait \$!: $?"
+      rm pid
+
+  - name: "bg sets $! to the first process of a pipeline, though it has ended"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ > pid; exit 4' | sh -c 'sleep 0.2; kill -STOP $$; exit 9'
+      bg >/dev/null; [ "$!" = "$(cat pid)" ] && echo "ended before the stop: first" || echo "ended before the stop: other"; wait %%
+      sh -c 'echo $$ > pid; kill -STOP $$; exit 4' | sh -c 'sleep 0.3; kill -STOP $$; sleep 0.2; exit 9'
+      kill -CONT "$(cat pid)"; sleep 0.3
+      bg >/dev/null; [ "$!" = "$(cat pid)" ] && echo "ended while stopped: first" || echo "ended while stopped: other"; wait %%
       rm pid
 
   - name: "wait takes a PID again once it returned the job's status"
@@ -220,6 +254,17 @@ cases:
       sh -c 'echo $$ >pid.txt; kill -STOP $$; sleep 0.2; exit 4' | sh -c 'sleep 0.4; exit 9'
       bg >/dev/null; wait "$(cat pid.txt)"; echo "status: $?"
       rm pid.txt
+
+  - name: "wait for the process ID of a stage that ended before a pipeline stopped returns the pipeline's status"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ > pid; exit 4' | sh -c 'sleep 0.2; kill -STOP $$; exit 9'
+      bg >/dev/null; wait "$(cat pid)"; echo "status: $?"
+      set -o pipefail
+      sh -c 'echo $$ > pid; exit 4' | sh -c 'sleep 0.2; kill -STOP $$; exit 0'
+      bg >/dev/null; wait "$(cat pid)"; echo "pipefail: $?"
+      rm pid
 
   - name: "wait returns the status of the last failed stage of a resumed pipeline with pipefail"
     ignore_stderr: true

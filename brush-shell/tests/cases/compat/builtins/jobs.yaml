@@ -128,7 +128,6 @@ cases:
       kill -9 %1
 
   - name: "wait for every job leaves out the stopped ones"
-    known_failure: true # TODO(jobs): wait doesn't return for a job that stops, and fg can't continue it
     ignore_stderr: true
     stdin: |
       set -m
