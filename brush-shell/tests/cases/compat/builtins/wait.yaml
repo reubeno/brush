@@ -180,8 +180,7 @@ cases:
       sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 4' & wait -n %1; echo "wait -n %1: $?"
       jobs >jobs.txt; grep -q Stopped jobs.txt && echo "then stopped"
       bg %1 >/dev/null; wait %1; echo "after bg: $?"
-      sh -c 'echo $$ > pid; kill -STOP $$; exit 3' | sh -c 'sleep 0.2; kill -CONT $(cat pid); exit 4' & wait -n %%; echo "continued by the other stage: $?"
-      rm jobs.txt pid
+      rm jobs.txt
 
   - name: "bg, fg, kill, and jobs see a background job that stopped earlier in the same -c string"
     ignore_stderr: true
@@ -251,6 +250,70 @@ cases:
     stdin: |
       sh -c 'sleep .1; exit 7' & wait -n %; echo "wait -n %: $?"
       sleep .2 & wait %; echo "wait %: $?"
+
+  - name: "a stage's stop stays known when wait -n returns another job first"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; sleep .3; exit 3' 2>/dev/null | sh -c 'kill -STOP $$; kill -STOP $$; exit 6' >/dev/null 2>&1 & wait %1; bg >/dev/null; sleep .12 & wait -n; echo "wait -n: $?"; wait %1; [ $? -gt 128 ] && echo "wait %1: stopped"; kill -9 %1; wait %1; true
+
+  - name: "a stage that ends does not make a stopped pipeline run"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    args:
+      - "-c"
+      - |
+        set -m
+        sh -c 'kill -STOP $$; kill -STOP $$; exit 3' 2>/dev/null | sh -c 'kill -STOP $$; kill -STOP $$; exit 6' >/dev/null 2>&1 & wait %1; bg >/dev/null; p=$!; wait %1; kill -CONT "$p"; sleep .12; jobs >j.txt; grep -q Stopped j.txt && echo "jobs: stopped"; wait -n; echo "wait -n: $?"; kill -9 %1; wait %1; rm j.txt
+
+  - name: "wait -n sees a stopped job that another job continues"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; sleep .05; kill -STOP $$; exit 4' >/dev/null 2>&1 & wait %1; bg >/dev/null; p=$!; { sleep .15; kill -CONT "$p"; sleep .25; exit 6; } & wait -n %1 %2; echo "first: $?"; wait -n; echo "second: $?"
+
+  - name: "wait with no operands forgets the statuses that wait -n kept"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 4' 2>/dev/null; bg >/dev/null; p=$!; wait -n; echo "wait -n: $?"; wait; wait "$p"; echo "after wait: $?"
+
+  - name: "only the last process of a pipeline keeps its status after wait -n"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'echo $$ > p1; kill -STOP $$; exit 4' 2>/dev/null | sh -c 'echo $$ > p2; kill -STOP $$; exit 6' >/dev/null 2>&1 & sleep .2; bg >/dev/null; wait -n; echo "wait -n: $?"; wait "$(cat p1)"; echo "first: $?"; wait "$(cat p2)"; echo "last: $?"; rm p1 p2
+
+  - name: "wait sees the marks that a stop changed between its operands"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'sleep .1; kill -STOP $$; exit 4' >/dev/null 2>&1 & sh -c 'sleep .3; exit 5' & wait %1 %-; echo "wait %1 %-: $?"; bg %1 >/dev/null; wait %1
+
+  - name: "a stopped job stays the current job after bg or a new job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 4' >/dev/null 2>&1 & sleep .1; sh -c 'kill -STOP $$; exit 5' >/dev/null 2>&1 & sleep .1; bg >/dev/null; bg >/dev/null; wait %1; echo "job 1: $?"; wait %2; echo "job 2: $?"
+      sh -c 'kill -STOP $$; exit 4' >/dev/null 2>&1 & sleep .1; sleep .3 & wait %+; [ $? -gt 128 ] && echo "%+ is the stopped job"; bg %1 >/dev/null; wait %1 %2
+
+  - name: "wait -n PID gives the status of a waited job that a new job replaced"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 7' 2>/dev/null; bg >/dev/null; p=$!; wait "$p"; wait -n "$p"; echo "before: $?"; (sleep 0.3) & wait -n "$p"; echo "after: $?"; wait -n
+
+  - name: "wait sees a job that stopped during an earlier operand as the current job"
+    ignore_stderr: true
+    timeout_in_seconds: 10
+    stdin: |
+      set -m
+      sh -c 'sleep 0.05; kill -STOP $$; exit 4' >/dev/null 2>&1 & { sleep 0.3; exit 9; } & wait %1 %+; [ $? -gt 128 ] && echo "%+ is the stopped job"; kill -9 %1; wait %2
 
   - name: "wait returns at once for a stopped job"
     ignore_stderr: true

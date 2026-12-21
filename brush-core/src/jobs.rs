@@ -18,19 +18,17 @@ use crate::traps;
 
 pub(crate) type JobResult = (Job, Result<ExecutionResult, error::Error>);
 
-/// The most process statuses that the job manager keeps for the processes of jobs that it no
-/// longer manages.
-const ENDED_PROCESS_STATUS_LIMIT: usize = 1024;
+/// A future that yields a job's next event, for `JobManager::wait_for_first`: its ID, and its
+/// result if it completed, or `None` if it was continued after a stop.
+type JobEventFuture<'a> = std::pin::Pin<
+    Box<dyn Future<Output = (usize, Result<Option<ExecutionResult>, error::Error>)> + Send + 'a>,
+>;
 
 /// Manages the jobs that are currently managed by the shell.
 #[derive(Default)]
 pub struct JobManager {
     /// The jobs that are currently managed by the shell.
     pub jobs: Vec<Job>,
-
-    /// The exit codes of the processes of jobs that ended and are no longer managed, oldest
-    /// first, so that `wait` can still give the status of such a process.
-    ended_process_statuses: VecDeque<(sys::process::ProcessId, ExecutionExitCode)>,
 }
 
 /// Represents a task that is part of a job.
@@ -81,6 +79,15 @@ pub(crate) enum StatusStage {
     Last,
     /// The last stage that failed, if one failed; as with `pipefail`.
     LastFailed,
+}
+
+/// A task of a job, with whether the job found it stopped. A wait that finds the task stopped
+/// records that here, so that a later wait knows it even if the first was cancelled.
+struct TrackedTask {
+    /// The task.
+    task: JobTask,
+    /// Whether the task is stopped.
+    stopped: bool,
 }
 
 /// Represents the result of waiting on a job task.
@@ -149,12 +156,11 @@ impl JobManager {
         Self::default()
     }
 
-    /// Adds a job to the job manager and marks it as the current job;
-    /// returns an immutable reference to the job.
+    /// Adds a job to the job manager; returns an immutable reference to the job.
     ///
-    /// First, the jobs whose status was already returned are no longer managed. The old current
-    /// job becomes the previous job. The new job gets the ID after the highest ID of the managed
-    /// jobs.
+    /// First, the jobs whose status was already returned are no longer managed. The new job gets
+    /// the ID after the highest ID of the managed jobs. It becomes the current job, unless a job
+    /// is stopped: as in bash, a stopped job stays the current job.
     ///
     /// # Arguments
     ///
@@ -169,42 +175,42 @@ impl JobManager {
         }
 
         job.id = self.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-        job.annotation = JobAnnotation::None;
         self.jobs.push(job);
+        self.update_marks();
 
-        let index = self.jobs.len() - 1;
-        self.make_current(index);
-        &self.jobs[index]
+        #[allow(clippy::unwrap_used, reason = "we just pushed an element")]
+        self.jobs.last().unwrap()
     }
 
-    /// Makes the job at the given index the current job; the old current job becomes the
-    /// previous job.
-    ///
-    /// # Arguments
-    ///
-    /// * `index` - The index of the job.
-    fn make_current(&mut self, index: usize) {
-        if self.jobs[index].is_current() {
-            return;
+    /// Gives the marks again if a job stopped or ran again since the job manager last gave
+    /// them. Otherwise, as in bash, each job keeps its mark, even a job whose status `wait`
+    /// returned.
+    fn update_marks_if_states_changed(&mut self) {
+        if self.jobs.iter().any(|job| job.state_changed) {
+            self.update_marks();
         }
+    }
+
+    /// Gives the current-job and previous-job marks as bash does. Stopped jobs come first, the
+    /// most recently stopped first; then the other jobs, the newest first. A job whose status
+    /// `wait` returned has no mark.
+    fn update_marks(&mut self) {
+        let mut ranked: Vec<usize> = (0..self.jobs.len())
+            .filter(|&index| !self.jobs[index].is_done())
+            .collect();
+        ranked.sort_by_key(|&index| std::cmp::Reverse(self.jobs[index].mark_rank()));
 
         for job in &mut self.jobs {
-            job.annotation = match job.annotation {
-                JobAnnotation::Current => JobAnnotation::Previous,
-                JobAnnotation::Previous | JobAnnotation::None => JobAnnotation::None,
-            };
+            job.annotation = JobAnnotation::None;
+            job.state_changed = false;
         }
 
-        self.jobs[index].annotation = JobAnnotation::Current;
-    }
+        if let Some(&index) = ranked.first() {
+            self.jobs[index].annotation = JobAnnotation::Current;
+        }
 
-    /// Makes each job that stopped since the job manager last looked the current job, in turn.
-    fn make_newly_stopped_jobs_current(&mut self) {
-        for index in 0..self.jobs.len() {
-            if self.jobs[index].newly_stopped {
-                self.jobs[index].newly_stopped = false;
-                self.make_current(index);
-            }
+        if let Some(&index) = ranked.get(1) {
+            self.jobs[index].annotation = JobAnnotation::Previous;
         }
     }
 
@@ -266,15 +272,16 @@ impl JobManager {
             let _ = job.wait().await?;
         }
 
-        self.make_newly_stopped_jobs_current();
+        self.update_marks_if_states_changed();
 
         Ok(self.sweep_completed_jobs())
     }
 
-    /// Waits for the first of the given running jobs to complete, and returns its result; that
-    /// job is then no longer managed. A job that stops stays managed, and the wait goes on for
-    /// the others. Returns `None` if no running job has one of the given IDs, or if each of them
-    /// stops.
+    /// Waits for the first of the given jobs to complete; returns its result and the job, which
+    /// is then no longer managed. A job that stops stays managed, and the wait goes on for the
+    /// others. While one of the given jobs runs, the wait also watches the given stopped jobs,
+    /// and waits for one again once it is continued. Returns `None` if none of the given jobs
+    /// runs.
     ///
     /// # Arguments
     ///
@@ -282,22 +289,31 @@ impl JobManager {
     pub async fn wait_for_first(
         &mut self,
         job_ids: &[usize],
-    ) -> Result<Option<ExecutionResult>, error::Error> {
+    ) -> Result<Option<(ExecutionResult, Job)>, error::Error> {
         loop {
-            let waits: Vec<_> = self
-                .jobs
-                .iter_mut()
-                .filter(|job| job_ids.contains(&job.id) && matches!(job.state, JobState::Running))
-                .map(|job| Box::pin(async move { (job.id, job.wait().await) }))
-                .collect();
+            self.refresh_job_states()?;
 
-            if waits.is_empty() {
+            if !self
+                .jobs
+                .iter()
+                .any(|job| job_ids.contains(&job.id) && matches!(job.state, JobState::Running))
+            {
                 return Ok(None);
             }
 
+            let waits: Vec<JobEventFuture<'_>> = self
+                .jobs
+                .iter_mut()
+                .filter(|job| job_ids.contains(&job.id) && !job.is_done())
+                .map(Job::next_event)
+                .collect();
+
             let ((job_id, result), _, _) = futures::future::select_all(waits).await;
-            let result = result?;
-            self.make_newly_stopped_jobs_current();
+            let Some(result) = result? else {
+                continue;
+            };
+
+            self.update_marks_if_states_changed();
 
             let Some(index) = self
                 .jobs
@@ -307,38 +323,24 @@ impl JobManager {
                 continue;
             };
 
-            self.remove_job(index);
-            return Ok(Some(result));
+            let job = self.remove_job(index);
+            return Ok(Some((result, job)));
         }
     }
 
     /// Brings the states of the jobs up to date. Each background job takes over the pipeline
-    /// that it ran, if that pipeline stopped. A stopped job whose process was continued is
-    /// running again. Each job that stopped since the job manager last looked becomes the
-    /// current job.
+    /// that it ran, if that pipeline stopped. A stopped job whose process was continued or ended
+    /// is running again. If a job stopped or ran again, the current-job and previous-job marks
+    /// are given again.
     pub fn refresh_job_states(&mut self) -> Result<(), error::Error> {
         for job in &mut self.jobs {
             job.take_over_stopped_pipeline();
             job.notice_continue()?;
         }
 
-        self.make_newly_stopped_jobs_current();
+        self.update_marks_if_states_changed();
 
         Ok(())
-    }
-
-    /// Returns the exit code of the given process of a job that ended and is no longer
-    /// managed, if the job manager kept it.
-    ///
-    /// # Arguments
-    ///
-    /// * `pid` - The process ID.
-    pub fn ended_process_status(&self, pid: sys::process::ProcessId) -> Option<ExecutionExitCode> {
-        self.ended_process_statuses
-            .iter()
-            .rev()
-            .find(|(ended_pid, _)| *ended_pid == pid)
-            .map(|(_, exit_code)| *exit_code)
     }
 
     /// Polls all managed jobs for completion.
@@ -359,7 +361,7 @@ impl JobManager {
             }
         }
 
-        self.make_newly_stopped_jobs_current();
+        self.update_marks_if_states_changed();
 
         Ok(results)
     }
@@ -381,66 +383,8 @@ impl JobManager {
 
     fn remove_job(&mut self, index: usize) -> Job {
         let job = self.jobs.remove(index);
-        self.keep_process_statuses(&job);
-        self.clear_marks_of_done_jobs();
-        self.restore_current_job();
-        self.restore_previous_job();
+        self.update_marks();
         job
-    }
-
-    /// Keeps the exit code of each process of a job that ended, for `wait` to give later.
-    fn keep_process_statuses(&mut self, job: &Job) {
-        if !job.is_done() {
-            return;
-        }
-
-        let exit_code = job.exit_code();
-        for pid in job.process_ids() {
-            if self.ended_process_statuses.len() == ENDED_PROCESS_STATUS_LIMIT {
-                self.ended_process_statuses.pop_front();
-            }
-            self.ended_process_statuses.push_back((pid, exit_code));
-        }
-    }
-
-    fn clear_marks_of_done_jobs(&mut self) {
-        for job in self.jobs.iter_mut().filter(|job| job.is_done()) {
-            job.annotation = JobAnnotation::None;
-        }
-    }
-
-    fn restore_current_job(&mut self) {
-        if self.current_job().is_some() {
-            return;
-        }
-
-        let Some(index) = self
-            .jobs
-            .iter()
-            .position(Job::is_prev)
-            .or_else(|| self.jobs.iter().rposition(|job| !job.is_done()))
-        else {
-            return;
-        };
-
-        self.jobs[index].annotation = JobAnnotation::Current;
-    }
-
-    fn restore_previous_job(&mut self) {
-        if self.prev_job().is_some() {
-            return;
-        }
-
-        let Some(job) = self
-            .jobs
-            .iter_mut()
-            .rev()
-            .find(|job| !job.is_current() && !job.is_done())
-        else {
-            return;
-        };
-
-        job.annotation = JobAnnotation::Previous;
     }
 }
 
@@ -492,7 +436,7 @@ impl Display for JobAnnotation {
 /// Encapsulates a set of processes managed by the shell as a single unit.
 pub struct Job {
     /// The tasks that make up the job.
-    tasks: VecDeque<JobTask>,
+    tasks: VecDeque<TrackedTask>,
 
     /// The annotation of the job (e.g., current, previous).
     annotation: JobAnnotation,
@@ -519,8 +463,12 @@ pub struct Job {
     /// For a background job, where its pipeline puts the job that it makes when it stops.
     stopped_pipeline_slot: Option<StoppedPipelineSlot>,
 
-    /// Whether the job stopped since the job manager last made such a job the current job.
-    newly_stopped: bool,
+    /// When the job stopped, while it is stopped; the job manager makes the most recently
+    /// stopped job the current job.
+    stopped_at: Option<std::time::Instant>,
+
+    /// Whether the job stopped or ran again since the job manager last gave the marks.
+    state_changed: bool,
 }
 
 impl Display for Job {
@@ -606,10 +554,15 @@ impl Job {
                 JobStage::Task(task) => {
                     stage_exit_codes.push(None);
                     process_ids.extend(task.process_id());
-                    tasks.push_back(task);
+                    tasks.push_back(TrackedTask {
+                        task,
+                        stopped: matches!(state, JobState::Stopped),
+                    });
                 }
             }
         }
+
+        let stopped_at = matches!(state, JobState::Stopped).then(std::time::Instant::now);
 
         Self {
             id: 0,
@@ -621,7 +574,8 @@ impl Job {
             stage_exit_codes,
             status_stage,
             stopped_pipeline_slot: None,
-            newly_stopped: false,
+            stopped_at,
+            state_changed: false,
         }
     }
 
@@ -658,7 +612,8 @@ impl Job {
         matches!(self.annotation, JobAnnotation::Previous)
     }
 
-    const fn is_done(&self) -> bool {
+    /// Returns whether `wait` returned the job's status.
+    pub(crate) const fn is_done(&self) -> bool {
         matches!(self.state, JobState::Done)
     }
 
@@ -671,7 +626,7 @@ impl Job {
         tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", self.id);
 
         while let Some(task) = self.tasks.front_mut() {
-            let Some(task_result) = task.poll() else {
+            let Some(task_result) = task.task.poll() else {
                 return Ok(None);
             };
 
@@ -705,9 +660,16 @@ impl Job {
         let mut index = self.tasks.len();
         while index > 0 {
             index -= 1;
-            if let JobTaskWaitResult::Completed(result) = self.tasks[index].wait().await? {
-                self.tasks.remove(index);
-                self.record_exit_code_of_unfinished_stage(index, result.exit_code);
+            if self.tasks[index].stopped {
+                continue;
+            }
+
+            match self.tasks[index].task.wait().await? {
+                JobTaskWaitResult::Completed(result) => {
+                    self.tasks.remove(index);
+                    self.record_exit_code_of_unfinished_stage(index, result.exit_code);
+                }
+                JobTaskWaitResult::Stopped => self.tasks[index].stopped = true,
             }
         }
 
@@ -725,14 +687,14 @@ impl Job {
         Ok(self.exit_code().into())
     }
 
-    /// For a pipeline that stopped: finds each stopped stage that ended, or that was continued,
-    /// since it stopped. It waits again for a continued stage, until that stage ends or stops
-    /// again, and records the exit code of each stage that ended. Returns whether a stage is
-    /// still stopped; if none is, the job is done.
+    /// For a pipeline whose tasks have each stopped or ended: finds each stopped task that
+    /// ended, or that was continued, since it stopped. It waits again for a continued task,
+    /// until that task ends or stops again, and records the exit code of each stage that ended.
+    /// Returns whether a task is still stopped; if none is, the job is done.
     pub(crate) async fn settle_stopped_stages(&mut self) -> Result<bool, error::Error> {
         let mut index = 0;
         while index < self.tasks.len() {
-            if let Some(result) = self.tasks[index].poll() {
+            if let Some(result) = self.tasks[index].task.poll() {
                 self.tasks.remove(index);
                 self.record_exit_code_of_unfinished_stage(
                     index,
@@ -742,14 +704,18 @@ impl Job {
                 continue;
             }
 
-            if !self.tasks[index].poll_for_continue()? {
+            if !self.tasks[index].task.poll_for_continue()? {
                 index += 1;
                 continue;
             }
 
-            if let JobTaskWaitResult::Completed(result) = self.tasks[index].wait().await? {
-                self.tasks.remove(index);
-                self.record_exit_code_of_unfinished_stage(index, result.exit_code);
+            self.tasks[index].stopped = false;
+            match self.tasks[index].task.wait().await? {
+                JobTaskWaitResult::Completed(result) => {
+                    self.tasks.remove(index);
+                    self.record_exit_code_of_unfinished_stage(index, result.exit_code);
+                }
+                JobTaskWaitResult::Stopped => self.tasks[index].stopped = true,
             }
             index = 0;
         }
@@ -781,41 +747,104 @@ impl Job {
     }
 
     /// Records that the job stopped.
-    const fn stop(&mut self) {
+    fn stop(&mut self) {
         self.state = JobState::Stopped;
-        self.newly_stopped = true;
+        self.stopped_at = Some(std::time::Instant::now());
+        self.state_changed = true;
     }
 
-    /// Records that a stopped job is running again, if one of its processes was continued or
-    /// has ended; records the exit code of each stage that ended.
+    /// Records that the job and each of its tasks run.
+    fn mark_running(&mut self) {
+        self.state = JobState::Running;
+        self.stopped_at = None;
+        self.state_changed = true;
+        for task in &mut self.tasks {
+            task.stopped = false;
+        }
+    }
+
+    /// Brings the state of a job that has stopped tasks up to date: records each stopped task
+    /// that was continued or that ended, and the exit code of each stage that ended. The job is
+    /// stopped only while each of its tasks is stopped.
     fn notice_continue(&mut self) -> Result<(), error::Error> {
-        if !matches!(self.state, JobState::Stopped) {
+        if matches!(self.state, JobState::Done) {
             return Ok(());
         }
 
-        let mut continued = false;
         let mut index = 0;
         while index < self.tasks.len() {
-            if let Some(result) = self.tasks[index].poll() {
+            if !self.tasks[index].stopped {
+                index += 1;
+                continue;
+            }
+
+            if let Some(result) = self.tasks[index].task.poll() {
                 self.tasks.remove(index);
                 self.record_exit_code_of_unfinished_stage(
                     index,
                     result.map_or(ExecutionExitCode::GeneralError, |result| result.exit_code),
                 );
-                continued = true;
                 continue;
             }
 
-            continued |= self.tasks[index].poll_for_continue()?;
+            if self.tasks[index].task.poll_for_continue()? {
+                self.tasks[index].stopped = false;
+            }
             index += 1;
         }
 
-        if continued {
+        let each_task_stopped =
+            !self.tasks.is_empty() && self.tasks.iter().all(|task| task.stopped);
+        if !each_task_stopped {
+            if matches!(self.state, JobState::Stopped) {
+                self.state_changed = true;
+            }
             self.state = JobState::Running;
-            self.newly_stopped = false;
+            self.stopped_at = None;
+            return Ok(());
+        }
+
+        if !matches!(self.state, JobState::Stopped) {
+            self.stop();
         }
 
         Ok(())
+    }
+
+    /// Waits until a stopped job runs again: until one of its stopped tasks is continued or
+    /// ends.
+    async fn wait_for_continue(&mut self) -> Result<(), error::Error> {
+        #[allow(unused_mut, reason = "only mutated on some platforms")]
+        let mut sigchld = sys::signal::chld_signal_listener()?;
+
+        loop {
+            self.notice_continue()?;
+            if !matches!(self.state, JobState::Stopped) {
+                return Ok(());
+            }
+
+            if sigchld.recv().await.is_none() {
+                futures::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// Returns a future for the job's next event, for `JobManager::wait_for_first`: for a
+    /// stopped job, that it runs again; otherwise, that it completes or stops.
+    fn next_event(&mut self) -> JobEventFuture<'_> {
+        if matches!(self.state, JobState::Stopped) {
+            return Box::pin(
+                async move { (self.id, self.wait_for_continue().await.map(|()| None)) },
+            );
+        }
+
+        Box::pin(async move { (self.id, self.wait().await.map(Some)) })
+    }
+
+    /// Returns the job's rank for the current-job and previous-job marks: a stopped job ranks
+    /// above a running one, and a more recently stopped job, or else a newer job, ranks higher.
+    const fn mark_rank(&self) -> (Option<std::time::Instant>, usize) {
+        (self.stopped_at, self.id)
     }
 
     /// Records the exit code of the stage of the given task, which has ended.
@@ -882,7 +911,7 @@ impl Job {
     fn continue_job(&mut self) -> Result<(), error::Error> {
         if matches!(self.state, JobState::Stopped) {
             self.continue_processes()?;
-            self.state = JobState::Running;
+            self.mark_running();
         } else {
             // As bash does for `fg`, continue it anyway: it may have been stopped without the
             // shell noticing yet (e.g., by reading from the terminal in the background).
@@ -936,7 +965,7 @@ impl Job {
         }
 
         if sys::signal::ends_stop(signal) && matches!(self.state, JobState::Stopped) {
-            self.state = JobState::Running;
+            self.mark_running();
         }
 
         Ok(())
@@ -944,7 +973,7 @@ impl Job {
 
     /// Tries to retrieve a "representative" pid for the job.
     pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
-        self.tasks.iter().find_map(JobTask::process_id)
+        self.tasks.iter().find_map(|task| task.task.process_id())
     }
 
     /// Returns the known process IDs of the job's processes, those that have ended included.
@@ -962,7 +991,7 @@ impl Job {
     /// Returns the job's own process group, if it has one: under job control, its processes
     /// run in a group of their own, which needn't be led by the first of them.
     fn own_process_group(&self) -> Option<sys::process::ProcessId> {
-        self.tasks.iter().find_map(|task| match task {
+        self.tasks.iter().find_map(|task| match &task.task {
             JobTask::External(child) => child.pgid(),
             JobTask::Internal(_) => None,
         })
@@ -992,10 +1021,13 @@ mod tests {
     }
 
     fn stopped_job() -> Job {
-        Job {
-            state: JobState::Stopped,
-            ..running_job()
-        }
+        Job::new(
+            [JobTask::Internal(tasks::TaskHandle::from_future(
+                futures::future::pending(),
+            ))],
+            String::from("job"),
+            JobState::Stopped,
+        )
     }
 
     fn finished_job(exit_code: u8) -> Job {
@@ -1204,6 +1236,13 @@ mod tests {
         assert_eq!(stage_exit_codes(&job), vec![None, Some(9)]);
     }
 
+    fn stopped_pipeline_job(
+        stages: impl IntoIterator<Item = JobStage>,
+        status_stage: StatusStage,
+    ) -> Job {
+        Job::from_stages(stages, String::from("job"), JobState::Stopped, status_stage)
+    }
+
     fn background_job_whose_pipeline_stops(pipeline: Job) -> Job {
         let slot = StoppedPipelineSlot::default();
         let pipeline_slot = slot.clone();
@@ -1216,7 +1255,7 @@ mod tests {
 
     #[test]
     fn wait_takes_over_the_pipeline_of_a_background_job_that_stops() {
-        let mut job = background_job_whose_pipeline_stops(pipeline_job(
+        let mut job = background_job_whose_pipeline_stops(stopped_pipeline_job(
             [JobStage::Task(task(7))],
             StatusStage::Last,
         ));
@@ -1234,7 +1273,7 @@ mod tests {
 
     #[test]
     fn poll_done_takes_over_the_pipeline_of_a_background_job_that_stops() {
-        let mut job = background_job_whose_pipeline_stops(pipeline_job(
+        let mut job = background_job_whose_pipeline_stops(stopped_pipeline_job(
             [JobStage::Task(JobTask::Internal(
                 tasks::TaskHandle::from_future(futures::future::pending()),
             ))],
@@ -1246,10 +1285,10 @@ mod tests {
         assert!(matches!(job.state, JobState::Stopped));
     }
 
-    #[test]
-    fn wait_for_first_skips_a_background_job_whose_pipeline_stops() {
+    #[tokio::test]
+    async fn wait_for_first_skips_a_background_job_whose_pipeline_stops() {
         let mut manager = JobManager::new();
-        manager.add_as_current(background_job_whose_pipeline_stops(pipeline_job(
+        manager.add_as_current(background_job_whose_pipeline_stops(stopped_pipeline_job(
             [JobStage::Task(JobTask::Internal(
                 tasks::TaskHandle::from_future(futures::future::pending()),
             ))],
@@ -1257,9 +1296,12 @@ mod tests {
         )));
         manager.add_as_current(finished_job(5));
 
-        let result = futures::executor::block_on(manager.wait_for_first(&[1, 2])).unwrap();
+        let result = manager.wait_for_first(&[1, 2]).await.unwrap();
 
-        assert_eq!(result.map(|result| u8::from(result.exit_code)), Some(5));
+        assert_eq!(
+            result.map(|(result, _)| u8::from(result.exit_code)),
+            Some(5)
+        );
         assert_eq!(job_ids(&manager), vec![1]);
         assert!(matches!(manager.jobs[0].state, JobState::Stopped));
     }
@@ -1367,7 +1409,10 @@ mod tests {
 
         let result = futures::executor::block_on(manager.wait_for_first(&[1, 2])).unwrap();
 
-        assert_eq!(result.map(|result| u8::from(result.exit_code)), Some(4));
+        assert_eq!(
+            result.map(|(result, _)| u8::from(result.exit_code)),
+            Some(4)
+        );
         assert_eq!(job_ids(&manager), vec![1]);
     }
 
@@ -1379,7 +1424,10 @@ mod tests {
 
         let result = futures::executor::block_on(manager.wait_for_first(&[2])).unwrap();
 
-        assert_eq!(result.map(|result| u8::from(result.exit_code)), Some(6));
+        assert_eq!(
+            result.map(|(result, _)| u8::from(result.exit_code)),
+            Some(6)
+        );
         assert_eq!(job_ids(&manager), vec![1]);
     }
 

@@ -35,8 +35,6 @@ enum Operand<'a> {
     Job(&'a mut Job),
     /// A job spec that names no job.
     NoSuchJob,
-    /// A process ID of a job that ended and is no longer managed, with its exit code.
-    Ended(ExecutionExitCode),
     /// A process ID that's no job's.
     NotAChild,
     /// Neither a process ID nor a job spec.
@@ -68,8 +66,7 @@ impl<'a> Operand<'a> {
             return Self::Job(&mut jobs.jobs[index]);
         }
 
-        jobs.ended_process_status(pid)
-            .map_or(Self::NotAChild, Self::Ended)
+        Self::NotAChild
     }
 }
 
@@ -98,11 +95,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         let mut result = ExecutionResult::success();
 
         for id in &self.ids {
+            context.shell.jobs_mut().refresh_job_states()?;
+            let ended_exit_code = Self::ended_exit_code(&context, id);
             result = match Operand::resolve(context.shell.jobs_mut(), id) {
                 // Take the job's status, but not its control flow: an `exit` in a
                 // background job ends only that job.
                 Operand::Job(job) => job.wait().await?.exit_code.into(),
-                Operand::Ended(exit_code) => exit_code.into(),
+                Operand::NotAChild if ended_exit_code.is_some() => {
+                    ended_exit_code.map_or_else(ExecutionResult::success, Into::into)
+                }
                 Operand::NoSuchJob => {
                     writeln!(
                         context.stderr(),
@@ -135,11 +136,26 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 }
 
 impl WaitCommand {
+    /// Returns the exit code that the shell kept for the process that an operand names, if the
+    /// operand is a process ID and the shell kept one.
+    fn ended_exit_code<SE: brush_core::ShellExtensions>(
+        context: &ExecutionContext<'_, SE>,
+        operand: &str,
+    ) -> Option<ExecutionExitCode> {
+        if operand.is_empty() || !operand.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+
+        let pid = operand.parse().ok()?;
+        context.shell.ended_process_status(pid)
+    }
+
     /// Waits for all jobs.
     async fn wait_for_all<SE: brush_core::ShellExtensions>(
         context: ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, brush_core::Error> {
         let jobs = context.shell.jobs_mut().wait_all().await?;
+        context.shell.forget_ended_process_statuses();
 
         if context.shell.options().enable_job_control {
             for job in jobs {
@@ -160,10 +176,11 @@ impl WaitCommand {
         let mut ended_exit_code = None;
 
         for id in &self.ids {
+            let operand_exit_code = Self::ended_exit_code(&context, id);
             match Operand::resolve(context.shell.jobs_mut(), id) {
                 Operand::Job(job) => job_ids.push(job.id),
-                Operand::Ended(exit_code) => {
-                    ended_exit_code = ended_exit_code.or(Some(exit_code));
+                Operand::NotAChild if operand_exit_code.is_some() => {
+                    ended_exit_code = ended_exit_code.or(operand_exit_code);
                 }
                 Operand::NoSuchJob => {
                     writeln!(
@@ -204,11 +221,16 @@ impl WaitCommand {
             job_ids = context.shell.jobs().jobs.iter().map(|job| job.id).collect();
         }
 
-        let result = context.shell.jobs_mut().wait_for_first(&job_ids).await?;
+        let Some((result, job)) = context.shell.jobs_mut().wait_for_first(&job_ids).await? else {
+            return Ok(ExecutionExitCode::NotFound.into());
+        };
 
-        Ok(result.map_or_else(
-            || ExecutionExitCode::NotFound.into(),
-            |result| result.exit_code.into(),
-        ))
+        if let Some(pid) = job.process_ids().last() {
+            context
+                .shell
+                .keep_ended_process_status(pid, result.exit_code);
+        }
+
+        Ok(result.exit_code.into())
     }
 }

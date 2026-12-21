@@ -22,58 +22,77 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         context.shell.jobs_mut().refresh_job_states()?;
 
+        let job_id = match &self.job_spec {
+            Some(job_spec) => context
+                .shell
+                .jobs_mut()
+                .resolve_job_spec(job_spec)
+                .map(|job| job.id),
+            None => context.shell.jobs().current_job().map(|job| job.id),
+        };
+
+        let Some(job_id) = job_id else {
+            match &self.job_spec {
+                Some(job_spec) => writeln!(
+                    context.stderr(),
+                    "{}: {}: no such job",
+                    context.command_name,
+                    job_spec
+                )?,
+                None => writeln!(context.stderr(), "{}: no current job", context.command_name)?,
+            }
+            return Ok(ExecutionResult::general_error());
+        };
+
+        Self::run_in_foreground(context, job_id).await
+    }
+}
+
+impl FgCommand {
+    /// Moves the job with the given ID to the foreground and waits for it. If it stops, reports
+    /// it with the marks that its stop gives.
+    async fn run_in_foreground<SE: brush_core::ShellExtensions>(
+        context: brush_core::ExecutionContext<'_, SE>,
+        job_id: usize,
+    ) -> Result<ExecutionResult, brush_core::Error> {
         let mut stdout = context.stdout();
 
         // Read interactive option before taking mutable borrow on jobs
         let is_interactive = context.shell.options().interactive;
 
-        if let Some(job_spec) = &self.job_spec {
-            if let Some(job) = context.shell.jobs_mut().resolve_job_spec(job_spec) {
-                job.move_to_foreground()?;
-                writeln!(stdout, "{}", job.command_line)?;
+        let Some(job) = context
+            .shell
+            .jobs_mut()
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == job_id)
+        else {
+            return Ok(ExecutionResult::general_error());
+        };
 
-                let result = job.wait().await?;
-                if is_interactive {
-                    sys::terminal::move_self_to_foreground()?;
-                }
+        job.move_to_foreground()?;
+        writeln!(stdout, "{}", job.command_line)?;
 
-                if matches!(job.state, jobs::JobState::Stopped) {
-                    // N.B. We use the '\r' to overwrite any ^Z output.
-                    let formatted = job.to_string();
-                    writeln!(context.stderr(), "\r{formatted}")?;
-                }
+        let result = job.wait().await?;
+        let stopped = matches!(job.state, jobs::JobState::Stopped);
+        if is_interactive {
+            sys::terminal::move_self_to_foreground()?;
+        }
 
-                Ok(result)
-            } else {
-                writeln!(
-                    context.stderr(),
-                    "{}: {}: no such job",
-                    context.command_name,
-                    job_spec
-                )?;
-                Ok(ExecutionResult::general_error())
-            }
-        } else {
-            if let Some(job) = context.shell.jobs_mut().current_job_mut() {
-                job.move_to_foreground()?;
-                writeln!(stdout, "{}", job.command_line)?;
-
-                let result = job.wait().await?;
-                if is_interactive {
-                    sys::terminal::move_self_to_foreground()?;
-                }
-
-                if matches!(job.state, jobs::JobState::Stopped) {
-                    // N.B. We use the '\r' to overwrite any ^Z output.
-                    let formatted = job.to_string();
-                    writeln!(context.stderr(), "\r{formatted}")?;
-                }
-
-                Ok(result)
-            } else {
-                writeln!(context.stderr(), "{}: no current job", context.command_name)?;
-                Ok(ExecutionResult::general_error())
+        if stopped {
+            context.shell.jobs_mut().refresh_job_states()?;
+            if let Some(job) = context
+                .shell
+                .jobs()
+                .jobs
+                .iter()
+                .find(|job| job.id == job_id)
+            {
+                // N.B. We use the '\r' to overwrite any ^Z output.
+                writeln!(context.stderr(), "\r{job}")?;
             }
         }
+
+        Ok(result)
     }
 }

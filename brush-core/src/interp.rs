@@ -705,7 +705,7 @@ async fn wait_for_pipeline_processes_and_update_status(
         return Box::pin(hand_off_stopped_pipeline(job, slot)).await;
     }
 
-    let job = shell.jobs_mut().add_as_current(job);
+    let job = shell.add_job(job);
     let formatted = job.to_string();
 
     // N.B. We use the '\r' to overwrite any ^Z output.

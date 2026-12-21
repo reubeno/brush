@@ -32,6 +32,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
                     let pid = job.process_ids().next();
                     context.shell.set_last_background_pid(pid);
                     warn_if_running(&context, running)?;
+                    context.shell.jobs_mut().refresh_job_states()?;
                 } else {
                     writeln!(
                         context.stderr(),
@@ -49,6 +50,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
                 let pid = job.process_ids().next();
                 context.shell.set_last_background_pid(pid);
                 warn_if_running(&context, running)?;
+                context.shell.jobs_mut().refresh_job_states()?;
             } else {
                 writeln!(context.stderr(), "{}: no current job", context.command_name)?;
                 exit_code = ExecutionResult::general_error();

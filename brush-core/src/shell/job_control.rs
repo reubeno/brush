@@ -17,6 +17,12 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
 
         let results = self.jobs.poll()?;
 
+        for (job, result) in &results {
+            if let (Some(pid), Ok(result)) = (job.process_ids().last(), result) {
+                self.keep_ended_process_status(pid, result.exit_code);
+            }
+        }
+
         if !self.options.enable_job_control {
             return Ok(());
         }

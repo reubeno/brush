@@ -1,16 +1,16 @@
 //! Module defining the core shell structure and behavior.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
 use crate::{
-    ExecutionControlFlow, ExecutionResult, builtins, env::ShellEnvironment, error, extensions,
-    functions, interfaces, jobs, keywords, openfiles, options::RuntimeOptions, pathcache, sys,
-    wellknownvars,
+    ExecutionControlFlow, ExecutionExitCode, ExecutionResult, builtins, env::ShellEnvironment,
+    error, extensions, functions, interfaces, jobs, keywords, openfiles, options::RuntimeOptions,
+    pathcache, sys, wellknownvars,
 };
 
 /// Type for storing a key bindings helper.
@@ -47,6 +47,9 @@ mod traps;
 pub use builder::{CreateOptions, ShellBuilder, ShellBuilderState};
 pub use initscripts::{ProfileLoadBehavior, RcLoadBehavior};
 pub use state::ShellState;
+
+/// The most exit codes that the shell keeps for processes of jobs that `wait -n` returned.
+const ENDED_PROCESS_STATUS_LIMIT: usize = 1024;
 
 /// Represents an instance of a shell.
 ///
@@ -99,6 +102,11 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The process ID of the last job started in the background, if it has one: `$!`.
     #[cfg_attr(feature = "serde", serde(skip))]
     last_background_pid: Option<sys::process::ProcessId>,
+
+    /// The exit codes of processes of jobs that `wait -n` returned, oldest first, so that
+    /// `wait PID` can give them again.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    ended_process_statuses: VecDeque<(sys::process::ProcessId, ExecutionExitCode)>,
 
     /// Shell aliases.
     aliases: HashMap<String, String>,
@@ -182,6 +190,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             options: self.options.clone(),
             jobs: jobs::JobManager::new(),
             last_background_pid: self.last_background_pid,
+            ended_process_statuses: VecDeque::new(),
             aliases: self.aliases.clone(),
             last_exit_status: self.last_exit_status,
             last_exit_status_change_count: self.last_exit_status_change_count,
@@ -421,6 +430,25 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
     pub(crate) fn add_background_job(&mut self, job: jobs::Job) -> &jobs::Job {
         self.last_background_pid = job.representative_pid();
+        self.add_job(job)
+    }
+
+    /// Adds a job to the shell's jobs. First, it keeps the exit code of each job whose status
+    /// `wait` returned, which the job manager then no longer manages, so that `wait PID` can
+    /// give it again.
+    pub(crate) fn add_job(&mut self, job: jobs::Job) -> &jobs::Job {
+        let statuses: Vec<_> = self
+            .jobs
+            .jobs
+            .iter()
+            .filter(|job| job.is_done())
+            .filter_map(|job| job.process_ids().last().map(|pid| (pid, job.exit_code())))
+            .collect();
+
+        for (pid, exit_code) in statuses {
+            self.keep_ended_process_status(pid, exit_code);
+        }
+
         self.jobs.add_as_current(job)
     }
 
@@ -436,6 +464,43 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// * `pid` - The process ID of the job, if it has one.
     pub const fn set_last_background_pid(&mut self, pid: Option<sys::process::ProcessId>) {
         self.last_background_pid = pid;
+    }
+
+    /// Keeps the exit code of a process of a job that `wait -n` returned, so that `wait PID`
+    /// can give it again. The shell keeps at most the most recent 1024 such exit codes.
+    ///
+    /// # Arguments
+    ///
+    /// * `pid` - The process ID.
+    /// * `exit_code` - The exit code to give for it.
+    pub fn keep_ended_process_status(
+        &mut self,
+        pid: sys::process::ProcessId,
+        exit_code: ExecutionExitCode,
+    ) {
+        if self.ended_process_statuses.len() == ENDED_PROCESS_STATUS_LIMIT {
+            self.ended_process_statuses.pop_front();
+        }
+        self.ended_process_statuses.push_back((pid, exit_code));
+    }
+
+    /// Returns the exit code that the shell kept for the given process, if it kept one.
+    ///
+    /// # Arguments
+    ///
+    /// * `pid` - The process ID.
+    pub fn ended_process_status(&self, pid: sys::process::ProcessId) -> Option<ExecutionExitCode> {
+        self.ended_process_statuses
+            .iter()
+            .rev()
+            .find(|(ended_pid, _)| *ended_pid == pid)
+            .map(|(_, exit_code)| *exit_code)
+    }
+
+    /// Forgets each exit code that the shell kept for a process, as `wait` with no operands
+    /// does.
+    pub fn forget_ended_process_statuses(&mut self) {
+        self.ended_process_statuses.clear();
     }
 
     pub(crate) const fn command_number(&self) -> usize {
