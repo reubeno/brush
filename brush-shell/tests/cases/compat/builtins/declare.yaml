@@ -589,6 +589,22 @@ cases:
       another+=eFg
       declare -p another
 
+  - name: "Case attributes use single-character mappings"
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      declare -u upper="ß ﬁ ǰ İ ΟΣ ᾀx"
+      declare -p upper
+
+      declare -l lower="İ ΟΣ ᾀX"
+      declare -p lower
+
+      declare -c capitalized="ÉLAN vital"
+      declare -p capitalized
+
+      declare -c sharp="ßx"
+      declare -p sharp
+
   - name: "Declare invalid identifiers"
     ignore_stderr: true
     stdin: |
