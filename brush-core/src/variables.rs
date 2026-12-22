@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fmt::{Display, Write};
 
 use crate::shell::{Shell, ShellState};
-use crate::{error, escape, extensions};
+use crate::{case_convert, error, escape, extensions};
 
 /// A shell variable.
 #[derive(Clone, Debug)]
@@ -503,14 +503,12 @@ impl ShellVariable {
         } else {
             match update_transform {
                 ShellVariableUpdateTransform::None => (),
-                ShellVariableUpdateTransform::Lowercase => *s = (*s).to_lowercase(),
-                ShellVariableUpdateTransform::Uppercase => *s = (*s).to_uppercase(),
+                ShellVariableUpdateTransform::Lowercase => *s = case_convert::to_lowercase(s),
+                ShellVariableUpdateTransform::Uppercase => *s = case_convert::to_uppercase(s),
                 ShellVariableUpdateTransform::Capitalize => {
                     // This isn't really title-case; only the first character is capitalized.
-                    *s = s.to_lowercase();
-                    if let Some(c) = s.chars().next() {
-                        s.replace_range(0..1, &c.to_uppercase().to_string());
-                    }
+                    let lowered = case_convert::to_lowercase(s);
+                    *s = case_convert::uppercase_first_char(&lowered);
                 }
             }
         }

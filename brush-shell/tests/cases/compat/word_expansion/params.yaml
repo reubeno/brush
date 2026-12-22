@@ -525,6 +525,26 @@ cases:
       arr=("foo" "boo")
       echo "${arr[@]^^oo}"
 
+  - name: "Case modification uses single-character mappings"
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      s="ß ﬁ ǰ İ ΟΣ ᾀx"
+      echo "cap: ${s^}"
+      echo "low: ${s,}"
+      echo "up: ${s^^}"
+      echo "lo: ${s,,}"
+      echo "U: ${s@U}"
+      echo "L: ${s@L}"
+      echo "u: ${s@u}"
+
+      first="éx"
+      echo "first: ${first^}"
+      dotted="İx"
+      echo "dotted: ${dotted,} ${dotted,,} ${dotted@L}"
+      words="élan vital"
+      echo "words: ${words@u}"
+
   - name: "Substring replacement"
     stdin: |
       var="Hello, world!"
