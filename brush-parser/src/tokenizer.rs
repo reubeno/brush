@@ -2647,6 +2647,21 @@ case x in
     }
 
     #[test]
+    fn case_in_function_subshell() -> Result<()> {
+        for body in [
+            "function f ( case x in x) echo ok;; esac ); f",
+            "function f (case x in x) echo ok;; esac); f",
+            "function f (time -p case x in x) :;; esac); f",
+            "function f (echo <(:) case x in other); f",
+            "function f() (case x in x) :;; esac); f",
+            "f() (case x in x) :;; esac); f",
+        ] {
+            check_substitution(body)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bash_prefixes_are_ordinary_words_in_sh_mode() -> Result<()> {
         let options = TokenizerOptions {
             sh_mode: true,

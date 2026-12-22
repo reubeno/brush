@@ -55,11 +55,12 @@ impl Position {
         }
 
         // A pipeline after time may omit -p. A function body after the
-        // name may omit (). In either case, reconsider the first token
-        // of the command without consuming it as part of the prefix.
+        // name may omit (). If a nonempty parenthesized body follows
+        // the name, its first token starts a subshell command. In each
+        // case process the first command token in command position.
         let position = match (*self, operator, text) {
-            (Timed, false, "-p") | (FunctionBody, true, "(") => *self,
-            (Timed | FunctionBody, _, _) => Command,
+            (Timed, false, "-p") | (FunctionBody, true, "(") | (FunctionParen, true, ")") => *self,
+            (Timed | FunctionBody | FunctionParen, _, _) => Command,
             _ => *self,
         };
 

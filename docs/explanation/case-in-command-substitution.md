@@ -84,7 +84,10 @@ its arm body, and the empty pair in `f()` introduces a function body.
 
 In the second example `time` can take the optional flag `-p`. In the third
 example `function` takes a name and the parentheses after it are optional.
-In both examples the next word starts a command. The tracker recognizes
+In both examples the next word starts a command. After `function f (`
+the reader needs one more token to tell an empty pair from a subshell
+body. In `function f (case x in x) echo ok;; esac)` the first word inside
+the parentheses already starts a command. The tracker recognizes
 these prefixes in Bash command position, so `echo time -p case x in other`
 still supplies ordinary arguments. An incomplete substitution must still
 fail even when an arm has a closing parenthesis.

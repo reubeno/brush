@@ -463,3 +463,9 @@ cases:
       echo "$(function f() case y in x) echo missed;; *) echo matched;; esac; f)"
       echo "$(f() case x in x) echo ok;; esac; f)"
       echo "$(echo function f case x in other)"
+
+  - name: "Case in a function subshell inside command substitution"
+    stdin: |
+      v=$(function f ( case x in x) echo ok;; esac ); f); echo "$v"
+      echo "$(function f (case x in x) echo hit;; esac); f)"
+      echo "$(function f() (case y in x) echo no;; y) echo yes;; esac); f)"
