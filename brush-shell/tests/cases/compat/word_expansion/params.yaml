@@ -5,6 +5,19 @@ cases:
       x="abc"
       echo "len = ${#x}"
 
+  - name: "Substring offsets and lengths count characters, not bytes"
+    env:
+      LC_ALL: C.UTF-8
+    stdin: |
+      x="héllo"
+      echo "positive = ${x:1:3}"
+      echo "to end = ${x:2}"
+      echo "negative offset = ${x: -1}"
+      echo "negative offset with length = ${x: -2:1}"
+      echo "negative length = ${x:0:-1}"
+      arr=("hé" "llo")
+      echo "array = ${arr[@]: -1} ${arr[@]:0:1}"
+
   - name: "Parameter expression: default value"
     stdin: |
       value="value"
@@ -834,9 +847,8 @@ cases:
       echo "\${var:\$offset:\${length}}: ${var:$offset:${length}}"
 
   - name: "String length counts characters, not bytes"
-    # brush counts UTF-8 bytes. Under the suite's default LC_ALL=C bash agrees, so
-    # the oracle needs a UTF-8 locale for the difference to show at all.
-    known_failure: true
+    # Under the suite's default LC_ALL=C bash counts bytes too, so the oracle
+    # needs a UTF-8 locale for the difference to show at all.
     env:
       LC_ALL: "C.UTF-8"
     stdin: |
@@ -844,6 +856,10 @@ cases:
       echo "${#var}"
       var="테스트"
       echo "${#var}"
+      var="😀"
+      echo "${#var}"
+      arr=("hé" "llo")
+      echo "${#arr[0]} ${#arr[1]} ${#arr[@]}"
 
   - name: "Extglob-like text in parameter expansion default"
     stdin: |
