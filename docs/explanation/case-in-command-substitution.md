@@ -63,6 +63,32 @@ subshell adds its own real pair of parentheses. The same counting rule
 works at any such depth. Tracking takes constant additional space per
 expansion frame and does not reparse prefixes or introduce new recursion.
 
+## Where can a command start?
+
+The same four words can be a case header and its first pattern, or just
+arguments. Consider these Bash commands.
+
+```bash
+v=$(echo <(printf ok) case x in other); echo "$v"
+v=$(time -p case x in x) echo ok;; esac); echo "$v"
+v=$(function f case x in x) echo ok;; esac; f); echo "$v"
+```
+
+The first example passes a descriptor path and four more arguments to
+`echo`. Treating every `)` as the start of a new command would give
+`other` an implicit opener and consume the real substitution terminator.
+Closing a process substitution leaves the reader in argument position.
+A separator such as `;` or `&&` can start a command again. Two closing
+parentheses have special roles here. The end of a case pattern starts
+its arm body, and the empty pair in `f()` introduces a function body.
+
+In the second example `time` can take the optional flag `-p`. In the third
+example `function` takes a name and the parentheses after it are optional.
+In both examples the next word starts a command. The tracker recognizes
+these prefixes in Bash command position, so `echo time -p case x in other`
+still supplies ordinary arguments. An incomplete substitution must still
+fail even when an arm has a closing parenthesis.
+
 ## Keeping data and syntax separate
 
 Blank-only tokens preserve spacing but cannot be a selector or pattern.

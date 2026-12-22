@@ -336,6 +336,8 @@ struct ExpansionFrame {
     /// arithmetic expansion's contents, `<<` is always a shift; see
     /// [`NestedExpansion::is_arithmetic`].)
     arithmetic_command_parens: usize,
+    /// Whether command positions exclude Bash-only prefixes.
+    sh_mode: bool,
     /// Counts a case pattern's implicit opener inside command substitutions.
     case_position: case_pattern::Position,
 }
@@ -528,6 +530,7 @@ impl TokenParseState {
                 self.current_token(),
                 self.token_is_operator,
                 &mut frame.closers_needed,
+                frame.sh_mode,
             );
         }
 
@@ -946,6 +949,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             expansion: Some(expansion),
             depth,
             closers_needed: expansion.closers_after_opening(),
+            sh_mode: self.options.sh_mode,
             ..ExpansionFrame::default()
         };
 
@@ -2595,6 +2599,67 @@ case x in
     }
 
     #[test]
+    fn case_after_process_substitution_is_an_argument() -> Result<()> {
+        for body in [
+            "echo <(printf ok) case x in other",
+            "echo >(:) case x in other",
+            "echo <(echo <(printf ok)) case x in other",
+            "echo <(case x in x) printf ok;; esac) case x in other",
+            "echo <(:) >(:) case x in other",
+            "echo <(:); case x in x) echo ok;; esac",
+            "echo <(:) && case x in x) echo ok;; esac",
+        ] {
+            check_substitution(body)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_after_timing_prefix() -> Result<()> {
+        for body in [
+            "time -p case x in x) echo ok;; esac",
+            "time   -p   case x in x|y) :;; esac",
+            "time case x in x) :;; esac",
+            "time -p ! case x in x) :;; esac",
+            "time -p echo case x in other",
+            "echo time -p case x in other",
+            "echo -p case x in other",
+        ] {
+            check_substitution(body)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_as_function_body() -> Result<()> {
+        for body in [
+            "function f case x in x) echo ok;; esac; f",
+            "function f\ncase x in x) :;; esac; f",
+            "function f() case x in x) :;; esac; f",
+            "f() case x in x) :;; esac; f",
+            "f ( ) case x in x) :;; esac; f",
+            "echo function f case x in other",
+            "function f { echo case x in other; }; f",
+        ] {
+            check_substitution(body)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bash_prefixes_are_ordinary_words_in_sh_mode() -> Result<()> {
+        let options = TokenizerOptions {
+            sh_mode: true,
+            ..Default::default()
+        };
+        for body in ["time -p case x in other", "function f case x in other"] {
+            let input = format!("{body})tail");
+            assert_eq!(command_substitution_body(&input, &options)?, body);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn case_substitution_in_shell_modes() -> Result<()> {
         let input = r#"v=$(case "$x" in x) echo yes;; *) echo no;; esac); echo "$v""#;
         for sh in [false, true] {
@@ -2618,6 +2683,9 @@ case x in
             "$(case x in x)",
             "$(case x in x) :;; esac",
             "$(case x in (x)",
+            "$(time -p case x in x) :;; esac",
+            "$(function f case x in x) :;; esac; f",
+            "$(echo <(printf ok) case x in other",
         ] {
             assert!(tokenize_str(input).is_err(), "{input}");
         }

@@ -16,6 +16,11 @@ pub(super) enum Position {
     #[default]
     Command,
     Arguments,
+    Timed,
+    FunctionName,
+    FunctionBody,
+    CommandName,
+    FunctionParen,
     Subject,
     In,
     Arm,
@@ -28,8 +33,17 @@ pub(super) enum Position {
 impl Position {
     /// Observe one token in source order, before here-document queuing. A
     /// pattern's terminating `)` can be adjacent to the word we're finishing.
-    pub(super) fn observe(&mut self, token: &str, operator: bool, closers: &mut usize) {
-        use Position::{Arguments, Arm, Array, Assignment, Command, In, Pattern, Subject, Test};
+    pub(super) fn observe(
+        &mut self,
+        token: &str,
+        operator: bool,
+        closers: &mut usize,
+        sh_mode: bool,
+    ) {
+        use Position::{
+            Arguments, Arm, Array, Assignment, Command, CommandName, FunctionBody, FunctionName,
+            FunctionParen, In, Pattern, Subject, Test, Timed,
+        };
 
         let text = token.trim_start_matches(is_blank);
         if text.is_empty() {
@@ -40,12 +54,30 @@ impl Position {
             return;
         }
 
-        *self = match (*self, operator, text) {
+        // A pipeline after time may omit -p. A function body after the
+        // name may omit (). In either case, reconsider the first token
+        // of the command without consuming it as part of the prefix.
+        let position = match (*self, operator, text) {
+            (Timed, false, "-p") | (FunctionBody, true, "(") => *self,
+            (Timed | FunctionBody, _, _) => Command,
+            _ => *self,
+        };
+
+        *self = match (position, operator, text) {
             (Array(level), true, ")") if *closers < level => Arguments,
             (Array(_), _, _) => *self,
             (Test, false, "]]") => Arguments,
             (Test, _, _) => Test,
             (Assignment, true, "(") => Array(*closers),
+            (Command, false, "time") if !sh_mode => Timed,
+            (Timed, false, "-p") => Command,
+            (Command, false, "function") if !sh_mode => FunctionName,
+            (FunctionName, false, _) => FunctionBody,
+            // Only an empty pair after a function name starts a body.
+            // In particular, after <(cmd) or >(cmd) the enclosing command
+            // can continue with ordinary arguments such as "case x in y".
+            (CommandName | FunctionBody, true, "(") => FunctionParen,
+            (FunctionParen, true, ")") => Command,
             (Command, false, "[[") => Test,
             (Command, false, "case") => Subject,
             (Subject, false, _) => In,
@@ -61,14 +93,14 @@ impl Position {
             }
             (Pattern, true, ")") => Command,
             (Pattern, _, _) => Pattern,
-            (_, true, ";" | "&" | "\n" | "&&" | "||" | "|" | "|&" | "(" | ")")
+            (_, true, ";" | "&" | "\n" | "&&" | "||" | "|" | "|&" | "(")
             | (
                 Command,
                 false,
-                "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "{" | "!" | "time"
-                | "coproc",
+                "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "{" | "!" | "coproc",
             ) => Command,
             (_, false, word) if word.ends_with('=') => Assignment,
+            (Command, false, _) => CommandName,
             _ => Arguments,
         };
     }

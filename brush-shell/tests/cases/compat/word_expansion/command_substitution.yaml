@@ -437,3 +437,29 @@ cases:
       case=1
       in=2
       echo "$((case + in + (3)))"
+
+  - name: "Case words after process substitution inside command substitution"
+    stdin: |
+      v=$(echo <(printf ok) case x in other)
+      # The descriptor path is specific to the shell.
+      echo "${v#* }"
+      v=$(echo <(echo <(:)) case x in other)
+      echo "${v#* }"
+      v=$(echo >(:) case x in other)
+      echo "${v#* }"
+      v=$(echo <(:) >/dev/null; case x in x) echo ok;; esac)
+      echo "$v"
+
+  - name: "Case after a timing prefix in command substitution"
+    ignore_stderr: true # Elapsed time varies.
+    stdin: |
+      v=$(time -p case x in x) echo ok;; esac); echo "$v"
+      echo "$(time case y in x) echo missed;; y) echo matched;; esac)"
+      echo "$(time -p echo case x in other)"
+
+  - name: "Case as a function body in command substitution"
+    stdin: |
+      v=$(function f case x in x) echo ok;; esac; f); echo "$v"
+      echo "$(function f() case y in x) echo missed;; *) echo matched;; esac; f)"
+      echo "$(f() case x in x) echo ok;; esac; f)"
+      echo "$(echo function f case x in other)"
