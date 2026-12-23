@@ -114,7 +114,8 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
             .collect::<Vec<_>>();
 
         let result =
-            commands::invoke_shell_function(func_registration, context, &command_args).await?;
+            commands::invoke_shell_function(func_registration, context, &command_args, false)
+                .await?;
 
         match result.wait().await? {
             ExecutionWaitResult::Completed(result) => Ok(result),

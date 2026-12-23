@@ -77,3 +77,24 @@ fn disable_color_leaves_an_error_on_a_terminal_unpainted() -> anyhow::Result<()>
     assert!(!output.contains('\x1b'), "{output:?}");
     Ok(())
 }
+
+#[test]
+fn fatal_expansion_errors_follow_group_and_function_redirections() -> anyhow::Result<()> {
+    let script = r#"
+        ( { : "${missing:?group diagnostic}"; } 2>group.err )
+        f() { : "${missing:?function diagnostic}"; } 2>function.err
+        ( f )
+        read -r group <group.err
+        read -r function <function.err
+        printf 'group file: %s\nfunction file: %s\n' "$group" "$function"
+    "#;
+    let output = run_in_terminal(&["--disable-color"], &[], script)?;
+    // Only the explicitly read file contents should reach the terminal.
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 2, "{output:?}");
+    assert!(lines[0].starts_with("group file: error:"), "{output:?}");
+    assert!(lines[0].contains("group diagnostic"), "{output:?}");
+    assert!(lines[1].starts_with("function file: error:"), "{output:?}");
+    assert!(lines[1].contains("function diagnostic"), "{output:?}");
+    Ok(())
+}
