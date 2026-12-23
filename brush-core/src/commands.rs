@@ -214,6 +214,27 @@ impl<SE: extensions::ShellExtensions> std::ops::DerefMut for ShellForCommand<'_,
     }
 }
 
+impl<SE: extensions::ShellExtensions> ShellForCommand<'_, SE> {
+    /// Resolves command errors at their execution boundary when a destination
+    /// was supplied, while the shell's command scope is still available.
+    pub(crate) fn report_result(
+        &self,
+        stderr: Option<openfiles::OpenFile>,
+        result: Result<ExecutionSpawnResult, error::Error>,
+    ) -> Result<ExecutionSpawnResult, error::Error> {
+        match (result, stderr) {
+            (Err(err), Some(stderr)) if matches!(self, Self::OwnedShell { .. }) => {
+                Ok(self.end_subshell(Err(err), || Some(stderr)).into())
+            }
+            (Err(err), Some(mut stderr)) => {
+                let _ = self.display_error_to_file(&mut stderr, &err);
+                Ok(err.into_result(self).into())
+            }
+            (result, _) => result,
+        }
+    }
+}
+
 /// The environment to start an external program with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgramEnvironment {
@@ -414,11 +435,22 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     /// The command may be a builtin, a shell function, or an externally
     /// executed command. This function's implementation is responsible for
     /// dispatching it appropriately according to the context provided.
-    #[allow(
-        clippy::missing_panics_doc,
-        reason = "these unwrap calls should not panic"
-    )]
-    pub async fn execute(mut self) -> Result<ExecutionSpawnResult, error::Error> {
+    pub async fn execute(self) -> Result<ExecutionSpawnResult, error::Error> {
+        self.execute_impl(false).await
+    }
+
+    /// Report errors in the command's own context before its transient
+    /// environment and open files are dropped.
+    pub(crate) fn execute_reporting_errors(
+        self,
+    ) -> impl Future<Output = Result<ExecutionSpawnResult, error::Error>> + use<'a, SE> {
+        self.execute_impl(true)
+    }
+
+    async fn execute_impl(
+        mut self,
+        report_errors: bool,
+    ) -> Result<ExecutionSpawnResult, error::Error> {
         // First see if it's the name of a builtin.
         let builtin = self.shell.builtins().get(&self.command_name).cloned();
 
@@ -431,7 +463,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         {
             #[allow(clippy::unwrap_used, reason = "we just checked that builtin is Some")]
             let builtin = builtin.unwrap();
-            return self.execute_via_builtin(builtin).await;
+            return self.execute_via_builtin(builtin, report_errors).await;
         }
 
         // Assuming we weren't requested not to do so, check if it's the name of
@@ -440,7 +472,9 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             if let Some(func_registration) =
                 self.shell.funcs().get(self.command_name.as_str()).cloned()
             {
-                return self.execute_via_function(func_registration).await;
+                return self
+                    .execute_via_function(func_registration, report_errors)
+                    .await;
             }
         }
 
@@ -448,7 +482,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // then invoke it.
         if let Some(builtin) = builtin {
             if builtin.is_enabled() {
-                return self.execute_via_builtin(builtin).await;
+                return self.execute_via_builtin(builtin, report_errors).await;
             }
         }
 
@@ -463,14 +497,18 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         };
 
         if let Some(path) = path {
-            self.execute_via_external(&path)
+            self.execute_via_external(&path, report_errors)
         } else {
             // Bash updates $_ even when the command is not found, so mirror
             // that here before reporting the error.
             let last_arg = Self::take_last_arg(&self.args);
             self.shell.update_last_arg_variable(last_arg);
 
-            Err(ErrorKind::CommandNotFound(self.command_name).into())
+            let stderr = report_errors.then(|| self.params.stderr_file(&self.shell));
+            self.shell.report_result(
+                stderr,
+                Err(ErrorKind::CommandNotFound(self.command_name).into()),
+            )
         }
     }
 
@@ -483,6 +521,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     async fn execute_via_builtin(
         self,
         builtin: builtins::Registration<SE>,
+        report_errors: bool,
     ) -> Result<ExecutionSpawnResult, error::Error> {
         match self.shell {
             ShellForCommand::OwnedShell { target, .. } => {
@@ -496,7 +535,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
                 .await)
             }
             ShellForCommand::ParentShell(..) => {
-                self.execute_via_builtin_in_parent_shell(builtin).await
+                self.execute_via_builtin_in_parent_shell(builtin, report_errors)
+                    .await
             }
         }
     }
@@ -536,9 +576,11 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     async fn execute_via_builtin_in_parent_shell(
         self,
         builtin: builtins::Registration<SE>,
+        report_errors: bool,
     ) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
         let last_arg = Self::take_last_arg(&self.args);
+        let stderr = report_errors.then(|| self.params.stderr_file(&shell));
 
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
@@ -547,14 +589,13 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
 
-        let result = result?;
-
-        Ok(result.into())
+        shell.report_result(stderr, result.map(Into::into))
     }
 
     async fn execute_via_function(
         self,
         func_registration: functions::Registration,
+        report_errors: bool,
     ) -> Result<ExecutionSpawnResult, error::Error> {
         match self.shell {
             ShellForCommand::OwnedShell { target, .. } => {
@@ -568,7 +609,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
                 .await)
             }
             ShellForCommand::ParentShell(..) => {
-                self.execute_via_function_in_parent_shell(func_registration)
+                self.execute_via_function_in_parent_shell(func_registration, report_errors)
                     .await
             }
         }
@@ -633,9 +674,11 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     async fn execute_via_function_in_parent_shell(
         self,
         func_registration: functions::Registration,
+        report_errors: bool,
     ) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
         let last_arg = Self::take_last_arg(&self.args);
+        let stderr = report_errors.then(|| self.params.stderr_file(&shell));
 
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
@@ -648,12 +691,17 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // where the caller observes only the invocation's last argument.
         shell.update_last_arg_variable(last_arg);
 
-        result
+        shell.report_result(stderr, result)
     }
 
-    fn execute_via_external(self, path: &Path) -> Result<ExecutionSpawnResult, error::Error> {
+    fn execute_via_external(
+        self,
+        path: &Path,
+        report_errors: bool,
+    ) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
         let last_arg = Self::take_last_arg(&self.args);
+        let stderr = report_errors.then(|| self.params.stderr_file(&shell));
 
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
@@ -668,7 +716,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
 
-        result
+        shell.report_result(stderr, result)
     }
 }
 

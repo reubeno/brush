@@ -53,7 +53,7 @@ pub(crate) async fn expand_prompt(
             // because every prompt (PS0-PS2, PS4, `${x@P}`) wants it and only here is the
             // unexpanded text at hand.
             Err(err) => {
-                let _ = shell.display_error(&mut params.stderr(shell), &err);
+                let _ = shell.display_error_with_params(params, &err);
             }
         }
     }

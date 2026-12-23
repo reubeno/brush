@@ -351,8 +351,8 @@ async fn run_async(
         Ok(code) => code,
         Err(brush_interactive::ShellError::ShellError(e)) => {
             let shell = shell.lock().await;
-            let mut stderr = shell.stderr();
-            let _ = shell.display_error(&mut stderr, &e);
+            let _ =
+                shell.display_error_with_params(&brush_core::ExecutionParameters::default(), &e);
             drop(shell);
             1
         }
