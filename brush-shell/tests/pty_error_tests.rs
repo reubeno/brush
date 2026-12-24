@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use expectrl::{Expect, Session};
 
-/// The escape sequence that starts red text.
-const RED: &str = "\x1b[31m";
+/// The escape sequence that starts the bold red the error prefix is painted in.
+const RED: &str = "\x1b[1;31m";
 
 /// A script that fails with an error from the shell.
 const FAILING_SCRIPT: &str = "cd /nonexistent-dir";
