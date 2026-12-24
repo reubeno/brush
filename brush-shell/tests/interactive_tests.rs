@@ -1,24 +1,15 @@
 //! Interactive integration tests for brush shell
 
-// Only compile this for platforms supported by expectrl's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+// Only compile this for platforms supported by rexpect's pty backend.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
 use anyhow::Context;
+use brush_test_harness::util::{decode_pty_output, encode_pty_needle};
 use std::os::unix::process::CommandExt as _;
 
-use expectrl::{
-    Expect, Session,
-    process::unix::{PtyStream, UnixProcess},
-    repl::ReplSession,
-    stream::log::LogStream,
-};
+use rexpect::session::{PtyReplSession, spawn_command};
 
 #[test_with::executable(ping)]
 #[test]
@@ -215,29 +206,36 @@ fn terminate_suspended_pipeline() -> anyhow::Result<()> {
 
 #[test_with::executable(sh, head, sort)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the backgrounded pty reader exits instead of stopping until fg, so the input \
+              reaches the shell"
+)]
 fn resume_pipeline_stopped_in_background() -> anyhow::Result<()> {
     let mut session = start_shell_session()?;
-    session.expect_prompt()?;
+    session.expect_prompt().context("initial prompt")?;
 
     // In the background, `head` reads from the terminal, which stops the pipeline; `fg` must
     // give it the terminal, and continue it, without its stopping again.
     session.send_line("sh -c 'echo ready-$((1 + 1)) >&2; exec head -n 2' | sort")?;
-    session.expect("ready-2")?;
+    session.expect("ready-2").context("pipeline start")?;
     session.suspend()?;
     session
         .expect_prompt()
         .context("Prompt after suspending pipeline")?;
     session.send_line("bg")?;
-    session.expect_prompt()?;
+    session.expect_prompt().context("prompt after bg")?;
 
-    // (`fg` shows the job's command once it has continued it.)
     session.send_line("fg")?;
-    session.expect("exec head -n 2")?;
-    session.send("zebra\napple\n")?;
     session
-        .expect(expectrl::Regex("apple\\s+zebra"))
+        .expect("exec head -n 2")
+        .context("fg command line")?;
+    session.send("zebra\napple\n")?;
+    session.flush()?;
+    session
+        .expect(Regex("apple\\s+zebra"))
         .context("sorted input after resuming the pipeline")?;
-    session.expect_prompt()?;
+    session.expect_prompt().context("final prompt")?;
 
     session.exit()?;
 
@@ -271,6 +269,7 @@ fn resume_pager_of_suspended_program() -> anyhow::Result<()> {
     session.send_line("fg")?;
     session.expect("line-1").context("pager redrawn")?;
     session.send("G")?;
+    session.flush()?;
     session.expect("line-100").context("pager's last line")?;
 
     // And it can be suspended and continued again.
@@ -283,6 +282,7 @@ fn resume_pager_of_suspended_program() -> anyhow::Result<()> {
     session.send_line("fg")?;
     session.expect("line-100").context("pager redrawn again")?;
     session.send("q")?;
+    session.flush()?;
     session
         .expect_prompt()
         .context("Prompt after quitting the pager")?;
@@ -307,11 +307,14 @@ fn run_pipeline_interactively() -> anyhow::Result<()> {
         .expect("hello")
         .context("Echoed text didn't show up")?;
     session.send("h")?;
+    session.flush()?;
     session
         .expect("SUMMARY")
         .context("less help didn't show up")?;
     session.send("q")?;
+    session.flush()?;
     session.send("q")?;
+    session.flush()?;
     session
         .expect_prompt()
         .context("Final prompt didn't show up")?;
@@ -407,12 +410,14 @@ fn runs_commands_bound_to_keys() -> anyhow::Result<()> {
 
     // Type a line, and press Ctrl-X.
     session.send("abc\x18")?;
+    session.flush()?;
     session
         .expect("bound:[abc]")
         .context("bound command didn't run with the line")?;
 
     // The line comes back afterward; clear it with Ctrl-U before exiting.
     session.send("\x15")?;
+    session.flush()?;
     session.exit()?;
 
     Ok(())
@@ -429,12 +434,14 @@ fn tells_enter_from_ctrl_j() -> anyhow::Result<()> {
     session.expect_prompt()?;
 
     session.send("abc\r")?;
+    session.flush()?;
     session
         .expect("enter:[abc]")
         .context("Enter didn't run the command bound to Ctrl-M")?;
 
     // The line comes back afterward; clear it with Ctrl-U before exiting.
     session.send("\x15")?;
+    session.flush()?;
     session.exit()?;
 
     Ok(())
@@ -475,9 +482,7 @@ fn osc_command_markers_stay_paired_when_preexec_exits() -> anyhow::Result<()> {
     session.send_line("stop")?;
     // `Eof` matches the whole remaining buffer, so the bytes seen since the last prompt are
     // the match itself; `before()` would be empty.
-    let captures = session
-        .expect(expectrl::Eof)
-        .context("shell did not exit")?;
+    let captures = session.expect(Eof).context("shell did not exit")?;
     let tail = String::from_utf8_lossy(captures.as_bytes()).into_owned();
 
     assert!(
@@ -550,33 +555,113 @@ fn stop_signal_to_shell_leaves_background_jobs_alone() -> anyhow::Result<()> {
     Ok(())
 }
 
-type ShellSession = ReplSession<Session<UnixProcess, LogStream<PtyStream, std::io::Stdout>>>;
-// N.B. Comment out the above line and uncomment out the following line to disable logging of the
-// session. type ShellSession = ReplSession<Session<UnixProcess, PtyStream>>;
+type ShellSession = PtyReplSession;
+
+/// What to wait for in a session's output.
+enum Expectation {
+    Text(String),
+    Regex(String),
+    Eof,
+}
+
+impl From<&str> for Expectation {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_owned())
+    }
+}
+
+impl From<Regex> for Expectation {
+    fn from(regex: Regex) -> Self {
+        Self::Regex(regex.0.to_owned())
+    }
+}
+
+impl From<Eof> for Expectation {
+    fn from(_: Eof) -> Self {
+        Self::Eof
+    }
+}
+
+/// A regular-expression expectation, for [`SessionExt::expect`].
+struct Regex(&'static str);
+
+/// An end-of-file expectation, for [`SessionExt::expect`].
+struct Eof;
+
+/// The part of the output a successful expectation matched.
+struct Captures {
+    matched: String,
+}
+
+impl Captures {
+    fn as_bytes(&self) -> &[u8] {
+        self.matched.as_bytes()
+    }
+}
 
 trait SessionExt {
+    fn expect_prompt(&mut self) -> anyhow::Result<()>;
+    fn expect(&mut self, expectation: impl Into<Expectation>) -> anyhow::Result<Captures>;
     fn suspend(&mut self) -> anyhow::Result<()>;
     fn interrupt(&mut self) -> anyhow::Result<()>;
     fn exec_output<S: AsRef<str>>(&mut self, cmd: S) -> anyhow::Result<String>;
+    fn exit(&mut self) -> anyhow::Result<()>;
 }
 
 impl SessionExt for ShellSession {
+    fn expect_prompt(&mut self) -> anyhow::Result<()> {
+        decode_pty_output(&self.wait_for_prompt()?);
+        Ok(())
+    }
+
+    fn expect(&mut self, expectation: impl Into<Expectation>) -> anyhow::Result<Captures> {
+        let matched = match expectation.into() {
+            Expectation::Text(text) => {
+                self.exp_string(&encode_pty_needle(&text))?;
+                text
+            }
+            Expectation::Regex(regex) => {
+                decode_pty_output(&self.exp_regex(&encode_pty_needle(&regex))?.1)
+            }
+            Expectation::Eof => decode_pty_output(&self.exp_eof()?),
+        };
+        Ok(Captures { matched })
+    }
+
     fn suspend(&mut self) -> anyhow::Result<()> {
         // Send Ctrl+Z to suspend.
-        self.send(expectrl::ControlCode::Substitute)?;
+        self.send_control('z')?;
         Ok(())
     }
 
     fn interrupt(&mut self) -> anyhow::Result<()> {
         // Send Ctrl+C to interrupt.
-        self.send(expectrl::ControlCode::EndOfText)?;
+        self.send_control('c')?;
         Ok(())
     }
 
     fn exec_output<S: AsRef<str>>(&mut self, cmd: S) -> anyhow::Result<String> {
-        let output = self.execute(cmd)?;
-        let output_str = String::from_utf8(output)?;
-        Ok(output_str)
+        let cmd = cmd.as_ref();
+        self.send_line(cmd)?;
+        let output = decode_pty_output(&self.wait_for_prompt()?);
+        // The shell echoes the command line back; drop that echo so the caller sees the
+        // command's own output.
+        let Some(output) = output.strip_prefix(cmd) else {
+            return Ok(output);
+        };
+        let output = output
+            .strip_prefix("\r\n")
+            .or_else(|| output.strip_prefix('\n'))
+            .unwrap_or(output);
+        Ok(output.to_owned())
+    }
+
+    fn exit(&mut self) -> anyhow::Result<()> {
+        // The process is killed when the session is dropped, so send the exit
+        // command without waiting: a stopped job can otherwise keep the shell
+        // alive and block the test.
+        self.send_line("exit")?;
+        Ok(())
     }
 }
 
@@ -693,14 +778,9 @@ fn start_shell_session_with(
     cmd.env("TERM", "linux");
     configure(&mut cmd);
 
-    let session = expectrl::session::Session::spawn(cmd)?;
+    let session = spawn_command(cmd, Some(12_000))?;
 
-    // N.B. Comment out this line to disable logging of the session (along with a similar line
-    // above).
-    let session = expectrl::session::log(session, std::io::stdout())?;
-
-    let mut session = expectrl::repl::ReplSession::new(session, DEFAULT_PROMPT);
-    session.set_echo(true);
+    let session = PtyReplSession::new(session, encode_pty_needle(DEFAULT_PROMPT));
 
     Ok(session)
 }

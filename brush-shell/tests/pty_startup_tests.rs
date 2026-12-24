@@ -16,23 +16,18 @@
 //! tend to appear only with a real controlling terminal — piped stdin bypasses the
 //! whole path. (See issue #1318 for an example of such a regression.)
 
-// Only compile this for platforms supported by expectrl's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+// Only compile this for platforms supported by rexpect's pty backend.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
 use anyhow::Context;
+use brush_test_harness::util::{decode_pty_output, encode_pty_needle};
 use std::time::Duration;
 
-use expectrl::{
-    Expect, Session,
-    process::unix::{PtyStream, UnixProcess},
-    stream::log::LogStream,
+use rexpect::{
+    ReadUntil,
+    session::{PtySession, spawn_command},
 };
 
 /// Bound on how long we wait for the shell to become responsive. A healthy shell prompts
@@ -65,10 +60,13 @@ fn noediting_reads_commands_without_starting_the_terminal_editor() -> anyhow::Re
     let mut session = spawn_shell(brush_command(&["--noediting", "-i"]))?;
     // Answering a cursor-position query would let the editor reach the prompt
     // and hide a regression in backend selection.
-    let startup = session
-        .expect(expectrl::Any([DEFAULT_PROMPT, "\x1b[6n"]))
+    let (_, startup) = session
+        .exp_any(vec![
+            ReadUntil::String(encode_pty_needle(DEFAULT_PROMPT)),
+            ReadUntil::String(encode_pty_needle("\x1b[6n")),
+        ])
         .context("waiting for the unedited prompt")?;
-    assert_eq!(startup.get(0), Some(DEFAULT_PROMPT.as_bytes()));
+    assert_eq!(decode_pty_output(&startup), DEFAULT_PROMPT);
     expect_responsive_shell(session, /* expect_prompt */ false)
 }
 
@@ -129,8 +127,6 @@ fn login_shell_as_grandchild_starts_promptly() -> anyhow::Result<()> {
 // Helpers
 //
 
-type PtySession = Session<UnixProcess, LogStream<PtyStream, std::io::Stdout>>;
-
 /// Builds a hermetic brush invocation that, unlike the sessions in `interactive_tests.rs`,
 /// leaves the input backend at its default (reedline/crossterm) — the backend real
 /// terminal sessions use.
@@ -153,12 +149,10 @@ fn brush_command(extra_args: &[&str]) -> std::process::Command {
 }
 
 fn spawn_shell(cmd: std::process::Command) -> anyhow::Result<PtySession> {
-    let session = Session::spawn(cmd)?;
-    let mut session = expectrl::session::log(session, std::io::stdout())?;
-
     // Enforce a bounded expect timeout so a startup hang fails fast with a clear error
     // instead of relying on the outer test-harness timeout.
-    session.set_expect_timeout(Some(STARTUP_TIMEOUT));
+    let timeout_ms = u64::try_from(STARTUP_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    let session = spawn_command(cmd, Some(timeout_ms))?;
 
     Ok(session)
 }
@@ -176,7 +170,8 @@ fn expect_responsive_shell(mut session: PtySession, expect_prompt: bool) -> anyh
 
     session.send_line("exit")?;
     session
-        .expect(expectrl::Eof)
+        .exp_eof()
+        .map(|output| decode_pty_output(&output))
         .context("Shell did not exit cleanly")?;
 
     Ok(())
@@ -190,14 +185,15 @@ fn expect_answering_queries(session: &mut PtySession, needle: &str) -> anyhow::R
     const CURSOR_POSITION_QUERY: &str = "\x1b[6n";
 
     loop {
-        let captures = session.expect(expectrl::Any::boxed(vec![
-            Box::new(needle.to_owned()),
-            Box::new(CURSOR_POSITION_QUERY.to_owned()),
-        ]))?;
+        let (_, matched) = session.exp_any(vec![
+            ReadUntil::String(encode_pty_needle(needle)),
+            ReadUntil::String(encode_pty_needle(CURSOR_POSITION_QUERY)),
+        ])?;
 
-        if captures.get(0) == Some(CURSOR_POSITION_QUERY.as_bytes()) {
+        if decode_pty_output(&matched) == CURSOR_POSITION_QUERY {
             // Report the cursor as being at row 1, column 1.
             session.send("\x1b[1;1R")?;
+            session.flush()?;
         } else {
             return Ok(());
         }
