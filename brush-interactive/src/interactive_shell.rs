@@ -221,7 +221,14 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 self.execute_line(read_result, false /* user input */).await
             }
             ReadResult::Eof => {
-                // We're done!
+                // We're done -- unless there are jobs that keep the shell from exiting on a
+                // first attempt.
+                let mut shell = self.shell.lock().await;
+                if shell.check_jobs_before_exit(brush_core::ExitAttempt::EndOfInput)? {
+                    let result = brush_core::ExecutionResult::new(shell.last_exit_status());
+                    return Ok(InteractiveExecutionResult::Executed(result));
+                }
+                drop(shell);
                 Ok(InteractiveExecutionResult::Eof)
             }
             ReadResult::Interrupted => {
