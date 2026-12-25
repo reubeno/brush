@@ -1,0 +1,67 @@
+---
+source: brush-parser/src/parser/tests/assignments.rs
+expression: "ParseResult { input, result: &result }"
+---
+ParseResult(
+  input: "case x in\na) y=(1)} ;;\nesac",
+  result: Program(
+    complete_commands: [
+      CompoundList([
+        CompoundListItem(AndOrList(
+          first: Pipeline(
+            seq: [
+              Compound(CaseClause(CaseClauseCommand(
+                value: Word(
+                  value: "x",
+                  loc: "[location]",
+                ),
+                cases: [
+                  CaseItem(
+                    patterns: [
+                      Word(
+                        value: "a",
+                        loc: "[location]",
+                      ),
+                    ],
+                    cmd: Some(CompoundList([
+                      CompoundListItem(AndOrList(
+                        first: Pipeline(
+                          seq: [
+                            Simple(SimpleCommand(
+                              prefix: Some(CommandPrefix([
+                                AssignmentWord(Assignment(
+                                  name: VariableName("y"),
+                                  value: Array([
+                                    (None, Word(
+                                      value: "1",
+                                      loc: "[location]",
+                                    )),
+                                  ]),
+                                  loc: "[location]",
+                                ), Word(
+                                  value: "y=(1)",
+                                  loc: "[location]",
+                                )),
+                              ])),
+                              word_or_name: Some(Word(
+                                value: "}",
+                                loc: "[location]",
+                              )),
+                            )),
+                          ],
+                        ),
+                      ), Sequence),
+                    ])),
+                    post_action: ExitCase,
+                    loc: "[location]",
+                  ),
+                ],
+                loc: "[location]",
+              )), None),
+            ],
+          ),
+        ), Sequence),
+      ]),
+    ],
+  ),
+)

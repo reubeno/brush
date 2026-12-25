@@ -738,11 +738,7 @@ pub fn parse_scalar_assignment(
 /// * `value` - The candidate compound value text, including its enclosing parentheses.
 /// * `options` - The parser options to use.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "kept for upcoming callers; crate-private until its error handling is settled"
-)]
-pub(crate) fn parse_compound_assignment_value(
+pub fn parse_compound_assignment_value(
     value: &str,
     options: &ParserOptions,
 ) -> Option<Vec<(Option<ast::Word>, ast::Word)>> {

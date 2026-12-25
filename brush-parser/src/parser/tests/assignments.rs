@@ -246,3 +246,42 @@ fn parse_declare_assignment() -> Result<()> {
     });
     Ok(())
 }
+
+/// A brace word after an assignment prefix is an ordinary word, not the end
+/// of an enclosing group: bash stops treating words as reserved once it has
+/// read an assignment (`bash_completion` relies on this).
+#[test]
+fn parse_assignment_prefix_then_brace_word() -> Result<()> {
+    let input = "y=1 }";
+    let result = test_with_snapshot(input)?;
+    assert_snapshot_redacted!(ParseResult {
+        input,
+        result: &result
+    });
+    Ok(())
+}
+
+/// The same text inside a brace group still closes the group.
+#[test]
+fn parse_assignment_in_brace_group() -> Result<()> {
+    let input = "{ y=1 }";
+    let result = test_with_snapshot(input)?;
+    assert_snapshot_redacted!(ParseResult {
+        input,
+        result: &result
+    });
+    Ok(())
+}
+
+/// The shape found in bash-completion 2.19.0: a stray brace after an array
+/// assignment in a case arm.
+#[test]
+fn parse_case_arm_assignment_then_brace_word() -> Result<()> {
+    let input = "case x in\na) y=(1)} ;;\nesac";
+    let result = test_with_snapshot(input)?;
+    assert_snapshot_redacted!(ParseResult {
+        input,
+        result: &result
+    });
+    Ok(())
+}
