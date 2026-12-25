@@ -148,6 +148,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Last "SECONDS" captured time.
     last_stopwatch_time: std::time::SystemTime,
 
+    /// The time the shell started; `printf '%(...)T' -2` formats it.
+    started: std::time::SystemTime,
+
     /// Last "SECONDS" offset requested.
     last_stopwatch_offset: u32,
 
@@ -201,6 +204,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             builtins: self.builtins.clone(),
             program_location_cache: self.program_location_cache.clone(),
             last_stopwatch_time: self.last_stopwatch_time,
+            started: self.started,
             last_stopwatch_offset: self.last_stopwatch_offset,
             parser_impl: self.parser_impl,
             key_bindings: self.key_bindings.clone(),
@@ -286,6 +290,11 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 }
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
+    /// Returns the time the shell started. An assignment to `SECONDS` does not change it.
+    pub const fn started(&self) -> std::time::SystemTime {
+        self.started
+    }
+
     /// Increments the interactive line offset in the shell by the indicated number
     /// of lines. The interactive loop calls this once after each command it runs, so
     /// it also advances the command number that the `\#` prompt escape shows.
