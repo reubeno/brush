@@ -71,6 +71,23 @@ cases:
       unset "myarray[key]"
       declare -p myarray
 
+  - name: "Unset associative array element with expanded key"
+    stdin: |
+      declare -A myarray=([key]=value [other]=stay)
+      k=key
+      unset 'myarray[$k]'
+      echo "count: ${#myarray[@]}"
+      declare -p myarray
+      echo "key: ${myarray[key]:-missing}"
+      echo "other: ${myarray[other]:-missing}"
+
+  - name: "Unset associative array element with a spaced key"
+    stdin: |
+      declare -A myarray=(["k y"]=value)
+      k="k y"
+      unset 'myarray[$k]'
+      echo "count: ${#myarray[@]}"
+
   - name: "Unset array element with interesting expression"
     stdin: |
       declare -a myarray=(a b c d e)

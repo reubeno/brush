@@ -82,7 +82,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
                             .unset(name.as_str())
                             .map(|v| v.is_some()),
                         brush_parser::word::Parameter::NamedWithIndex { name, index } => {
-                            unset_array_index(context.shell, name.as_str(), index.as_str())
+                            unset_array_index(
+                                context.shell,
+                                &context.params,
+                                name.as_str(),
+                                index.as_str(),
+                            )
+                            .await
                         }
                         brush_parser::word::Parameter::NamedWithAllIndices {
                             name: _,
@@ -116,8 +122,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
     }
 }
 
-fn unset_array_index(
+async fn unset_array_index(
     shell: &mut Shell<impl brush_core::ShellExtensions>,
+    params: &brush_core::ExecutionParameters,
     name: &str,
     index: &str,
 ) -> Result<bool, brush_core::Error> {
@@ -140,7 +147,7 @@ fn unset_array_index(
     // Compute which index we should actually use. For indexed arrays, we need to evaluate
     // the index string as an arithmetic expression first.
     let index_to_use: Cow<'_, str> = if is_assoc_array {
-        index.into()
+        shell.basic_expand_string(params, index).await?.into()
     } else {
         // First evaluate the index expression.
         let index_as_expr = brush_parser::arithmetic::parse(index)?;
