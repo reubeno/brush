@@ -1,31 +1,33 @@
 //! Shell patterns
 
 use crate::{error, regex, sys, trace_categories};
+use bstr::{BStr, BString, ByteSlice};
 use std::{borrow::Cow, collections::VecDeque, path::Path};
 
 /// Represents a piece of a shell pattern.
 #[derive(Clone, Debug)]
 pub(crate) enum PatternPiece {
     /// A pattern that should be interpreted as a shell pattern.
-    Pattern(String),
+    Pattern(BString),
     /// A literal string that should be matched exactly.
-    Literal(String),
+    Literal(BString),
 }
 
 impl PatternPiece {
-    pub fn as_str(&self) -> &str {
+    pub fn as_bstr(&self) -> &BStr {
         match self {
-            Self::Pattern(s) => s,
-            Self::Literal(s) => s,
+            Self::Pattern(s) | Self::Literal(s) => s.as_bstr(),
         }
     }
 
-    /// Returns the text this piece matches when it holds no glob characters. A backslash in
-    /// a pattern piece escapes the next character and is discarded when matching.
-    fn to_unescaped_str(&self) -> Cow<'_, str> {
+    /// Returns the bytes this piece matches when it holds no glob characters. A backslash in
+    /// a pattern piece escapes the next byte and is discarded when matching.
+    fn to_unescaped_bytes(&self) -> Cow<'_, BStr> {
         match self {
-            Self::Pattern(s) if s.contains('\\') => Cow::Owned(remove_pattern_escapes(s)),
-            Self::Pattern(s) | Self::Literal(s) => Cow::Borrowed(s),
+            Self::Pattern(s) if s.contains(&b'\\') => {
+                Cow::Owned(remove_pattern_escapes(s.as_bstr()))
+            }
+            Self::Pattern(s) | Self::Literal(s) => Cow::Borrowed(s.as_bstr()),
         }
     }
 }
@@ -105,7 +107,7 @@ impl From<&PatternWord> for Pattern {
 impl From<&str> for Pattern {
     fn from(value: &str) -> Self {
         Self {
-            pieces: vec![PatternPiece::Pattern(value.to_owned())],
+            pieces: vec![PatternPiece::Pattern(value.into())],
             ..Default::default()
         }
     }
@@ -114,7 +116,7 @@ impl From<&str> for Pattern {
 impl From<String> for Pattern {
     fn from(value: String) -> Self {
         Self {
-            pieces: vec![PatternPiece::Pattern(value)],
+            pieces: vec![PatternPiece::Pattern(value.into())],
             ..Default::default()
         }
     }
@@ -156,7 +158,7 @@ impl Pattern {
 
     /// Returns whether or not the pattern is empty.
     pub fn is_empty(&self) -> bool {
-        self.pieces.iter().all(|p| p.as_str().is_empty())
+        self.pieces.iter().all(|p| p.as_bstr().is_empty())
     }
 
     /// Placeholder function that always returns true.
@@ -192,9 +194,13 @@ impl Pattern {
         // know there's a single expansion (before filtering).
         } else if !self.pieces.iter().any(|piece| {
             matches!(piece, PatternPiece::Pattern(_))
-                && requires_expansion(piece.as_str(), self.enable_extended_globbing)
+                && requires_expansion(piece.as_bstr(), self.enable_extended_globbing)
         }) {
-            let concatenated: String = self.pieces.iter().map(|piece| piece.as_str()).collect();
+            let concatenated: String = self
+                .pieces
+                .iter()
+                .map(|piece| piece.as_bstr().to_str_lossy().into_owned())
+                .collect();
 
             if let Some(filter) = path_filter
                 && !filter(Path::new(&concatenated))
@@ -212,10 +218,10 @@ impl Pattern {
 
         let mut components: Vec<PatternWord> = vec![];
         for piece in &self.pieces {
-            let mut split_result: VecDeque<_> = sys::fs::split_path_for_pattern(piece.as_str())
+            let mut split_result: VecDeque<_> = sys::fs::split_path_for_pattern(piece.as_bstr())
                 .map(|s| match piece {
-                    PatternPiece::Pattern(_) => PatternPiece::Pattern(s.to_owned()),
-                    PatternPiece::Literal(_) => PatternPiece::Literal(s.to_owned()),
+                    PatternPiece::Pattern(_) => PatternPiece::Pattern(s.into()),
+                    PatternPiece::Literal(_) => PatternPiece::Literal(s.into()),
                 })
                 .collect();
 
@@ -237,7 +243,10 @@ impl Pattern {
         // drive-letter prefix like `c:` is also recognized. The platform-specific
         // logic lives in `sys::fs::pattern_path_root`.
         let absolute_root = components.first().and_then(|first_component| {
-            let flattened: String = first_component.iter().map(|p| p.as_str()).collect();
+            let flattened: String = first_component
+                .iter()
+                .map(|p| p.as_bstr().to_str_lossy().into_owned())
+                .collect();
             sys::fs::pattern_path_root(&flattened)
         });
 
@@ -268,14 +277,14 @@ impl Pattern {
         for component in components {
             if !component.iter().any(|piece| {
                 matches!(piece, PatternPiece::Pattern(_))
-                    && requires_expansion(piece.as_str(), self.enable_extended_globbing)
+                    && requires_expansion(piece.as_bstr(), self.enable_extended_globbing)
             }) {
-                let flattened = component
-                    .iter()
-                    .map(PatternPiece::to_unescaped_str)
-                    .collect::<String>();
+                let mut flattened = BString::new(Vec::new());
+                for part in component.iter().map(PatternPiece::to_unescaped_bytes) {
+                    flattened.extend_from_slice(&part);
+                }
                 paths_so_far.retain_mut(|p| {
-                    sys::fs::push_path_for_pattern(p, &flattened);
+                    sys::fs::push_path_for_pattern(p, &flattened.to_str_lossy());
 
                     // Drop candidates that don't name an existing directory entry.
                     // We use `symlink_metadata` (lstat) rather than `exists` (stat) so
@@ -300,21 +309,23 @@ impl Pattern {
                 let subpattern_starts_with_dot = subpattern
                     .pieces
                     .iter()
-                    .find(|piece| !piece.as_str().is_empty())
-                    .is_some_and(|piece| piece.as_str().starts_with('.'));
+                    .find(|piece| !piece.as_bstr().is_empty())
+                    .is_some_and(|piece| piece.as_bstr().starts_with(b"."));
 
                 let allow_dot_files = !options.require_dot_in_pattern_to_match_dot_files
                     || subpattern_starts_with_dot;
 
                 let matches_dotfile_policy = |dir_entry: &std::fs::DirEntry| {
-                    !dir_entry.file_name().to_string_lossy().starts_with('.') || allow_dot_files
+                    !sys::fs::os_str_bytes(&dir_entry.file_name()).starts_with(b".")
+                        || allow_dot_files
                 };
 
                 let regex = subpattern.to_regex(true, true)?;
                 let matches_regex = |dir_entry: &std::fs::DirEntry| {
-                    regex
-                        .is_match(dir_entry.file_name().to_string_lossy().as_ref())
-                        .unwrap_or(false)
+                    let file_name = dir_entry.file_name();
+                    let name = sys::fs::os_str_bytes(&file_name);
+                    let normalized = normalize_bytes_for_matching(&name);
+                    regex.is_match(normalized.as_ref()).unwrap_or(false)
                 };
 
                 let mut matching_paths_in_dir: Vec<_> = current_path
@@ -384,18 +395,25 @@ impl Pattern {
             regex_str.push('^');
         }
 
+        // The glob-to-regex converter works on str, so bytes that are not valid
+        // UTF-8 are carried through it as Private Use Area characters (which
+        // are not glob or regex metacharacters) and turned into byte escapes
+        // afterwards.
         let mut current_pattern = String::new();
         for piece in &self.pieces {
             match piece {
-                PatternPiece::Pattern(s) => {
-                    current_pattern.push_str(s);
-                }
+                PatternPiece::Pattern(s) => append_bytes_with_pua(&mut current_pattern, s),
                 PatternPiece::Literal(s) => {
-                    for c in s.chars() {
-                        if crate::regex::regex_char_is_special(c) {
-                            current_pattern.push('\\');
+                    for chunk in s.utf8_chunks() {
+                        for c in chunk.valid().chars() {
+                            if crate::regex::regex_char_is_special(c) {
+                                current_pattern.push('\\');
+                            }
+                            current_pattern.push(c);
                         }
-                        current_pattern.push(c);
+                        for &b in chunk.invalid() {
+                            current_pattern.push(pua_char_for_byte(b));
+                        }
                     }
                 }
             }
@@ -446,26 +464,61 @@ impl Pattern {
     }
 }
 
-/// Removes the backslashes that escape characters in a shell pattern.
-fn remove_pattern_escapes(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
+/// Removes the backslashes that escape bytes in a shell pattern.
+fn remove_pattern_escapes(s: &BStr) -> BString {
+    let mut result = Vec::with_capacity(s.len());
+    let mut bytes = s.iter();
+    while let Some(&b) = bytes.next() {
+        if b == b'\\' {
             // A trailing backslash has nothing to escape; keep it.
-            result.push(chars.next().unwrap_or('\\'));
+            result.push(bytes.next().copied().unwrap_or(b'\\'));
         } else {
-            result.push(c);
+            result.push(b);
         }
     }
-    result
+    result.into()
+}
+
+/// Maps a byte to a Private Use Area character (U+E000 + byte): valid Unicode
+/// that the glob-to-regex converter passes through untouched.
+fn pua_char_for_byte(b: u8) -> char {
+    char::from_u32(0xE000 + u32::from(b)).unwrap_or('\u{FFFD}')
+}
+
+/// Appends bytes to a [`String`], encoding the ones that are not valid UTF-8 as
+/// Private Use Area characters via [`pua_char_for_byte`].
+fn append_bytes_with_pua(dest: &mut String, bytes: &[u8]) {
+    for chunk in bytes.utf8_chunks() {
+        dest.push_str(chunk.valid());
+        for &b in chunk.invalid() {
+            dest.push(pua_char_for_byte(b));
+        }
+    }
+}
+
+/// Represents a file name's bytes as text for regex matching: valid UTF-8 is
+/// kept, and each byte that is not is mapped to a Private Use Area character,
+/// exactly as [`append_bytes_with_pua`] does for the pattern. Each invalid byte
+/// then matches one pattern character, as it does in bash.
+fn normalize_bytes_for_matching(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return Cow::Borrowed(s);
+    }
+    let mut normalized = String::with_capacity(bytes.len());
+    append_bytes_with_pua(&mut normalized, bytes);
+    Cow::Owned(normalized)
 }
 
 /// Checks whether a string contains glob metacharacters that would trigger
 /// pathname expansion. Delegates to the pattern parser's grammar, which is
 /// the single source of truth for what constitutes a glob metacharacter.
-fn requires_expansion(s: &str, enable_extended_globbing: bool) -> bool {
-    brush_parser::pattern::pattern_has_glob_metacharacters(s, enable_extended_globbing)
+fn requires_expansion(s: &[u8], enable_extended_globbing: bool) -> bool {
+    // The parser's check only looks for ASCII metacharacters, so decoding the
+    // bytes for it cannot change the answer.
+    brush_parser::pattern::pattern_has_glob_metacharacters(
+        &s.to_str_lossy(),
+        enable_extended_globbing,
+    )
 }
 
 fn pattern_to_regex_str(
@@ -650,21 +703,21 @@ mod tests {
     #[test]
     fn test_pattern_word_translation() -> Result<()> {
         assert_eq!(
-            pattern_to_exact_regex_str(vec![PatternPiece::Pattern("a*".to_owned())])?.as_str(),
+            pattern_to_exact_regex_str(vec![PatternPiece::Pattern("a*".into())])?.as_str(),
             "^a.*$"
         );
         assert_eq!(
             pattern_to_exact_regex_str(vec![
-                PatternPiece::Pattern("a*".to_owned()),
-                PatternPiece::Literal("b".to_owned()),
+                PatternPiece::Pattern("a*".into()),
+                PatternPiece::Literal("b".into()),
             ])?
             .as_str(),
             "^a.*b$"
         );
         assert_eq!(
             pattern_to_exact_regex_str(vec![
-                PatternPiece::Literal("a*".to_owned()),
-                PatternPiece::Pattern("b".to_owned()),
+                PatternPiece::Literal("a*".into()),
+                PatternPiece::Pattern("b".into()),
             ])?
             .as_str(),
             r"^a\*b$"
@@ -978,23 +1031,38 @@ mod tests {
 
     #[test]
     fn test_remove_pattern_escapes() {
-        assert_eq!(remove_pattern_escapes("abc"), "abc");
-        assert_eq!(remove_pattern_escapes(r"s\ub"), "sub");
-        assert_eq!(remove_pattern_escapes(r"a\\b"), r"a\b");
-        assert_eq!(remove_pattern_escapes(r"\*x"), "*x");
-        assert_eq!(remove_pattern_escapes("ab\\"), "ab\\");
+        assert_eq!(
+            remove_pattern_escapes(BStr::new("abc")),
+            BString::from("abc")
+        );
+        assert_eq!(
+            remove_pattern_escapes(BStr::new(r"s\ub")),
+            BString::from("sub")
+        );
+        assert_eq!(
+            remove_pattern_escapes(BStr::new(r"a\\b")),
+            BString::from(r"a\b")
+        );
+        assert_eq!(
+            remove_pattern_escapes(BStr::new(r"\*x")),
+            BString::from("*x")
+        );
+        assert_eq!(
+            remove_pattern_escapes(BStr::new("ab\\")),
+            BString::from("ab\\")
+        );
     }
 
     #[test]
     fn test_requires_expansion() {
         // Delegates to the PEG grammar; thorough coverage is in brush-parser.
         // Here we just verify the integration works.
-        assert!(requires_expansion("*", false));
-        assert!(requires_expansion("[abc]", false));
-        assert!(!requires_expansion("]", false));
-        assert!(!requires_expansion("hello", false));
-        assert!(!requires_expansion("@(a)", false));
-        assert!(requires_expansion("@(a)", true));
+        assert!(requires_expansion(b"*", false));
+        assert!(requires_expansion(b"[abc]", false));
+        assert!(!requires_expansion(b"]", false));
+        assert!(!requires_expansion(b"hello", false));
+        assert!(!requires_expansion(b"@(a)", false));
+        assert!(requires_expansion(b"@(a)", true));
     }
 
     /// Extracts the `Expanded` payload from a `PatternExpansionResult`,
@@ -1051,6 +1119,43 @@ mod tests {
                 "result {p:?} still contains absolute working-dir prefix {scratch_str:?}"
             );
         }
+
+        Ok(())
+    }
+
+    /// Two file names that differ only in a byte that is not valid UTF-8 decode
+    /// to the same text, but a pattern naming one of the bytes matches only its
+    /// own file.
+    ///
+    /// Skipped where the platform or file system does not keep such names
+    /// (macOS rejects them; Windows has no byte view of a name).
+    #[test]
+    fn test_glob_tells_non_utf8_file_names_apart() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        for name in [b"a\xff.txt".as_slice(), b"a\xfe.txt"] {
+            let path = scratch.path().join(&*sys::fs::os_str_from_bytes(name));
+            if std::fs::write(&path, "").is_err() {
+                return Ok(());
+            }
+            // If the file system stored something else, there is nothing to test.
+            let stored = sys::fs::os_str_bytes(path.file_name().unwrap());
+            if stored.as_ref() != name {
+                return Ok(());
+            }
+        }
+
+        // The `?` makes this a glob, so the directory is actually walked.
+        let pattern = Pattern::from(vec![PatternPiece::Pattern(BString::from(
+            b"a\xff.tx?".to_vec(),
+        ))]);
+        let result = pattern.expand::<fn(&Path) -> bool>(
+            scratch.path(),
+            None,
+            &FilenameExpansionOptions::default(),
+        )?;
+
+        let paths = expect_expanded(result)?;
+        assert_eq!(paths.len(), 1, "unexpected results: {paths:?}");
 
         Ok(())
     }

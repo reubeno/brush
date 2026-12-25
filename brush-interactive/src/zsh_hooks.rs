@@ -6,12 +6,15 @@
 //! interoperates with bash-preexec only as far as an interlock needs to: it claims
 //! bash-preexec's inclusion guards, so a copy sourced later stands down instead of layering
 //! its `DEBUG`-trap emulation on top of the real thing.
+
 //!
 //! Setup ([`init`]) runs once, before the shell loads its profile and rc files; dispatch
 //! ([`run_precmd`] and [`run_preexec`]) runs from the interactive loop. The contract as a
 //! whole is documented in `docs/reference/zsh-hooks.md`.
 //!
 //! [bash-preexec]: https://github.com/rcaloras/bash-preexec
+
+use brush_core::ByteSlice;
 
 use std::ops::ControlFlow;
 
@@ -157,8 +160,13 @@ fn pending_hooks<SE: brush_core::ShellExtensions>(
 
     hook_names
         .iter()
-        .any(|name| shell.funcs().get(name).is_some())
-        .then_some(hook_names)
+        .any(|name| shell.funcs().get(name.to_str_lossy().as_ref()).is_some())
+        .then_some(
+            hook_names
+                .iter()
+                .map(|name| name.to_str_lossy().into_owned())
+                .collect(),
+        )
 }
 
 /// Whether the line runs any command: blank, comment-only, unparsable, and

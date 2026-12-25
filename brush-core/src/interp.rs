@@ -879,7 +879,7 @@ impl Execute for ast::ForClauseCommand {
             // Update the variable.
             shell.env_mut().update_or_add(
                 &self.variable_name,
-                ShellValueLiteral::Scalar(value),
+                ShellValueLiteral::Scalar(value.into()),
                 |_| Ok(()),
                 EnvironmentLookup::Anywhere,
                 EnvironmentScope::Global,
@@ -1592,7 +1592,7 @@ async fn apply_assignment(
         ast::AssignmentValue::Scalar(unexpanded_value) => {
             let value =
                 expansion::basic_expand_assignment_word(shell, params, unexpanded_value).await?;
-            ShellValueLiteral::Scalar(value)
+            ShellValueLiteral::Scalar(value.into())
         }
         ast::AssignmentValue::Array(unexpanded_values) => {
             let mut elements = vec![];
@@ -1620,7 +1620,12 @@ async fn apply_assignment(
                     }
                 }
             }
-            ShellValueLiteral::Array(ArrayLiteral(elements))
+            ShellValueLiteral::Array(ArrayLiteral::new(
+                elements
+                    .into_iter()
+                    .map(|(k, v)| (k.map(Into::into), v.into()))
+                    .collect(),
+            ))
         }
     };
 
@@ -1687,7 +1692,7 @@ async fn apply_assignment(
         if let Some(array_index) = array_index {
             match new_value {
                 ShellValueLiteral::Scalar(s) => {
-                    existing_value.assign_at_index(array_index, s, assignment.append)?;
+                    existing_value.assign_at_index(array_index.into(), s, assignment.append)?;
                 }
                 ShellValueLiteral::Array(_) => {
                     return Err(error::ErrorKind::AssigningListToArrayMember.into());
@@ -1715,9 +1720,9 @@ async fn apply_assignment(
     // If we fell down here, then we need to add it.
     let new_value = if let Some(array_index) = array_index {
         match new_value {
-            ShellValueLiteral::Scalar(s) => {
-                ShellValue::indexed_array_from_literals(ArrayLiteral(vec![(Some(array_index), s)]))
-            }
+            ShellValueLiteral::Scalar(s) => ShellValue::indexed_array_from_literals(
+                ArrayLiteral::new(vec![(Some(array_index.into()), s)]),
+            ),
             ShellValueLiteral::Array(_) => {
                 return Err(error::ErrorKind::AssigningListToArrayMember.into());
             }

@@ -70,3 +70,18 @@ pub use shell::{
 };
 pub use sourceinfo::SourceInfo;
 pub use variables::{ShellValue, ShellVariable};
+
+/// Re-export of [`bstr::BString`] for downstream use.
+pub use bstr::{BString, ByteSlice};
+
+/// Converts an [`OsString`] to a [`BString`], keeping raw bytes where the
+/// platform has them so non-UTF-8 values are not corrupted.
+pub fn os_string_to_bstring(value: std::ffi::OsString) -> BString {
+    sys::env::os_string_into_bytes(value).into()
+}
+
+/// Converts a [`Path`](std::path::Path) to a [`BString`], keeping raw bytes
+/// where the platform has them.
+pub fn path_to_bstring(path: impl AsRef<std::path::Path>) -> BString {
+    sys::fs::path_into_bytes(path.as_ref()).into()
+}

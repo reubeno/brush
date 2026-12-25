@@ -266,8 +266,8 @@ pub fn rfind_path_separator(s: &str) -> Option<usize> {
 /// Splits a string on path separator characters, returning an iterator of components.
 ///
 /// On Windows, both `/` and `\` are used as separators.
-pub fn split_path_for_pattern(s: &str) -> impl Iterator<Item = &str> {
-    s.split(PATH_SEPARATORS)
+pub fn split_path_for_pattern(s: &[u8]) -> impl Iterator<Item = &[u8]> {
+    s.split(|&b| b == b'/' || b == b'\\')
 }
 
 /// Returns the root path for an absolute pattern, if the first component indicates one.
@@ -329,6 +329,35 @@ pub fn normalize_path_separators(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Returns the bytes of an OS string, keeping bytes that are not valid UTF-8.
+///
+/// This platform has no raw byte view of an OS string, so the lossy UTF-8
+/// representation is used.
+pub fn os_str_bytes(name: &std::ffi::OsStr) -> std::borrow::Cow<'_, [u8]> {
+    match name.to_str() {
+        Some(name) => std::borrow::Cow::Borrowed(name.as_bytes()),
+        None => std::borrow::Cow::Owned(name.to_string_lossy().into_owned().into_bytes()),
+    }
+}
+
+/// Builds an OS string from bytes, keeping bytes that are not valid UTF-8.
+///
+/// This platform has no raw byte view of an OS string, so the lossy UTF-8
+/// representation is used.
+pub fn os_str_from_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    std::borrow::Cow::Owned(std::ffi::OsString::from(
+        String::from_utf8_lossy(bytes).into_owned(),
+    ))
+}
+
+/// Returns the bytes of a path, keeping bytes that are not valid UTF-8.
+///
+/// This platform has no raw byte view of a path, so the lossy UTF-8
+/// representation is used.
+pub fn path_into_bytes(path: &std::path::Path) -> Vec<u8> {
+    path.to_string_lossy().into_owned().into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,17 +385,17 @@ mod tests {
 
     #[test]
     fn split_path_for_pattern_both_slashes() {
-        let parts: Vec<_> = split_path_for_pattern("a/b/c").collect();
-        assert_eq!(parts, vec!["a", "b", "c"]);
+        let parts: Vec<_> = split_path_for_pattern(b"a/b/c").collect();
+        assert_eq!(parts, [b"a".as_slice(), b"b", b"c"]);
 
-        let parts: Vec<_> = split_path_for_pattern(r"a\b\c").collect();
-        assert_eq!(parts, vec!["a", "b", "c"]);
+        let parts: Vec<_> = split_path_for_pattern(br"a\b\c").collect();
+        assert_eq!(parts, [b"a".as_slice(), b"b", b"c"]);
 
-        let parts: Vec<_> = split_path_for_pattern(r"a/b\c").collect();
-        assert_eq!(parts, vec!["a", "b", "c"]);
+        let parts: Vec<_> = split_path_for_pattern(br"a/b\c").collect();
+        assert_eq!(parts, [b"a".as_slice(), b"b", b"c"]);
 
-        let parts: Vec<_> = split_path_for_pattern("/a/b").collect();
-        assert_eq!(parts, vec!["", "a", "b"]);
+        let parts: Vec<_> = split_path_for_pattern(b"/a/b").collect();
+        assert_eq!(parts, [b"".as_slice(), b"a", b"b"]);
     }
 
     #[test]

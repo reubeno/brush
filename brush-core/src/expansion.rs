@@ -24,6 +24,7 @@ use crate::trace_categories;
 use crate::variables::ShellValueUnsetType;
 use crate::variables::ShellVariable;
 use crate::variables::{self, ShellValue};
+use bstr::{BStr, BString, ByteSlice};
 
 mod fieldsplit;
 
@@ -306,7 +307,7 @@ impl Expansion {
         let non_empty = self
             .fields
             .iter()
-            .any(|field| field.0.iter().any(|piece| !piece.as_str().is_empty()));
+            .any(|field| field.0.iter().any(|piece| !piece.is_empty()));
 
         if self.undefined {
             ParameterState::Undefined
@@ -387,8 +388,7 @@ impl Expansion {
                     // Get the inner string of the piece, and figure out how many
                     // characters are in it; make sure to get the *character count*
                     // and not just call `.len()` to get the byte count.
-                    let piece_str = piece.as_str();
-                    let piece_char_count = piece_str.chars().count();
+                    let piece_char_count = piece.chars().count();
 
                     // If the interesting data isn't even in this piece yet, then
                     // continue until we find it.
@@ -403,11 +403,19 @@ impl Expansion {
                     let len_from_this_piece =
                         min(left, piece_char_count - desired_offset_into_this_piece);
 
-                    let slice = |s: &str| -> String {
-                        s.chars()
-                            .skip(desired_offset_into_this_piece)
-                            .take(len_from_this_piece)
-                            .collect()
+                    // Slice by character count but copy the underlying bytes, so
+                    // bytes that are not valid UTF-8 survive the slice.
+                    let slice = |s: &BString| -> BString {
+                        let s = s.as_bstr();
+                        let start = s
+                            .char_indices()
+                            .nth(desired_offset_into_this_piece)
+                            .map_or(s.len(), |(start, _, _)| start);
+                        let end = s
+                            .char_indices()
+                            .nth(desired_offset_into_this_piece + len_from_this_piece)
+                            .map_or(s.len(), |(start, _, _)| start);
+                        s[start..end].to_vec().into()
                     };
                     let new_piece = match piece {
                         ExpansionPiece::Unsplittable(s) => ExpansionPiece::Unsplittable(slice(s)),
@@ -482,20 +490,33 @@ impl From<ExpansionPiece> for WordField {
 
 impl From<String> for WordField {
     fn from(value: String) -> Self {
+        Self(vec![ExpansionPiece::Splittable(value.into())])
+    }
+}
+
+impl From<BString> for WordField {
+    fn from(value: BString) -> Self {
         Self(vec![ExpansionPiece::Splittable(value)])
     }
+}
+
+/// Converts a [`BString`] to a [`String`], keeping valid UTF-8 as it is and
+/// replacing only the bytes that are not.
+fn bstring_to_string(s: BString) -> String {
+    String::from_utf8(Vec::from(s))
+        .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum ExpansionPiece {
     /// Quoted text: never field-split, never treated as a pattern.
-    Unsplittable(String),
+    Unsplittable(BString),
     /// The unquoted result of a parameter expansion, command substitution or arithmetic
     /// expansion: field-split on IFS, then treated as a pattern.
-    Splittable(String),
+    Splittable(BString),
     /// Unquoted literal text of the word itself: never field-split (bash only splits the
     /// results of expansions), but still treated as a pattern.
-    UnquotedLiteral(String),
+    UnquotedLiteral(BString),
     /// An empty element of an unquoted array or positional-parameter expansion.
     EmptyListElement {
         /// Whether another element follows in the same list expansion.
@@ -508,7 +529,7 @@ impl From<ExpansionPiece> for String {
         match piece {
             ExpansionPiece::Unsplittable(s)
             | ExpansionPiece::Splittable(s)
-            | ExpansionPiece::UnquotedLiteral(s) => s,
+            | ExpansionPiece::UnquotedLiteral(s) => bstring_to_string(s),
             ExpansionPiece::EmptyListElement { .. } => Self::new(),
         }
     }
@@ -519,7 +540,7 @@ impl From<ExpansionPiece> for patterns::PatternPiece {
         match piece {
             ExpansionPiece::Unsplittable(s) => Self::Literal(s),
             ExpansionPiece::Splittable(s) | ExpansionPiece::UnquotedLiteral(s) => Self::Pattern(s),
-            ExpansionPiece::EmptyListElement { .. } => Self::Literal(String::new()),
+            ExpansionPiece::EmptyListElement { .. } => Self::Literal(BString::new(Vec::new())),
         }
     }
 }
@@ -527,34 +548,44 @@ impl From<ExpansionPiece> for patterns::PatternPiece {
 impl From<ExpansionPiece> for crate::regex::RegexPiece {
     fn from(piece: ExpansionPiece) -> Self {
         match piece {
-            ExpansionPiece::Unsplittable(s) => Self::Literal(s),
-            ExpansionPiece::Splittable(s) | ExpansionPiece::UnquotedLiteral(s) => Self::Pattern(s),
+            ExpansionPiece::Unsplittable(s) => Self::Literal(bstring_to_string(s)),
+            ExpansionPiece::Splittable(s) | ExpansionPiece::UnquotedLiteral(s) => {
+                Self::Pattern(bstring_to_string(s))
+            }
             ExpansionPiece::EmptyListElement { .. } => Self::Literal(String::new()),
         }
     }
 }
 
 impl ExpansionPiece {
-    const fn as_str(&self) -> &str {
+    fn as_bstr(&self) -> &BStr {
         match self {
-            Self::Unsplittable(s) | Self::Splittable(s) | Self::UnquotedLiteral(s) => s.as_str(),
-            Self::EmptyListElement { .. } => "",
+            Self::Unsplittable(s) | Self::Splittable(s) | Self::UnquotedLiteral(s) => s.as_bstr(),
+            Self::EmptyListElement { .. } => BStr::new(""),
         }
     }
 
-    const fn len(&self) -> usize {
-        self.as_str().len()
+    fn is_empty(&self) -> bool {
+        self.as_bstr().is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.as_bstr().len()
+    }
+
+    fn chars(&self) -> bstr::Chars<'_> {
+        self.as_bstr().chars()
     }
 
     fn make_unsplittable(self) -> Self {
         match self {
             Self::Unsplittable(_) => self,
             Self::Splittable(s) | Self::UnquotedLiteral(s) => Self::Unsplittable(s),
-            Self::EmptyListElement { .. } => Self::Unsplittable(String::new()),
+            Self::EmptyListElement { .. } => Self::Unsplittable(BString::new(Vec::new())),
         }
     }
 
-    fn list_element(value: String, has_following: bool) -> Self {
+    fn list_element(value: BString, has_following: bool) -> Self {
         if value.is_empty() {
             Self::EmptyListElement { has_following }
         } else {
@@ -938,7 +969,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .map(patterns::PatternPiece::from)
                     .collect::<Vec<_>>()
             })
-            .intersperse(vec![patterns::PatternPiece::Literal(String::from(" "))])
+            .intersperse(vec![patterns::PatternPiece::Literal(" ".into())])
             .flatten()
             .collect();
 
@@ -1019,7 +1050,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         // yield a correct result.
         if !word.contains(['$', '`', '\\', '\'', '\"', '~']) {
             return Ok(Expansion::from(ExpansionPiece::UnquotedLiteral(
-                word.to_owned(),
+                word.to_owned().into(),
             )));
         }
 
@@ -1223,19 +1254,17 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     ) -> Result<Expansion, error::Error> {
         let expansion: Expansion = match word_piece {
             brush_parser::word::WordPiece::Text(s) => {
-                Expansion::from(ExpansionPiece::UnquotedLiteral(s))
+                Expansion::from(ExpansionPiece::UnquotedLiteral(s.into()))
             }
             brush_parser::word::WordPiece::SingleQuotedText(s) => {
-                Expansion::from(ExpansionPiece::Unsplittable(s))
+                Expansion::from(ExpansionPiece::Unsplittable(s.into()))
             }
             brush_parser::word::WordPiece::AnsiCQuotedText(s) => {
                 let (expanded, _) = escape::expand_backslash_escapes(
                     s.as_str(),
                     escape::EscapeExpansionMode::AnsiCQuotes,
                 )?;
-                Expansion::from(ExpansionPiece::Unsplittable(
-                    String::from_utf8_lossy(expanded.as_slice()).into_owned(),
-                ))
+                Expansion::from(ExpansionPiece::Unsplittable(expanded.into()))
             }
             brush_parser::word::WordPiece::DoubleQuotedSequence(pieces)
             | brush_parser::word::WordPiece::GettextDoubleQuotedSequence(pieces) => {
@@ -1244,7 +1273,9 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             }
             brush_parser::word::WordPiece::TildeExpansion(tilde_expr) => {
                 Expansion::from(ExpansionPiece::Unsplittable(
-                    self.expand_tilde_expression(&tilde_expr)?.to_string(),
+                    self.expand_tilde_expression(&tilde_expr)?
+                        .to_string()
+                        .into(),
                 ))
             }
             brush_parser::word::WordPiece::ParameterExpansion(p) => {
@@ -1272,13 +1303,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 let trimmed_len = cmd_output.trim_end_matches('\n').len();
                 cmd_output.truncate(trimmed_len);
 
-                Expansion::from(ExpansionPiece::Splittable(cmd_output))
+                Expansion::from(ExpansionPiece::Splittable(cmd_output.into()))
             }
             brush_parser::word::WordPiece::EscapeSequence(s) => {
                 let Some(escaped) = s.strip_prefix('\\') else {
                     // We don't ever expect this case, as it breaks our invariant--but
                     // we handle it to avoid panicking.
-                    return Ok(Expansion::from(ExpansionPiece::Unsplittable(s)));
+                    return Ok(Expansion::from(ExpansionPiece::Unsplittable(s.into())));
                 };
 
                 match (context.quoting, context.unquoted_backslashes) {
@@ -1287,16 +1318,16 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     (Quoting::DoubleQuoted, _)
                     // Default unquoted semantics: consume the backslash.
                     | (Quoting::Unquoted, UnquotedBackslashHandling::Strip) => {
-                        Expansion::from(ExpansionPiece::Unsplittable(escaped.to_owned()))
+                        Expansion::from(ExpansionPiece::Unsplittable(escaped.to_owned().into()))
                     }
                     // Preserve `\X` verbatim (e.g., for pattern syntax).
                     (Quoting::Unquoted, UnquotedBackslashHandling::Preserve) => {
-                        Expansion::from(ExpansionPiece::Splittable(s))
+                        Expansion::from(ExpansionPiece::Splittable(s.into()))
                     }
                 }
             }
             brush_parser::word::WordPiece::ArithmeticExpression(e) => Expansion::from(
-                ExpansionPiece::Splittable(self.expand_arithmetic_expr(e).await?),
+                ExpansionPiece::Splittable(self.expand_arithmetic_expr(e).await?.into()),
             ),
         };
 
@@ -1332,7 +1363,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .env_var("OLDPWD")
                     .filter(|var| var.value().is_set())
                     .map_or(Cow::Borrowed("~-"), |var| {
-                        var.value().to_cow_str(self.shell)
+                        Cow::Owned(
+                            var.value()
+                                .to_cow_str(self.shell)
+                                .to_str_lossy()
+                                .into_owned(),
+                        )
                     }))
             }
             brush_parser::word::TildeExpr::NthDirFromBottomOfDirStack { n } => {
@@ -1378,7 +1414,9 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     ) -> Result<Expansion, error::Error> {
         // Text with no pieces is still a word: an empty, unsplittable string.
         if pieces.is_empty() {
-            return Ok(Expansion::from(ExpansionPiece::Unsplittable(String::new())));
+            return Ok(Expansion::from(ExpansionPiece::Unsplittable(
+                String::new().into(),
+            )));
         }
 
         let mut fields: Vec<WordField> = vec![];
@@ -1402,7 +1440,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                             .collect()
                     })
                     .intersperse(vec![ExpansionPiece::Unsplittable(
-                        concatenation_joiner.clone(),
+                        concatenation_joiner.clone().into(),
                     )])
                     .flatten()
                     .collect();
@@ -1410,7 +1448,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 // If there were no pieces, make sure there's an empty string after
                 // concatenation.
                 if concatenated.is_empty() {
-                    concatenated.push(ExpansionPiece::Splittable(String::new()));
+                    concatenated.push(ExpansionPiece::Splittable(String::new().into()));
                 }
 
                 vec![WordField(concatenated)]
@@ -1674,7 +1712,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
 
                     expanded_parameter.fields.insert(
                         0,
-                        WordField::from(ExpansionPiece::Splittable(shell_name.to_string())),
+                        WordField::from(ExpansionPiece::Splittable(shell_name.to_string().into())),
                     );
                 }
 
@@ -1969,7 +2007,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     Ok(Expansion {
                         fields: matching_names
                             .into_iter()
-                            .map(|name| WordField(vec![ExpansionPiece::Splittable(name)]))
+                            .map(|name| WordField(vec![ExpansionPiece::Splittable(name.into())]))
                             .collect(),
                         concatenate,
                         kind: ExpansionKind::ElementList,
@@ -2048,7 +2086,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         } else {
             self.shell.env_mut().update_or_add(
                 variable_name,
-                variables::ShellValueLiteral::Scalar(value),
+                variables::ShellValueLiteral::Scalar(value.into()),
                 |_| Ok(()),
                 env::EnvironmentLookup::Anywhere,
                 env::EnvironmentScope::Global,
@@ -2287,7 +2325,14 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         match parameter {
             brush_parser::word::SpecialParameter::AllPositionalParameters { concatenate } => {
                 Expansion {
-                    fields: list_element_fields(self.shell.current_shell_args().to_vec(), true),
+                    fields: list_element_fields(
+                        self.shell
+                            .current_shell_args()
+                            .iter()
+                            .map(|arg| arg.as_str().into())
+                            .collect(),
+                        true,
+                    ),
                     concatenate: *concatenate,
                     kind: ExpansionKind::ElementList,
                     undefined: false,
@@ -2451,7 +2496,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     }
 }
 
-fn list_element_fields(values: Vec<String>, preserve_empty_elements: bool) -> Vec<WordField> {
+fn list_element_fields(values: Vec<BString>, preserve_empty_elements: bool) -> Vec<WordField> {
     let value_count = values.len();
     values
         .into_iter()
