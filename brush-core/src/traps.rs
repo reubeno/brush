@@ -173,11 +173,22 @@ pub struct TrapHandler {
 }
 
 /// Configuration for trap handlers in the shell.
-#[derive(Clone, Default)]
+#[derive(Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    observers: HashMap<TrapSignal, std::sync::Weak<std::sync::atomic::AtomicBool>>,
+}
+
+impl Clone for TrapHandlerConfig {
+    fn clone(&self) -> Self {
+        Self {
+            handlers: self.handlers.clone(),
+            observers: HashMap::new(),
+        }
+    }
 }
 
 impl TrapHandlerConfig {
@@ -202,6 +213,29 @@ impl TrapHandlerConfig {
         self.handlers.contains_key(&signal_type)
     }
 
+    /// Returns a live query for a signal's disposition without borrowing the shell.
+    /// An empty action counts as a handler since it ignores the signal.
+    pub fn observe_handler(
+        &mut self,
+        signal: TrapSignal,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        use std::sync::{
+            Arc, Weak,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let present = self
+            .observers
+            .get(&signal)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let present = Arc::new(AtomicBool::new(self.handles(signal)));
+                self.observers.insert(signal, Arc::downgrade(&present));
+                present
+            });
+        move || present.load(Ordering::Acquire)
+    }
+
     /// Registers a handler for a trap signal.
     ///
     /// # Arguments
@@ -222,6 +256,7 @@ impl TrapHandlerConfig {
                 source_info,
             },
         );
+        self.notify_observer(signal_type, true);
     }
 
     /// Removes handlers for a trap signal.
@@ -231,5 +266,16 @@ impl TrapHandlerConfig {
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
         self.handlers.remove(&signal_type);
+        self.notify_observer(signal_type, false);
+    }
+
+    fn notify_observer(&self, signal: TrapSignal, handled: bool) {
+        if let Some(present) = self
+            .observers
+            .get(&signal)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            present.store(handled, std::sync::atomic::Ordering::Release);
+        }
     }
 }

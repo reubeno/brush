@@ -62,7 +62,10 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brush_core::ShellExtension
     /// Terminal integration utility; inert if integration is off or unsupported.
     terminal_integration: crate::term_integration::TerminalIntegration,
     /// Terminal-control guard, held for the lifetime of the interactive shell.
-    _terminal_control: Option<brush_core::terminal::TerminalControl>,
+    terminal_control: Option<brush_core::terminal::TerminalControl>,
+    /// Whether this standalone session owns process signal handling.
+    handle_terminal_hangup: bool,
+    terminated_by_hangup: bool,
     /// Options.
     options: InteractiveOptions,
 }
@@ -102,9 +105,27 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             shell: shell.clone(),
             input,
             terminal_integration,
-            _terminal_control: terminal_control,
+            terminal_control,
+            handle_terminal_hangup: false,
+            terminated_by_hangup: false,
             options: options.clone(),
         })
+    }
+
+    /// Enables orderly shutdown and history saving on hangup of the native terminal.
+    ///
+    /// Standalone shells that own process signal handling can enable this on Unix.
+    /// Embedders can leave signal handling with their host process.
+    #[must_use]
+    pub const fn with_terminal_hangup(mut self) -> Self {
+        self.handle_terminal_hangup = true;
+        self
+    }
+
+    /// Returns whether the native session ended through the default SIGHUP action.
+    #[doc(hidden)]
+    pub const fn terminated_by_hangup(&self) -> bool {
+        self.terminated_by_hangup
     }
 
     /// Runs the interactive shell loop, reading commands from standard input and writing
@@ -113,7 +134,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
     pub async fn run_interactively(&mut self) -> Result<(), ShellError> {
         let mut shell = self.shell.lock().await;
 
+        self.terminated_by_hangup = false;
         let mut announce_exit = shell.options().interactive;
+        let watch_terminal =
+            self.handle_terminal_hangup && announce_exit && self.terminal_control.is_some();
+        let hangup = crate::hangup::watch(watch_terminal, shell.traps_mut())?;
 
         shell.start_interactive_session()?;
 
@@ -121,8 +146,110 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
 
         // Run commands until the shell exits or input ends. The loop yields its result
         // rather than returning early on an error, so that the session still ends below.
-        let looped = loop {
-            let result = match self.run_interactively_once().await {
+        let mut disconnected = false;
+        let mut default_hangup = false;
+        let looped = self
+            .run_input_loop(
+                hangup.as_ref(),
+                &mut announce_exit,
+                &mut disconnected,
+                &mut default_hangup,
+            )
+            .await;
+
+        let mut shell = self.shell.lock().await;
+
+        // End the session whether or not the loop failed. If both failed, the loop's error
+        // is the one to report.
+        let ended = shell.end_interactive_session();
+        if !default_hangup && !disconnected {
+            looped?;
+            ended?;
+            if announce_exit {
+                writeln!(shell.stderr(), "exit")?;
+            }
+        }
+
+        let eof_exit = if disconnected && !default_hangup {
+            Some(shell.on_exit().await)
+        } else {
+            None
+        };
+
+        // Save before EXIT as Bash does on a fatal SIGHUP. Closed-terminal
+        // failures during the EXIT trap must not prevent history persistence.
+        if let Err(e) = shell.save_history() {
+            tracing::debug!("couldn't save history: {e}");
+        }
+        let exited = match eof_exit {
+            Some(exited) => exited,
+            None => shell.on_exit().await,
+        };
+        if default_hangup {
+            shell.set_last_exit_status(129);
+            self.terminated_by_hangup = true;
+        } else if !disconnected {
+            exited?;
+        }
+
+        drop(shell);
+
+        Ok(())
+    }
+
+    async fn run_input_loop(
+        &mut self,
+        hangup: Option<&crate::hangup::Watch>,
+        announce_exit: &mut bool,
+        disconnected: &mut bool,
+        default_hangup: &mut bool,
+    ) -> Result<(), ShellError> {
+        loop {
+            let result = if let Some(watch) = hangup {
+                tokio::select! {
+                    biased;
+                    () = watch.shutdown.notified() => Ok(InteractiveExecutionResult::Eof),
+                    result = self.run_interactively_once() => result,
+                }
+            } else {
+                self.run_interactively_once().await
+            };
+            if let Some(watch) = hangup {
+                let pending = crate::hangup::take_request();
+                if pending || matches!(result, Ok(InteractiveExecutionResult::Eof) | Err(_)) {
+                    *disconnected = !brush_core::sys::terminal::stdin_terminal_is_connected();
+                    if *disconnected || pending {
+                        let mut shell = self.shell.lock().await;
+                        if pending && !shell.traps().handles(watch.signal) {
+                            for job in &mut shell.jobs_mut().jobs {
+                                if !matches!(job.state, brush_core::jobs::JobState::Done) {
+                                    let _ = job.kill(watch.signal);
+                                }
+                            }
+                            *default_hangup = true;
+                            break Ok(());
+                        }
+                        if pending {
+                            let params = shell.default_exec_params();
+                            let trap = shell.invoke_trap_handler(watch.signal, &params).await?;
+                            if trap.is_exit() {
+                                shell.set_last_exit_status(trap.exit_code.into());
+                                break Ok(());
+                            }
+                        }
+                        drop(shell);
+                        if *disconnected {
+                            // A foreground or wait observer may already have run the trap.
+                            // A revoked terminal still needs the regular history save.
+                            break Ok(());
+                        }
+                        if matches!(result, Ok(InteractiveExecutionResult::Eof) | Err(_)) {
+                            continue;
+                        }
+                    }
+                }
+            }
+            let result = match result {
                 Ok(result) => result,
                 Err(err) => break Err(err),
             };
@@ -152,35 +279,10 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
 
             if self.shell.lock().await.options().exit_after_one_command {
-                announce_exit = false;
+                *announce_exit = false;
                 break Ok(());
             }
-        };
-
-        let mut shell = self.shell.lock().await;
-
-        // End the session whether or not the loop failed. If both failed, the loop's error
-        // is the one to report.
-        let ended = shell.end_interactive_session();
-        looped?;
-        ended?;
-
-        if announce_exit {
-            writeln!(shell.stderr(), "exit")?;
         }
-
-        if let Err(e) = shell.save_history() {
-            // N.B. This seems like the sort of thing that's worth being noisy about,
-            // but bash doesn't do that -- and probably for a reason.
-            tracing::debug!("couldn't save history: {e}");
-        }
-
-        // Give the shell an opportunity to perform any on-exit operations.
-        shell.on_exit().await?;
-
-        drop(shell);
-
-        Ok(())
     }
 
     /// Runs the interactive shell loop once, reading a single command from standard input.

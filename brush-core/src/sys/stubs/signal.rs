@@ -117,3 +117,9 @@ pub(crate) fn poll_for_stopped_children(
 pub(crate) fn poll_for_stopped_child(_pid: sys::process::ProcessId) -> Result<bool, error::Error> {
     Ok(false)
 }
+
+/// Finishes a standalone session after a hangup.
+#[doc(hidden)]
+pub fn terminate_by_hangup() -> ! {
+    std::process::exit(129);
+}
