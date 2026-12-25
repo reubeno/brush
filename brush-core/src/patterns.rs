@@ -1,7 +1,11 @@
 //! Shell patterns
 
 use crate::{error, regex, sys, trace_categories};
-use std::{borrow::Cow, collections::VecDeque, path::Path};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 /// Represents a piece of a shell pattern.
 #[derive(Clone, Debug)]
@@ -36,6 +40,7 @@ type PatternWord = Vec<PatternPiece>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FilenameExpansionOptions {
     pub require_dot_in_pattern_to_match_dot_files: bool,
+    pub enable_star_star_glob: bool,
 }
 
 /// Result of a pattern expansion, distinguishing "no glob metacharacters" from
@@ -265,7 +270,57 @@ impl Pattern {
             vec![working_dir.to_path_buf()]
         };
 
-        for component in components {
+        let mut components = components.iter().enumerate().peekable();
+        let mut expanded_glob = false;
+        let mut expanded_globstar = false;
+        while let Some((index, component)) = components.next() {
+            if options.enable_star_star_glob && is_globstar(component) {
+                while components
+                    .next_if(|(_, component)| is_globstar(component))
+                    .is_some()
+                {}
+
+                let terminal = components.peek().is_none();
+                let followed_by_separator = components
+                    .peek()
+                    .is_some_and(|(_, component)| is_empty_component(component));
+                let directories_only = followed_by_separator
+                    && components
+                        .clone()
+                        .all(|(_, component)| is_empty_component(component));
+                let has_prefix = index != 0 || prefix_to_remove.is_none();
+                let mode = if terminal {
+                    GlobstarMatch::FilesAndDirectories
+                } else {
+                    GlobstarMatch::Directories {
+                        include_symlinks: has_prefix || followed_by_separator,
+                    }
+                };
+
+                let current_paths = std::mem::take(&mut paths_so_far);
+                for current_path in current_paths {
+                    if !current_path.is_dir() {
+                        continue;
+                    }
+                    if has_prefix || (!terminal && !directories_only) {
+                        let mut zero_depth_match = current_path.clone();
+                        if terminal && !expanded_glob {
+                            sys::fs::push_path_for_pattern(&mut zero_depth_match, "");
+                        }
+                        paths_so_far.push(zero_depth_match);
+                    }
+                    expand_globstar(
+                        current_path,
+                        mode,
+                        options.require_dot_in_pattern_to_match_dot_files,
+                        &mut paths_so_far,
+                    );
+                }
+                expanded_glob = true;
+                expanded_globstar = true;
+                continue;
+            }
+
             if !component.iter().any(|piece| {
                 matches!(piece, PatternPiece::Pattern(_))
                     && requires_expansion(piece.as_str(), self.enable_extended_globbing)
@@ -289,9 +344,10 @@ impl Pattern {
                 continue;
             }
 
+            expanded_glob = true;
             let current_paths = std::mem::take(&mut paths_so_far);
             for current_path in current_paths {
-                let subpattern = Self::from(&component)
+                let subpattern = Self::from(component)
                     .set_extended_globbing(self.enable_extended_globbing)
                     .set_case_insensitive(self.case_insensitive);
 
@@ -333,7 +389,7 @@ impl Pattern {
             }
         }
 
-        let results: Vec<_> = paths_so_far
+        let mut results: Vec<_> = paths_so_far
             .into_iter()
             .filter_map(|path| {
                 if let Some(filter) = path_filter
@@ -359,6 +415,10 @@ impl Pattern {
                 Some(path_ref.to_string())
             })
             .collect();
+
+        if expanded_globstar {
+            results.sort();
+        }
 
         tracing::debug!(target: trace_categories::PATTERN, "  => results: {results:?}");
 
@@ -443,6 +503,60 @@ impl Pattern {
     pub fn exactly_matches(&self, value: &str) -> Result<bool, error::Error> {
         let re = self.to_regex(true, true)?;
         Ok(re.is_match(value)?)
+    }
+}
+
+fn is_empty_component(component: &PatternWord) -> bool {
+    component.iter().all(|piece| piece.as_str().is_empty())
+}
+
+fn is_globstar(component: &PatternWord) -> bool {
+    let mut stars = 0;
+    for piece in component.iter().filter(|piece| !piece.as_str().is_empty()) {
+        if !matches!(piece, PatternPiece::Pattern(s) if s.bytes().all(|b| b == b'*')) {
+            return false;
+        }
+        stars += piece.as_str().len();
+    }
+    stars == 2
+}
+
+#[derive(Clone, Copy)]
+enum GlobstarMatch {
+    FilesAndDirectories,
+    Directories { include_symlinks: bool },
+}
+
+fn expand_globstar(
+    directory: PathBuf,
+    mode: GlobstarMatch,
+    skip_dotfiles: bool,
+    matches: &mut Vec<PathBuf>,
+) {
+    let mut pending = vec![directory];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = directory.read_dir() else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if skip_dotfiles && entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let path = entry.path();
+            let should_match = match mode {
+                GlobstarMatch::FilesAndDirectories => true,
+                GlobstarMatch::Directories { include_symlinks } => {
+                    is_directory || (include_symlinks && path.is_dir())
+                }
+            };
+            if is_directory {
+                pending.push(path.clone());
+            }
+            if should_match {
+                matches.push(path);
+            }
+        }
     }
 }
 
