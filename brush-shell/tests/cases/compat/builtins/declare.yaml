@@ -1468,6 +1468,17 @@ cases:
       declare -ai a=(1+1 2*3)
       declare -p a
 
+  - name: "declare -g updates the global variable instead of a shadowing local scalar"
+    stdin: |
+      x=outer
+      f() {
+        local x=inner
+        declare -g x=new
+        printf '%s\n' "$x"
+      }
+      f
+      printf '%s\n' "$x"
+
   #
   # `declare -g` names a global, but a shell resolves a subscripted operand's kind against the
   # local that shadows it and then assigns there -- so the global is left untouched.
