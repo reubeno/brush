@@ -8,6 +8,7 @@ use crate::{InputBackend, ReadResult, ShellError, input_backend::InteractiveProm
 /// and reporting results to standard output and standard error streams.
 pub struct ReedlineInputBackend {
     reedline: Option<reedline::Reedline>,
+    prefix_search: history::PrefixSearch,
 }
 
 const COMPLETION_MENU_NAME: &str = "completion_menu";
@@ -126,6 +127,7 @@ impl ReedlineInputBackend {
 
         Ok(Self {
             reedline: Some(reedline),
+            prefix_search: history::PrefixSearch::default(),
         })
     }
 }
@@ -166,13 +168,33 @@ impl InputBackend for ReedlineInputBackend {
             return Ok(ReadResult::Eof);
         };
 
-        match reedline.read_line(&prompt) {
-            Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
-            Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
-            Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
-            Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),
-            Ok(_) => Err(ShellError::UnexpectedInputFailure),
-            Err(err) => Err(ShellError::InputError(err)),
+        loop {
+            match reedline.read_line(&prompt) {
+                Ok(reedline::Signal::HostCommand(command)) => {
+                    match edit_mode::HostCommand::decode(&command) {
+                        edit_mode::HostCommand::Shell(command) => {
+                            return Ok(ReadResult::BoundCommand(command.to_owned()));
+                        }
+                        edit_mode::HostCommand::SearchHistory(direction, native_history) => {
+                            self.prefix_search
+                                .step(reedline, direction, native_history)
+                                .map_err(|err| {
+                                    ShellError::InputError(std::io::Error::other(err))
+                                })?;
+                        }
+                    }
+                }
+                other => {
+                    self.prefix_search = history::PrefixSearch::default();
+                    return match other {
+                        Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
+                        Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
+                        Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
+                        Ok(_) => Err(ShellError::UnexpectedInputFailure),
+                        Err(err) => Err(ShellError::InputError(err)),
+                    };
+                }
+            }
         }
     }
 
@@ -187,15 +209,22 @@ impl InputBackend for ReedlineInputBackend {
 
     fn set_read_buffer(&mut self, buffer: String, cursor: usize) {
         if let Some(reedline) = &mut self.reedline {
-            reedline.run_edit_commands(&[
-                reedline::EditCommand::MoveToStart { select: false },
-                reedline::EditCommand::ClearToLineEnd,
-                reedline::EditCommand::InsertString(buffer),
-                reedline::EditCommand::MoveToPosition {
+            let cursor = buffer.floor_char_boundary(cursor.min(buffer.len()));
+            // A binding can inspect the buffer without editing it. Leave its
+            // history position and undo state in place in that case.
+            if buffer != reedline.current_buffer_contents() {
+                reedline.run_edit_commands(&[
+                    reedline::EditCommand::Clear,
+                    reedline::EditCommand::InsertString(buffer),
+                ]);
+                self.prefix_search = history::PrefixSearch::default();
+            }
+            if cursor != reedline.current_insertion_point() {
+                reedline.run_edit_commands(&[reedline::EditCommand::MoveToPosition {
                     position: cursor,
                     select: false,
-                },
-            ]);
+                }]);
+            }
         }
     }
 }
