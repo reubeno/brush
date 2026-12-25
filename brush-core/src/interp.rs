@@ -103,6 +103,10 @@ impl ExecutionParameters {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> impl std::io::Write + 'static {
+        self.stderr_file(shell)
+    }
+
+    pub(crate) fn stderr_file(&self, shell: &Shell<impl extensions::ShellExtensions>) -> OpenFile {
         self.try_stderr(shell).unwrap_or_else(|| {
             ioutils::FailingReaderWriter::new("standard error not available").into()
         })
@@ -220,7 +224,7 @@ impl Execute for ast::Program {
                 Ok(exec_result) => result = exec_result,
                 Err(err) => {
                     // Display the error and convert to an execution result.
-                    let _ = shell.display_error(&mut params.stderr(shell), &err);
+                    let _ = shell.display_error_with_params(params, &err);
                     result = err.into_result(shell);
                 }
             }
@@ -730,7 +734,7 @@ impl Execute for ast::CompoundCommand {
                 // Handle errors within the subshell context to prevent fatal errors
                 // from propagating to the parent shell.
                 let result = list.execute(&mut subshell, params).await;
-                Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
+                Ok(subshell.end_subshell(result, || Some(params.stderr_file(&subshell))))
             }
             Self::ForClause(f) => f.execute(shell, params).await,
             Self::CaseClause(c) => c.execute(shell, params).await,
@@ -1321,42 +1325,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         // If we have a command, then execute it.
         if let Some(CommandArg::String(cmd_name)) = args.first() {
             let cmd_name = cmd_name.clone();
-            let mut stderr = params.stderr(&context.shell);
-
-            let (owned_shell, parent_shell) = match context.shell {
-                commands::ShellForCommand::ParentShell(shell) => (None, shell),
-                commands::ShellForCommand::OwnedShell { target, parent } => (Some(target), parent),
-            };
-            let in_owned_shell = owned_shell.is_some();
-
-            let shell = if let Some(owned_shell) = owned_shell {
-                commands::ShellForCommand::OwnedShell {
-                    target: owned_shell,
-                    parent: parent_shell,
-                }
-            } else {
-                commands::ShellForCommand::ParentShell(parent_shell)
-            };
-
-            let context = PipelineExecutionContext {
-                shell,
-                process_group_id: context.process_group_id,
-            };
-
-            match execute_command(context, params, cmd_name, &assignments, args).await {
-                Ok(result) => Ok(result),
-                // In a shell of its own, as an expansion error in a prefix
-                // assignment is, an error ends the stage alone.
-                Err(err) if in_owned_shell => {
-                    Ok(parent_shell.end_subshell(Err(err), || Some(stderr)).into())
-                }
-                Err(err) => {
-                    let _ = parent_shell.display_error(&mut stderr, &err);
-
-                    let result = err.into_result(parent_shell);
-                    Ok(result.into())
-                }
-            }
+            execute_command(context, params, cmd_name, &assignments, args).await
         } else {
             // No command to run; assignments must be applied to this shell.
             for assignment in assignments {
@@ -1418,7 +1387,7 @@ async fn execute_command(
 
     for assignment in assignments {
         // Ensure it's tagged as exported and created in the command scope.
-        apply_assignment(
+        if let Err(err) = apply_assignment(
             assignment,
             &mut shell,
             &params,
@@ -1426,7 +1395,10 @@ async fn execute_command(
             Some(EnvironmentScope::Command),
             EnvironmentScope::Command,
         )
-        .await?;
+        .await
+        {
+            return shell.report_result(Some(params.stderr_file(&shell)), Err(err));
+        }
     }
 
     if shell.options().print_commands_and_arguments {
@@ -1447,7 +1419,7 @@ async fn execute_command(
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?
-    cmd.execute().await
+    cmd.execute_reporting_errors().await
 }
 
 /// Tokenizes the body of an alias into the unexpanded words that should replace the aliased command
@@ -1669,7 +1641,7 @@ async fn apply_assignment(
             .is_some_and(|(_, var)| var.is_readonly())
     {
         let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
-        let _ = shell.display_error(&mut params.stderr(shell), &err);
+        let _ = shell.display_error_with_params(params, &err);
         return Ok(());
     }
 

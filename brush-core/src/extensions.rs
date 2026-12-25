@@ -56,6 +56,19 @@ pub trait ErrorFormatter: Clone + Default + Send + Sync + 'static {
         let _ = shell;
         std::format!("error: {error:#}\n")
     }
+
+    /// Formats an error for a known output destination.
+    /// `is_terminal` reflects the actual file after applying redirections.
+    /// The default delegates to [`Self::format_error`] for existing formatters.
+    fn format_error_for_output(
+        &self,
+        error: &error::Error,
+        shell: &Shell<impl extensions::ShellExtensions>,
+        is_terminal: bool,
+    ) -> String {
+        let _ = is_terminal;
+        self.format_error(error, shell)
+    }
 }
 
 /// Default shell error behavior implementation.
