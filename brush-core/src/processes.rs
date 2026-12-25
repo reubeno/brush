@@ -6,10 +6,11 @@ use futures::FutureExt;
 
 use crate::{ExecutionResult, error, openfiles::OpenFiles, sys};
 
-/// A waitable future that will yield the results of a child process's execution.
-pub(crate) type WaitableChildProcess = std::pin::Pin<
-    Box<dyn futures::Future<Output = Result<ExecutionResult, std::io::Error>> + Send>,
->;
+type ChildExit = (ExecutionResult, Option<i32>);
+
+/// A waitable future that yields the result and the native termination signal, if any.
+type WaitableChildProcess =
+    std::pin::Pin<Box<dyn Future<Output = std::io::Result<ChildExit>> + Send>>;
 
 /// Tracks a child process being awaited.
 pub struct ChildProcess {
@@ -32,6 +33,13 @@ impl ChildProcess {
     /// * `future` - The future that will yield the process's result.
     pub fn from_future(
         future: impl futures::Future<Output = Result<ExecutionResult, std::io::Error>> + Send + 'static,
+    ) -> Self {
+        Self::from_exit(future.map(|exit| exit.map(|result| (result, None))))
+    }
+
+    #[allow(dead_code, reason = "unused on platforms that can't start processes")]
+    pub(crate) fn from_exit(
+        future: impl Future<Output = std::io::Result<ChildExit>> + Send + 'static,
     ) -> Self {
         Self {
             exec_future: std::sync::Mutex::new(Box::pin(future)),
@@ -71,6 +79,12 @@ impl ChildProcess {
 
     /// Waits for the process to exit.
     pub async fn wait(&mut self) -> Result<ProcessWaitResult, error::Error> {
+        self.wait_with_signal().await.map(|(result, _)| result)
+    }
+
+    pub(crate) async fn wait_with_signal(
+        &mut self,
+    ) -> Result<(ProcessWaitResult, Option<i32>), error::Error> {
         #[allow(unused_mut, reason = "only mutated on some platforms")]
         let mut sigtstp = sys::signal::tstp_signal_listener()?;
         #[allow(unused_mut, reason = "only mutated on some platforms")]
@@ -81,29 +95,30 @@ impl ChildProcess {
         if let Some(pid) = self.pid
             && sys::signal::poll_for_stopped_child(pid)?
         {
-            return Ok(ProcessWaitResult::Stopped);
+            return Ok((ProcessWaitResult::Stopped, None));
         }
 
         #[allow(clippy::ignored_unit_patterns)]
         loop {
             tokio::select! {
                 output = self.exec_future.get_mut().unwrap_or_else(PoisonError::into_inner) => {
-                    break Ok(ProcessWaitResult::Completed(output?))
+                    let (result, signal) = output?;
+                    break Ok((ProcessWaitResult::Completed(result), signal));
                 },
                 // Only this child's stop counts: another wait may be under way at the same time
                 // (e.g., a background job's), for a child of its own, and the terminal's stop
                 // may reach the shell without stopping this child.
                 _ = sigtstp.recv() => {
                     if self.poll_for_stop()? {
-                        break Ok(ProcessWaitResult::Stopped);
+                        break Ok((ProcessWaitResult::Stopped, None));
                     }
                 },
                 _ = sigchld.recv() => {
                     if self.poll_for_stop()? {
-                        break Ok(ProcessWaitResult::Stopped);
+                        break Ok((ProcessWaitResult::Stopped, None));
                     }
                 },
-                _ = sys::signal::await_ctrl_c() => {
+                _ = sys::signal::await_child_interrupt() => {
                     // SIGINT got thrown. Handle it and continue looping. The child should
                     // have received it as well, and either handled it or ended up getting
                     // terminated (in which case we'll see the child exit).
@@ -127,7 +142,7 @@ impl ChildProcess {
             .unwrap_or_else(PoisonError::into_inner);
         checkable_future
             .now_or_never()
-            .map(|result| result.map_err(Into::into))
+            .map(|result| result.map(|(completed, _)| completed).map_err(Into::into))
     }
 }
 

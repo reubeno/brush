@@ -304,6 +304,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let source_info = brush_core::SourceInfo::from("main");
         let result = match shell.run_string(read_result, &source_info, &params).await {
             Ok(result) => Ok(InteractiveExecutionResult::Executed(result)),
+            Err(e) if e.is_input_aborted_by_interrupt() => {
+                let status = brush_core::ExecutionExitCode::Interrupted;
+                shell.set_last_exit_status(status.into());
+                Ok(InteractiveExecutionResult::Executed(status.into()))
+            }
             Err(e) => Ok(InteractiveExecutionResult::Failed(e)),
         };
 
