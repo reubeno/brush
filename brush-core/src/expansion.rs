@@ -740,6 +740,25 @@ pub(crate) async fn full_expand_and_split_word_with_options(
     expander.full_expand_with_splitting(word_str.as_ref()).await
 }
 
+/// Returns whether brace expansion would turn the given word into something other than itself.
+///
+/// # Arguments
+///
+/// * `shell` - The shell in which expansion would be performed.
+/// * `params` - The execution parameters that would be used during expansion.
+/// * `word_str` - The word to check, as a string.
+pub(crate) fn brace_expansion_changes_word(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word_str: impl AsRef<str>,
+) -> bool {
+    let word = word_str.as_ref();
+    let expander = WordExpander::new(shell, params, WordKind::Command);
+    expander
+        .brace_expand_if_needed(word)
+        .is_some_and(|words| words.as_slice() != [word])
+}
+
 /// Expands a word in assignment context (enables tilde-after-colon expansion).
 ///
 /// # Arguments

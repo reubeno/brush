@@ -1240,7 +1240,28 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         // scoped assignment. Add it to the list we're accumulating.
                         assignments.push(assignment);
                     } else {
-                        if command_takes_assignments {
+                        if command_takes_assignments
+                            && matches!(assignment.value, ast::AssignmentValue::Scalar(_))
+                            && expansion::brace_expansion_changes_word(
+                                &mut context.shell,
+                                &params,
+                                word,
+                            )
+                        {
+                            // Brace expansion turns this one word into several, each of which is
+                            // an ordinary argument. The builtin still gets to treat any that
+                            // look like an assignment as one.
+                            let parser_options = context.shell.parser_options();
+                            let next_args = expansion::full_expand_and_split_word(
+                                &mut context.shell,
+                                &params,
+                                word,
+                            )
+                            .await?;
+                            args.extend(next_args.into_iter().map(|arg| {
+                                declaration_arg_from_expanded(arg, &parser_options, assignment)
+                            }));
+                        } else if command_takes_assignments {
                             // This looks like an assignment, and the command being invoked is a
                             // well-known builtin that takes arguments that need to function like
                             // assignments (but which are processed by the builtin).
@@ -1487,6 +1508,22 @@ async fn expand_words(
         fields.extend(expansion::full_expand_and_split_word(shell, params, word).await?);
     }
     Ok(fields)
+}
+
+/// Interprets an already-expanded argument to a declaration builtin as an assignment, located at
+/// `template`'s location, if it has the form of one; otherwise it stays a plain string.
+fn declaration_arg_from_expanded(
+    arg: String,
+    parser_options: &brush_parser::ParserOptions,
+    template: &ast::Assignment,
+) -> CommandArg {
+    match brush_parser::word::parse_scalar_assignment(&arg, parser_options) {
+        Ok(mut assignment) => {
+            assignment.loc = template.loc.clone();
+            CommandArg::Assignment(assignment)
+        }
+        Err(_) => CommandArg::String(arg),
+    }
 }
 
 async fn expand_assignment(
