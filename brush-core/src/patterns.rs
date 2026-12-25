@@ -187,13 +187,25 @@ impl Pattern {
         // the argument even when nullglob is enabled.
         if self.pieces.is_empty() {
             return Ok(PatternExpansionResult::NoGlob);
+        }
+
+        let component_requires_expansion = |component: &PatternWord| {
+            component
+                .iter()
+                .any(|piece| matches!(piece, PatternPiece::Pattern(_)))
+                && requires_expansion(
+                    &pieces_to_pattern_str(component),
+                    self.enable_extended_globbing,
+                )
+        };
+
+        let mut components = split_pattern_components(&self.pieces, self.enable_extended_globbing);
 
         // Similarly, if we're *confident* the pattern doesn't require expansion, then we
-        // know there's a single expansion (before filtering).
-        } else if !self.pieces.iter().any(|piece| {
-            matches!(piece, PatternPiece::Pattern(_))
-                && requires_expansion(piece.as_str(), self.enable_extended_globbing)
-        }) {
+        // know there's a single expansion (before filtering). We check each path component
+        // on its own, since a bracket expression can't span a `/` (e.g., `[a/b]` isn't a
+        // pattern at all), while balanced extglob groups are kept intact in one component.
+        if !components.iter().any(component_requires_expansion) {
             let concatenated: String = self.pieces.iter().map(|piece| piece.as_str()).collect();
 
             if let Some(filter) = path_filter
@@ -209,28 +221,6 @@ impl Pattern {
         }
 
         tracing::debug!(target: trace_categories::PATTERN, "expanding pattern: {self:?}");
-
-        let mut components: Vec<PatternWord> = vec![];
-        for piece in &self.pieces {
-            let mut split_result: VecDeque<_> = sys::fs::split_path_for_pattern(piece.as_str())
-                .map(|s| match piece {
-                    PatternPiece::Pattern(_) => PatternPiece::Pattern(s.to_owned()),
-                    PatternPiece::Literal(_) => PatternPiece::Literal(s.to_owned()),
-                })
-                .collect();
-
-            if let Some(first_piece) = split_result.pop_front() {
-                if let Some(last_component) = components.last_mut() {
-                    last_component.push(first_piece);
-                } else {
-                    components.push(vec![first_piece]);
-                }
-            }
-
-            while let Some(piece) = split_result.pop_front() {
-                components.push(vec![piece]);
-            }
-        }
 
         // Check if the path appears to be absolute by inspecting the first component.
         // On Unix, a leading `/` produces an empty first component. On Windows, a
@@ -266,10 +256,7 @@ impl Pattern {
         };
 
         for component in components {
-            if !component.iter().any(|piece| {
-                matches!(piece, PatternPiece::Pattern(_))
-                    && requires_expansion(piece.as_str(), self.enable_extended_globbing)
-            }) {
+            if !component_requires_expansion(&component) {
                 let flattened = component
                     .iter()
                     .map(PatternPiece::to_unescaped_str)
@@ -384,22 +371,7 @@ impl Pattern {
             regex_str.push('^');
         }
 
-        let mut current_pattern = String::new();
-        for piece in &self.pieces {
-            match piece {
-                PatternPiece::Pattern(s) => {
-                    current_pattern.push_str(s);
-                }
-                PatternPiece::Literal(s) => {
-                    for c in s.chars() {
-                        if crate::regex::regex_char_is_special(c) {
-                            current_pattern.push('\\');
-                        }
-                        current_pattern.push(c);
-                    }
-                }
-            }
-        }
+        let current_pattern = pieces_to_pattern_str(&self.pieces);
 
         let regex_piece =
             pattern_to_regex_str(current_pattern.as_str(), self.enable_extended_globbing)?;
@@ -459,6 +431,200 @@ fn remove_pattern_escapes(s: &str) -> String {
         }
     }
     result
+}
+
+fn pieces_to_pattern_str(pieces: &[PatternPiece]) -> String {
+    let mut pattern = String::new();
+    for piece in pieces {
+        match piece {
+            PatternPiece::Pattern(s) => {
+                pattern.push_str(s);
+            }
+            PatternPiece::Literal(s) => {
+                for c in s.chars() {
+                    if crate::regex::regex_char_is_special(c) || matches!(c, '!' | '@') {
+                        pattern.push('\\');
+                    }
+                    pattern.push(c);
+                }
+            }
+        }
+    }
+    pattern
+}
+
+/// Finds the index of the closing `]` for a bracket expression starting at `start`
+/// in a flattened `(is_pattern, char)` sequence.
+const fn find_closing_bracket(chars: &[(bool, char)], start: usize) -> Option<usize> {
+    let mut j = start + 1;
+    if j < chars.len() && chars[j].0 && matches!(chars[j].1, '!' | '^') {
+        j += 1;
+    }
+    if j < chars.len() && chars[j].0 && chars[j].1 == ']' {
+        j += 1;
+    }
+    while j < chars.len() {
+        let (is_pattern, c) = chars[j];
+        if is_pattern {
+            if c == '\\' {
+                j += if j + 1 < chars.len() && chars[j + 1].0 {
+                    2
+                } else {
+                    1
+                };
+                continue;
+            }
+            if c == '[' && j + 1 < chars.len() && chars[j + 1].0 && chars[j + 1].1 == ':' {
+                let mut k = j + 2;
+                while k + 1 < chars.len() {
+                    if chars[k].0 && chars[k].1 == ':' && chars[k + 1].0 && chars[k + 1].1 == ']' {
+                        j = k + 2;
+                        break;
+                    }
+                    k += 1;
+                }
+                if k + 1 < chars.len() {
+                    continue;
+                }
+            }
+            if c == ']' {
+                return Some(j);
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Computes per-character extglob nesting depth deltas for balanced extglob groups.
+fn extglob_depth_deltas(chars: &[(bool, char)]) -> Vec<i32> {
+    let mut depth_delta = vec![0i32; chars.len() + 1];
+    let mut open_stack: Vec<usize> = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        let (is_pattern, c) = chars[i];
+        if !is_pattern {
+            i += 1;
+            continue;
+        }
+        if c == '\\' {
+            i += if i + 1 < chars.len() && chars[i + 1].0 {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        if c == '[' {
+            if let Some(end_bracket) = find_closing_bracket(chars, i) {
+                i = end_bracket + 1;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '?' | '*' | '+' | '@' | '!')
+            && i + 1 < chars.len()
+            && chars[i + 1].0
+            && chars[i + 1].1 == '('
+        {
+            open_stack.push(i + 1);
+            i += 2;
+            continue;
+        }
+        if c == ')'
+            && let Some(open_idx) = open_stack.pop()
+        {
+            depth_delta[open_idx] += 1;
+            depth_delta[i + 1] -= 1;
+        }
+        i += 1;
+    }
+    depth_delta
+}
+
+/// Splits pattern pieces into pathname components on path separators.
+///
+/// When `enable_extended_globbing` is enabled, separators inside balanced extglob
+/// groups (`?(...)`, `*(...)`, `+(...)`, `@(...)`, `!(...)`) are kept within the
+/// same component so the group participates in matching a single directory entry.
+fn split_pattern_components(
+    pieces: &[PatternPiece],
+    enable_extended_globbing: bool,
+) -> Vec<PatternWord> {
+    if !enable_extended_globbing {
+        let mut components: Vec<PatternWord> = vec![];
+        for piece in pieces {
+            let mut split_result: VecDeque<_> = sys::fs::split_path_for_pattern(piece.as_str())
+                .map(|s| match piece {
+                    PatternPiece::Pattern(_) => PatternPiece::Pattern(s.to_owned()),
+                    PatternPiece::Literal(_) => PatternPiece::Literal(s.to_owned()),
+                })
+                .collect();
+
+            if let Some(first_piece) = split_result.pop_front() {
+                if let Some(last_component) = components.last_mut() {
+                    last_component.push(first_piece);
+                } else {
+                    components.push(vec![first_piece]);
+                }
+            }
+
+            while let Some(piece) = split_result.pop_front() {
+                components.push(vec![piece]);
+            }
+        }
+        return components;
+    }
+
+    let chars: Vec<(bool, char)> = pieces
+        .iter()
+        .flat_map(|piece| {
+            let is_pattern = matches!(piece, PatternPiece::Pattern(_));
+            piece.as_str().chars().map(move |c| (is_pattern, c))
+        })
+        .collect();
+    let depth_delta = extglob_depth_deltas(&chars);
+
+    let mut components: Vec<PatternWord> = vec![];
+    let mut char_cursor = 0usize;
+    let mut depth = 0i32;
+
+    for piece in pieces {
+        let make_piece = |s: String| match piece {
+            PatternPiece::Pattern(_) => PatternPiece::Pattern(s),
+            PatternPiece::Literal(_) => PatternPiece::Literal(s),
+        };
+
+        let mut buf = String::new();
+        let mut is_first_segment = true;
+        for ch in piece.as_str().chars() {
+            depth += depth_delta[char_cursor];
+            char_cursor += 1;
+
+            let mut utf8 = [0u8; 4];
+            if depth == 0 && sys::fs::contains_path_separator(ch.encode_utf8(&mut utf8)) {
+                let seg = make_piece(std::mem::take(&mut buf));
+                if is_first_segment && let Some(last_component) = components.last_mut() {
+                    last_component.push(seg);
+                } else {
+                    components.push(vec![seg]);
+                }
+                is_first_segment = false;
+            } else {
+                buf.push(ch);
+            }
+        }
+
+        let seg = make_piece(buf);
+        if is_first_segment && let Some(last_component) = components.last_mut() {
+            last_component.push(seg);
+        } else {
+            components.push(vec![seg]);
+        }
+    }
+
+    components
 }
 
 /// Checks whether a string contains glob metacharacters that would trigger
