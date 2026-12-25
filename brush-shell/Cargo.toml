@@ -157,7 +157,7 @@ test-with = { version = "0.17.0", default-features = false, features = [
 ] }
 tokio = { version = "1.52.3", features = ["time"] }
 version-compare = "0.2.1"
-walkdir = "2.5.0"
+walkdir = "3.1.1"
 which = "8.0.2"
 
 [target.'cfg(unix)'.dev-dependencies]
