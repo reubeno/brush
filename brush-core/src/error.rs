@@ -22,6 +22,15 @@ pub struct Error {
 #[derive(thiserror::Error, Debug)]
 #[non_exhaustive]
 pub enum ErrorKind {
+    /// Non-local control emitted from a shell expansion, not a diagnostic.
+    #[error("command substitution changed control flow")]
+    ExpansionControlFlow {
+        /// Control transition from the embedded program.
+        flow: results::ExecutionControlFlow,
+        /// Its exact exit status.
+        status: results::ExecutionExitCode,
+    },
+
     /// A tilde expression was used without a valid HOME variable
     #[error("cannot expand tilde expression with HOME not set")]
     TildeWithoutValidHome,
@@ -367,6 +376,7 @@ where
 impl From<&ErrorKind> for results::ExecutionExitCode {
     fn from(value: &ErrorKind) -> Self {
         match value {
+            ErrorKind::ExpansionControlFlow { status, .. } => *status,
             ErrorKind::CommandNotFound(..) => Self::NotFound,
             ErrorKind::Unimplemented(..) => Self::Unimplemented,
             ErrorKind::ParseError(..) => Self::InvalidUsage,
@@ -418,6 +428,18 @@ impl Error {
         self
     }
 
+    /// Returns the execution transition represented by this non-diagnostic error.
+    pub fn expansion_control_flow(&self) -> Option<results::ExecutionResult> {
+        if let ErrorKind::ExpansionControlFlow { flow, status } = &*self.kind {
+            Some(results::ExecutionResult {
+                next_control_flow: *flow,
+                exit_code: *status,
+            })
+        } else {
+            None
+        }
+    }
+
     /// Returns whether or not this error is fatal.
     pub const fn is_fatal(&self) -> bool {
         self.fatal
@@ -447,7 +469,9 @@ impl Error {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> results::ExecutionControlFlow {
-        if self.is_fatal() && !shell.options().interactive {
+        if let ErrorKind::ExpansionControlFlow { flow, .. } = &*self.kind {
+            *flow
+        } else if self.is_fatal() && !shell.options().interactive {
             results::ExecutionControlFlow::ExitShell
         } else {
             results::ExecutionControlFlow::Normal

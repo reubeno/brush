@@ -260,7 +260,10 @@ impl Execute for ast::CompoundList {
 
                 result = ExecutionResult::success();
             } else {
-                result = ao_list.execute(shell, params).await?;
+                result = match ao_list.execute(shell, params).await {
+                    Ok(outcome) => outcome,
+                    Err(err) => err.expansion_control_flow().ok_or(err)?,
+                };
 
                 // Update status
                 shell.set_last_exit_status(result.exit_code.into());

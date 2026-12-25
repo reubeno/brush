@@ -5,6 +5,11 @@ use std::borrow::Cow;
 use crate::{ShellVariable, error};
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// Whether a function or current-shell substitution can declare locals.
+    pub fn has_local_variable_scope(&self) -> bool {
+        self.env.has_local_scope()
+    }
+
     /// Tries to retrieve a variable from the shell's environment, converting it into its
     /// string form.
     ///
