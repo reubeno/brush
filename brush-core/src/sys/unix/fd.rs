@@ -1,6 +1,10 @@
 //! File descriptor utilities.
 
-use std::os::fd::RawFd;
+use std::{
+    fs::File,
+    io,
+    os::{fd::RawFd, unix::fs::FileExt},
+};
 
 use crate::{ShellFd, error, openfiles};
 
@@ -84,4 +88,40 @@ unsafe fn open_file_by_fd(fd: RawFd) -> Result<openfiles::OpenFile, error::Error
     let borrowed_fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
     let owned_fd = borrowed_fd.try_clone_to_owned()?;
     Ok(std::fs::File::from(owned_fd).into())
+}
+
+/// Reads a regular file referred to by a shell descriptor from the beginning.
+pub(crate) fn read_regular_file_from_start(
+    file: &openfiles::OpenFile,
+) -> io::Result<(impl io::Read, u64)> {
+    let fd = file.try_borrow_as_fd().map_err(io::Error::other)?;
+    let file = File::from(fd.try_clone_to_owned()?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    // Procfs can reopen the inode for reading even if the original fd is write-only.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let file = {
+        use std::os::fd::AsRawFd as _;
+        File::open(std::path::Path::new(FD_DIR_PATH).join(fd.as_raw_fd().to_string()))
+            .unwrap_or(file)
+    };
+
+    Ok((PositionedFileReader { file, offset: 0 }, metadata.len()))
+}
+
+struct PositionedFileReader {
+    file: File,
+    offset: u64,
+}
+
+impl io::Read for PositionedFileReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // Cloned descriptors share their offset with the running shell.
+        let count = self.file.read_at(buf, self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
+    }
 }
