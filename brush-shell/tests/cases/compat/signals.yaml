@@ -609,3 +609,15 @@ cases:
       #expect:S[130]
       #expect-prompt
       #send:Ctrl+D
+
+  - name: "HUP trap preserves the negated pipeline result and stages"
+    stdin: |
+      trap 'printf "trap=%s stages=%s\n" "$?" "${PIPESTATUS[*]}"' HUP
+      ! sh -c 'sleep .1; kill -HUP "$PPID"; exit 7'
+      printf 'after=%s stages=%s\n' "$?" "${PIPESTATUS[*]}"
+
+  - name: "foreground waits respect an ignored HUP"
+    stdin: |
+      trap '' HUP
+      sh -c 'sleep .1; kill -HUP "$PPID"; kill -HUP "$$"; echo survived'
+      echo finished
