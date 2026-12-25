@@ -72,6 +72,50 @@ fn noediting_reads_commands_without_starting_the_terminal_editor() -> anyhow::Re
     expect_responsive_shell(session, /* expect_prompt */ false)
 }
 
+#[test]
+fn bare_startup_option_listings_still_execute_stdin() -> anyhow::Result<()> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    for (args, expected) in [
+        (&["-e", "-o"][..], "errexit on"),
+        (&["-e", "+o"][..], "set -o errexit"),
+        (&["-O", "nullglob", "-O"][..], "nullglob on"),
+        (&["-O", "nullglob", "+O"][..], "shopt -s nullglob"),
+    ] {
+        let mut child = brush_command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().context("piped stdin")?;
+        writeln!(stdin, "echo from-stdin")?;
+        drop(stdin);
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{args:?}: {}", output.status);
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.split_whitespace().eq(expected.split_whitespace())),
+            "{args:?}: {stdout}"
+        );
+        assert_eq!(stdout.lines().last(), Some("from-stdin"));
+    }
+    Ok(())
+}
+
+#[test]
+fn startup_monitor_mode_works_with_a_controlling_terminal() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brush_command(&[
+        "-m",
+        "-c",
+        "case $- in *m*) echo monitor-on;; *) echo monitor-off;; esac",
+    ]))?;
+    session.expect("monitor-on")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
 /// The shell invoked with an explicit `-l`, as terminal emulators configured to start
 /// login shells do. This is a distinct code path from argv0-based login detection, which
 /// `login_shell_via_argv0_shows_prompt` in `interactive_tests.rs` covers.
@@ -115,8 +159,8 @@ fn login_shell_as_grandchild_starts_promptly() -> anyhow::Result<()> {
     // `sh` implementations drop it from the environment of non-interactive shells.
     cmd.args([
         "-c",
-        "PS1='brush> ' \"$BRUSH_BIN\" -l --norc --noprofile --no-config \
-         --disable-bracketed-paste --disable-color; exit $?",
+        "PS1='brush> ' \"$BRUSH_BIN\" --norc --noprofile --no-config \
+         --disable-bracketed-paste --disable-color -l; exit $?",
     ]);
     cmd.env("BRUSH_BIN", shell_path);
     cmd.env("TERM", "linux");

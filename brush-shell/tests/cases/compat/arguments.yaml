@@ -26,6 +26,9 @@ common_test_files:
   - path: "rccheck.sh"
     contents: |
       echo "RC[$RC_MARKER]"
+  - path: "announce-rc"
+    contents: |
+      echo "RAN-RC"
 
 cases:
   - name: "-c mode arguments without --"
@@ -57,12 +60,19 @@ cases:
       - 3
 
   - name: "-o enables an option disabled with +o"
-    known_failure: true # TODO(args): every +o is applied after every -o, so the last one doesn't win
     args: ["+o", "errexit", "-o", "errexit", "-c", 'echo "$-"']
 
   - name: "+O disables a shopt option enabled with -O"
-    known_failure: true # TODO(args): every -O is applied after every +O, so the last one doesn't win
     args: ["-O", "extglob", "+O", "extglob", "-c", "shopt extglob"]
+
+  - name: "-O enables a shopt option disabled with +O"
+    args: ["+O", "nullglob", "-O", "nullglob", "-c", "shopt nullglob"]
+
+  - name: "-e overrides an earlier +o errexit"
+    args: ["+o", "errexit", "-ec", 'echo "$-"']
+
+  - name: "+o errexit overrides an earlier -e"
+    args: ["-e", "+o", "errexit", "-c", 'echo "$-"']
 
   - name: "-c mode -- torture"
     args:
@@ -193,6 +203,10 @@ cases:
     args:
       - "-c"
 
+  - name: "-c without a command string under errexit"
+    ignore_stderr: true
+    args: ["-e", "-c"]
+
   - name: "-c with an empty command string"
     args:
       - "-c"
@@ -225,11 +239,8 @@ cases:
       - "-o"
       - "--"
 
-  # bash does not honor an attached value for `-o`: it takes the *next* word as the
-  # option name, so this fails with "--: invalid option name" (exit 2). brush's parser
-  # instead accepts "c" as the attached value, then treats `echo` as a script path.
-  - name: "-oc with -- takes its option name from the next word"
-    known_failure: true
+  # Both shells reject this before running any commands.
+  - name: "-oc with -- fails with an invalid option name"
     ignore_stderr: true
     args:
       - "-oc"
@@ -439,9 +450,7 @@ cases:
       echo STDIN-SHOULD-NOT-RUN
 
   #
-  # `--` and `-` as end-of-options markers. brush consumes `--` but presently keeps `-`
-  # as an ordinary positional word, so the `-` cases are pinned as known failures --
-  # they document the gap and will flag the day it gets fixed.
+  # Both `--` and a lone `-` end option processing before the first operand.
   #
 
   - name: "-s with -- before positional args"
@@ -455,7 +464,6 @@ cases:
       echo "count=[$#] one=[$1] all=[$@]"
 
   - name: "-s with a lone -"
-    known_failure: true
     args: ["-s", "-"]
     stdin: |
       echo "count=[$#] one=[$1] all=[$@]"
@@ -468,7 +476,6 @@ cases:
     args: ["--", "script.sh", "--", "x"]
 
   - name: "- before a script path"
-    known_failure: true
     ignore_stderr: true
     args: ["-", "announce.sh"]
 
@@ -499,6 +506,9 @@ cases:
   - name: "--posix turns on the posix option"
     args: ["--posix", "-c", "shopt -oq posix"]
 
+  - name: "+o posix overrides an earlier --posix"
+    args: ["--posix", "+o", "posix", "-c", "shopt -oq posix"]
+
   - name: "--noediting runs a -c command"
     args: ["--noediting", "-c", "echo hi"]
 
@@ -520,7 +530,6 @@ cases:
     args: ["--rcfile"]
 
   - name: "--rcfile does not take an attached file name"
-    known_failure: true # brush accepts `--rcfile=FILE` and runs the command; bash rejects it (exit 2)
     ignore_stderr: true
     args: ["--rcfile=testrc", "-c", "echo hi"]
 
@@ -540,6 +549,42 @@ cases:
     ignore_stderr: true
     args: ["-Z", "-c", "echo hi"]
 
+  - name: "a Bash long flag after a short flag is rejected before running the command"
+    ignore_stderr: true
+    args: ["-x", "--posix", "-c", "echo unexpected"]
+
+  - name: "a usage error after enabling errexit returns the errexit status"
+    ignore_stderr: true
+    args: ["-o", "errexit", "--posix", "-c", "echo unexpected"]
+
+  - name: "a usage error after clearing errexit returns the standard status"
+    ignore_stderr: true
+    args: ["-e", "+e", "-Z", "-c", "echo unexpected"]
+
+  - name: "an unknown option name after enabling errexit returns status 2"
+    ignore_stderr: true
+    args: ["-e", "-o", "nosuch", "-c", "echo unexpected"]
+
+  - name: "--help ends the invocation before parsing short options"
+    ignore_stdout: true
+    args: ["--help", "-o", "nosuch"]
+
+  - name: "--help with an unknown long option is rejected"
+    ignore_stderr: true
+    args: ["--help", "--bogus"]
+
+  - name: "--help with a missing rcfile is rejected"
+    ignore_stderr: true
+    args: ["--help", "--rcfile"]
+
+  - name: "--version ends the invocation before parsing short options"
+    ignore_stdout: true # The product and version output differ.
+    args: ["--version", "-o", "nosuch"]
+
+  - name: "an invalid option name before --version fails as an option name"
+    ignore_stderr: true
+    args: ["-o", "nosuch", "--version"]
+
   - name: "--version with an unknown long option is rejected"
     ignore_stderr: true
     args: ["--version", "--bogus"]
@@ -552,21 +597,33 @@ cases:
     args: ["--debug", "-c", "echo hi"]
 
   - name: "-o with an unknown option name"
-    known_failure: true # brush ignores the unknown name and runs the command; bash fails (exit 2)
     ignore_stderr: true
     args: ["-o", "nosuch", "-c", "echo after"]
 
   - name: "-O with an unknown option name"
-    known_failure: true # brush ignores the unknown name and runs the command; bash fails (exit 2)
     ignore_stderr: true
     args: ["-O", "nosuch", "-c", "echo after"]
 
+  - name: "+o with an unknown option name"
+    ignore_stderr: true
+    args: ["+o", "nosuch", "-c", "echo after"]
+
+  - name: "+O with an unknown option name"
+    ignore_stderr: true
+    args: ["+O", "nosuch", "-c", "echo after"]
+
+  - name: "an invalid option name is rejected before loading the rc file"
+    incompatible_configs: ["sh"]
+    removed_default_args: ["--norc"]
+    ignore_stderr: true
+    args: ["--rcfile", "announce-rc", "-i", "-o", "nosuch", "-c", "echo after"]
+
   - name: "-o with no option name lists the options"
-    known_failure: true # brush fails with "`-o` needs a value" (exit 2)
+    ignore_stdout: true # Brush and Bash list different sets of supported options.
     args: ["-o"]
 
   - name: "-O with no option name lists the shopt options"
-    known_failure: true # brush fails with "`-O` needs a value" (exit 2)
+    ignore_stdout: true # Brush and Bash list different sets of supported options.
     args: ["-O"]
 
   - name: "-o followed by -c"
@@ -578,17 +635,26 @@ cases:
     args: ["-O", "-c", "echo hi"]
 
   - name: "-O takes its option name from the next word"
-    known_failure: true # brush takes the attached `nullglob` as the option name; bash takes none attached (exit 2)
     ignore_stderr: true
     args: ["-Onullglob", "-c", "shopt nullglob"]
 
   - name: "+O disables extglob"
-    known_failure: true # brush turns extglob on as the shell starts, after the command line is applied
     args: ["+O", "extglob", "-c", "shopt extglob"]
 
   - name: "+e disables errexit enabled with -e"
-    known_failure: true # brush accepts only `+o` and `+O`, so `+e` is an unknown flag (exit 2)
     args: ["-e", "+e", "-c", "false; echo after"]
+
+  - name: "+e overrides an earlier -o errexit"
+    args: ["-o", "errexit", "+e", "-c", "false; echo after"]
+
+  - name: "-o errexit overrides an earlier +e"
+    args: ["+e", "-o", "errexit", "-c", "false; echo after"]
+
+  - name: "a bundle of plus options overrides a bundle of minus options"
+    args: ["-enx", "+enx", "-c", 'echo "$-"']
+
+  - name: "+v overrides an earlier --verbose"
+    args: ["--verbose", "+v", "-c", 'echo "$-"']
 
   - name: "-v prints input as it is read"
     known_failure: true # brush accepts -v but prints nothing
@@ -600,28 +666,26 @@ cases:
 
   # Single-letter `set` options that bash also takes on its command line.
   - name: "-a on the command line"
-    known_failure: true # brush rejects -a as an unknown flag (exit 2)
     args: ["-a", "-c", 'echo "$-"']
 
   - name: "-b on the command line"
-    known_failure: true # brush rejects -b as an unknown flag (exit 2)
     args: ["-b", "-c", 'echo "$-"']
 
   - name: "-h on the command line"
-    known_failure: true # brush rejects -h as an unknown flag (exit 2)
     args: ["-h", "-c", 'echo "$-"']
 
   - name: "-k on the command line"
-    known_failure: true # brush rejects -k as an unknown flag (exit 2)
     args: ["-k", "-c", 'echo "$-"']
 
   - name: "-m on the command line"
-    known_failure: true # brush rejects -m as an unknown flag (exit 2)
     ignore_stderr: true # bash warns that it has no job control
     args: ["-m", "-c", 'echo "$-"']
 
+  - name: "-o monitor without a controlling terminal"
+    ignore_stderr: true # bash warns that it has no job control
+    args: ["-o", "monitor", "-c", 'echo "$-"']
+
   - name: "-p on the command line"
-    known_failure: true # brush rejects -p as an unknown flag (exit 2)
     args: ["-p", "-c", 'echo "$-"']
 
   - name: "-r on the command line"
@@ -629,7 +693,6 @@ cases:
     args: ["-r", "-c", 'echo "$-"']
 
   - name: "-B on the command line"
-    known_failure: true # brush rejects -B as an unknown flag (exit 2)
     args: ["-B", "-c", 'echo "$-"']
 
   - name: "-D on the command line"
@@ -637,19 +700,15 @@ cases:
     args: ["-D", "-c", 'echo $"hi"']
 
   - name: "-E on the command line"
-    known_failure: true # brush rejects -E as an unknown flag (exit 2)
     args: ["-E", "-c", 'echo "$-"']
 
   - name: "-H on the command line"
-    known_failure: true # brush rejects -H as an unknown flag (exit 2)
     args: ["-H", "-c", 'echo "$-"']
 
   - name: "-P on the command line"
-    known_failure: true # brush rejects -P as an unknown flag (exit 2)
     args: ["-P", "-c", 'echo "$-"']
 
   - name: "-T on the command line"
-    known_failure: true # brush rejects -T as an unknown flag (exit 2)
     args: ["-T", "-c", 'echo "$-"']
 
   - name: "a child shell inherits open file descriptors"
