@@ -32,45 +32,7 @@ pub(crate) fn needs_more_input(
 /// Returns whether more input is needed, given an already-acquired shell.
 #[allow(dead_code)]
 fn needs_more_input_locked(shell: &Shell<impl brush_core::ShellExtensions>, input: &str) -> bool {
-    match shell.parse_string(input) {
-        // Mid-token: unclosed quotes, unterminated here documents, and the like.
-        Err(brush_parser::ParseError::Tokenizing { inner, position: _ })
-            if inner.is_incomplete() =>
-        {
-            true
-        }
-        // Ran out of tokens partway through a construct; more input may complete it.
-        Err(brush_parser::ParseError::ParsingAtEndOfInput) => true,
-        // A bad token at a specific position stays bad no matter what follows it.
-        Err(_) => false,
-        // Parsed cleanly. One catch: a trailing backslash-newline is a line
-        // continuation, which the tokenizer drops silently at end of input. Ask again
-        // with the newline removed; that leaves the input incomplete (e.g., an
-        // unterminated escape, or a here-document body not yet ended) only if that
-        // backslash was really escaping the newline.
-        Ok(_) => ends_with_line_continuation(shell, input),
-    }
-}
-
-/// Returns whether the given input ends with a backslash-newline acting as a line
-/// continuation.
-fn ends_with_line_continuation(
-    shell: &Shell<impl brush_core::ShellExtensions>,
-    input: &str,
-) -> bool {
-    let Some(truncated) = input.strip_suffix('\n') else {
-        return false;
-    };
-
-    // Keeps the extra parse off the common path.
-    if !truncated.ends_with('\\') {
-        return false;
-    }
-
-    matches!(
-        shell.parse_string(truncated),
-        Err(brush_parser::ParseError::Tokenizing { inner, position: _ }) if inner.is_incomplete()
-    )
+    shell.parse_input_unit(input).is_none()
 }
 
 #[cfg(test)]
