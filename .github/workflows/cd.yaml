@@ -154,7 +154,7 @@ jobs:
           persist-credentials: false
 
       - name: "Install Rust toolchain"
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           # The cross ARM64 musl linker wrapper emits shell traces as linker warnings.
@@ -163,13 +163,13 @@ jobs:
 
       - name: "Setup cross-compiling toolchain"
         if: endsWith(matrix.build.target, '-linux-gnu')
-        uses: taiki-e/setup-cross-toolchain-action@badc3f6f9c8610857f621ec458a1507c54bf4484 # v1.44.1
+        uses: taiki-e/setup-cross-toolchain-action@be8cad6b026df20e8391bf21ae06f34a569cf34a # v1.46.1
         with:
           target: ${{ matrix.build.target }}
 
       - name: "Install musl cross tools"
         if: contains(matrix.build.target, '-musl')
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cross
 
@@ -178,7 +178,7 @@ jobs:
 
       - name: "Install cargo-about"
         if: ${{ !matrix.build.cargo_about_from_source }}
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about
 
@@ -253,7 +253,7 @@ jobs:
           merge-multiple: true
 
       - name: "Install ORAS"
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
 
       - name: "Push to ghcr.io"
         env:
