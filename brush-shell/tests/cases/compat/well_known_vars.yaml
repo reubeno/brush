@@ -234,6 +234,52 @@ cases:
         echo "LINENO: $LINENO"
       done
 
+  - name: "LINENO in a command substitution is the line in the script"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          echo first
+          echo "one line: $(echo $LINENO)"
+          x="$(echo "a: $LINENO"; echo "b: $LINENO")"
+          echo "$x"
+          echo "after: $LINENO"
+
+  - name: "LINENO in a command substitution over several lines is a line in the script"
+    known_failure: true # TODO(source-info): bash counts from the line of the closing parenthesis
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          echo first
+          x=$(
+            echo $LINENO
+          )
+          echo "two lines: $x"
+
+  - name: "LINENO in eval is the line in the script"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          echo first
+          eval 'echo "one line: $LINENO"'
+          eval 'echo "a: $LINENO"
+          echo "b: $LINENO"'
+          echo "after: $LINENO"
+
+  - name: "BASH_LINENO of a call in a command substitution or eval is the line in the script"
+    args: ["script.sh"]
+    test_files:
+      - path: script.sh
+        contents: |
+          where() { echo "called at ${BASH_LINENO[0]}"; }
+          echo first
+          x=$(where)
+          echo "$x"
+          eval where
+          where
+
   - name: "RANDOM"
     stdin: |
       first=${RANDOM}

@@ -26,22 +26,35 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CallerCommand {
         // (e.g., 0 = immediate caller, 1 = caller's caller, etc.).
         let expr = self.expr.unwrap_or(0);
 
-        // Get all frames into a vector we can easily index into.
         let frames: Vec<_> = stack
             .iter()
-            .filter(|frame| frame.frame_type.is_function() || frame.frame_type.is_script())
+            .enumerate()
+            .filter(|(_, frame)| frame.frame_type.is_function() || frame.frame_type.is_script())
             .collect();
 
-        // Look for the last-known location in the parent of frame N.
-        let Some(calling_frame) = usize::try_from(expr)
+        let Some((&(called_index, _), &(calling_index, calling_frame))) = usize::try_from(expr)
             .ok()
-            .and_then(|n| n.checked_add(1))
-            .and_then(|n| frames.get(n))
+            .and_then(|n| Some((frames.get(n)?, frames.get(n.checked_add(1)?)?)))
         else {
             return Ok(ExecutionResult::general_error());
         };
 
-        let line = calling_frame.current_line().unwrap_or(1);
+        let frames_between: Vec<_> = stack
+            .iter()
+            .skip(called_index + 1)
+            .take(calling_index - called_index)
+            .collect();
+        let after_last_trap = frames_between
+            .iter()
+            .rposition(|frame| frame.frame_type.is_trap_handler())
+            .map_or(0, |index| index + 1);
+        let line = frames_between
+            .iter()
+            .skip(after_last_trap)
+            .find(|frame| frame.frame_type.is_eval())
+            .unwrap_or(&calling_frame)
+            .current_line()
+            .unwrap_or(1);
         let filename = &calling_frame.source_info.source;
 
         // When the expr is provided, we display "LINE FUNCTION_NAME FILENAME"

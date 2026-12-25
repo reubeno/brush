@@ -904,11 +904,14 @@ async fn run_substitution_command(
         }
     }
 
-    // TODO(source-info): review this
-    let source_info = crate::SourceInfo::from("main");
+    // Line numbers in the substitution count from the command that holds it.
+    // TODO(source-info): bash counts from the line of the closing parenthesis; provide
+    // the location of the substitution itself.
+    let source_info = shell.call_stack().current_pos_as_source_info();
 
     // Handle the parse result using default shell behavior.
     shell
+        .enter_eval(&source_info)
         .run_parsed_result(parse_result, &source_info, &params)
         .await
 }

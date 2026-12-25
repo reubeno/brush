@@ -92,6 +92,11 @@ impl FrameType {
         matches!(self, Self::TrapHandler(_))
     }
 
+    /// Returns `true` if the frame is for an eval'd string.
+    pub const fn is_eval(&self) -> bool {
+        matches!(self, Self::Eval)
+    }
+
     /// Returns `true` if the frame is for an interactive session.
     pub const fn is_interactive_session(&self) -> bool {
         matches!(self, Self::InteractiveSession)
@@ -501,10 +506,21 @@ impl CallStack {
 
     /// Pushes a new eval frame onto the stack.
     pub fn push_eval(&mut self) {
+        self.push_eval_at(&crate::SourceInfo::from("eval"));
+    }
+
+    /// Pushes a new eval frame onto the stack for a string that runs at a known
+    /// position, such as the text of `eval` or of a command substitution. Line
+    /// numbers in the string count from the start of `source_info`.
+    ///
+    /// # Arguments
+    ///
+    /// * `source_info` - The source of the string, with the position where it starts.
+    pub fn push_eval_at(&mut self, source_info: &crate::SourceInfo) {
         self.frames.push_front(Frame {
             frame_type: FrameType::Eval,
             args: vec![],
-            source_info: crate::SourceInfo::from("eval"), // TODO(source-info): fill this out
+            source_info: source_info.to_owned(),
             current_line_offset: 0,
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
@@ -783,5 +799,36 @@ mod tests {
         assert_matches!(&frames[0].frame_type, FrameType::Script(ScriptCall { source_info: SourceInfo { source: file_path, .. }, .. }) if file_path == "script3.sh");
         assert_matches!(&frames[1].frame_type, FrameType::Script(ScriptCall { source_info: SourceInfo { source: file_path, .. }, .. }) if file_path == "script2.sh");
         assert_matches!(&frames[2].frame_type, FrameType::Script(ScriptCall { source_info: SourceInfo { source: file_path, .. }, .. }) if file_path == "script1.sh");
+    }
+
+    #[test]
+    fn test_eval_frame_counts_lines_from_its_start() {
+        let mut stack = CallStack::new();
+        stack.push_script(
+            ScriptCallType::Run,
+            &SourceInfo::from(PathBuf::from("script.sh")),
+            vec![],
+        );
+        stack.set_current_pos(Some(Arc::new(crate::SourcePosition {
+            byte_offset: 20,
+            line: 3,
+            column: 1,
+        })));
+        let source_info = stack.current_pos_as_source_info();
+
+        stack.push_eval_at(&source_info);
+        stack.set_current_pos(Some(Arc::new(crate::SourcePosition {
+            byte_offset: 10,
+            line: 2,
+            column: 1,
+        })));
+
+        let frame = stack.current_frame().unwrap();
+        assert!(frame.frame_type.is_eval());
+        assert_eq!(frame.source_info.source, "script.sh");
+        assert_eq!(frame.current_line(), Some(4));
+
+        stack.pop();
+        assert_eq!(stack.current_frame().unwrap().current_line(), Some(3));
     }
 }
