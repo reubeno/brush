@@ -605,7 +605,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             let cmd_context = ExecutionContext::new(&mut shell, command_name, params);
 
             let spawn_result =
-                invoke_shell_function(func_registration, cmd_context, &args[1..]).await;
+                invoke_shell_function(func_registration, cmd_context, &args[1..], true).await;
 
             // Update $_ after command execution.
             shell.update_last_arg_variable(last_arg);
@@ -640,7 +640,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
         // Strip the function name off args.
-        let result = invoke_shell_function(func_registration, cmd_context, &self.args[1..]).await;
+        let result =
+            invoke_shell_function(func_registration, cmd_context, &self.args[1..], true).await;
 
         // $_ is reset *after* the function body runs, to the last argument of
         // the invocation (or the function name itself if zero args). Any
@@ -793,49 +794,70 @@ pub(crate) async fn invoke_shell_function(
     function: functions::Registration,
     mut context: ExecutionContext<'_, impl extensions::ShellExtensions>,
     args: &[CommandArg],
+    report_errors: bool,
 ) -> Result<ExecutionSpawnResult, error::Error> {
     let ast::FunctionBody(body, redirects) = &function.definition().body;
 
     // Apply any redirects specified at function definition-time.
     if let Some(redirects) = redirects {
         for redirect in &redirects.0 {
-            interp::setup_redirect(context.shell, &mut context.params, redirect).await?;
+            if let Err(err) =
+                interp::setup_redirect(context.shell, &mut context.params, redirect).await
+            {
+                return Err(if report_errors {
+                    context.shell.report_error_with_params(&context.params, err)
+                } else {
+                    err
+                });
+            }
         }
     }
 
     let positional_args = args.iter().map(|a| a.to_string());
 
-    // Enter the function; it's left however its body ends, even if it's cancelled.
-    let mut shell =
+    // Keep the function's redirected files and local variables until any
+    // diagnostic has been reported, then leave the function even on error.
+    let enter_error = match context.shell.enter_function(
+        context.command_name.as_str(),
+        &function,
+        positional_args,
+    ) {
+        Ok(mut shell) => {
+            let mut result = body
+                .execute(&mut shell, &context.params)
+                .await
+                .map_err(|err| {
+                    if report_errors {
+                        shell.report_error_with_params(&context.params, err)
+                    } else {
+                        err
+                    }
+                })?;
+            drop(shell);
+
+            match result.next_control_flow {
+                ExecutionControlFlow::BreakLoop { .. }
+                | ExecutionControlFlow::ContinueLoop { .. } => {
+                    return error::unimp("break or continue returned from function invocation");
+                }
+                ExecutionControlFlow::ReturnFromFunctionOrScript => {
+                    result.next_control_flow = ExecutionControlFlow::Normal;
+                }
+                _ => {}
+            }
+
+            return Ok(result.into());
+        }
+        Err(err) => err,
+    };
+
+    Err(if report_errors {
         context
             .shell
-            .enter_function(context.command_name.as_str(), &function, positional_args)?;
-
-    // A function executes within the current shell process and shares its caller's open files,
-    // so the parameters are passed through by shared reference rather than cloned. This prevents
-    // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
-    // may still change the shell's persistent open files via builtins (e.g. `exec`).
-    let result = body.execute(&mut shell, &context.params).await;
-
-    // Leave the function: pop its frame and its local variables.
-    drop(shell);
-
-    // Get the actual execution result from the body of the function.
-    let mut result = result?;
-
-    // Handle control-flow.
-    match result.next_control_flow {
-        ExecutionControlFlow::BreakLoop { .. } | ExecutionControlFlow::ContinueLoop { .. } => {
-            return error::unimp("break or continue returned from function invocation");
-        }
-        ExecutionControlFlow::ReturnFromFunctionOrScript => {
-            // It's now been handled.
-            result.next_control_flow = ExecutionControlFlow::Normal;
-        }
-        _ => {}
-    }
-
-    Ok(result.into())
+            .report_error_with_params(&context.params, enter_error)
+    } else {
+        enter_error
+    })
 }
 
 pub(crate) async fn invoke_command_in_subshell_and_get_output(
