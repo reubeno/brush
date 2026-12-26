@@ -1268,7 +1268,7 @@ peg::parser! {
             indirect:parameter_indirection() parameter:parameter() "/%" pattern:parameter_search_pattern() replacement:parameter_replacement_str()? {
                 ParameterExpr::ReplaceSubstring { parameter, indirect, pattern, replacement, match_kind: SubstringMatchKind::Suffix }
             } /
-            indirect:parameter_indirection() parameter:parameter() "//" pattern:parameter_search_pattern() replacement:parameter_replacement_str()? {
+            indirect:parameter_indirection() parameter:parameter() "//" pattern:parameter_search_pattern_for_all() replacement:parameter_replacement_str()? {
                 ParameterExpr::ReplaceSubstring { parameter, indirect, pattern, replacement, match_kind: SubstringMatchKind::Anywhere }
             } /
             indirect:parameter_indirection() parameter:parameter() "/" pattern:parameter_search_pattern() replacement:parameter_replacement_str()? {
@@ -1406,6 +1406,11 @@ peg::parser! {
 
         rule parameter_search_pattern() -> String =
             s:$(word(<['}' | '/']>)) { s.to_owned() }
+
+        // As in bash, a `/` right after the `//` operator doesn't end the pattern; it's the
+        // pattern's first character. (After `/#` and `/%`, it does end it.)
+        rule parameter_search_pattern_for_all() -> String =
+            s:$("/"? word(<['}' | '/']>)) { s.to_owned() }
 
         rule parameter_expression_word() -> String =
             s:$(word(<['}']>)) { s.to_owned() }
@@ -1582,6 +1587,38 @@ mod tests {
 
         assert_ron_snapshot!(test_parse("$(echo hi)")?);
 
+        Ok(())
+    }
+
+    #[test]
+    fn parse_replacement_pattern_starting_with_a_slash() -> Result<()> {
+        for (word, expected_pattern, expected_replacement) in [
+            ("${x////-}", "/", Some("-")),
+            ("${x///a/b}", "/a", Some("b")),
+            ("${x////}", "/", Some("")),
+            ("${x///}", "/", None),
+            // The pattern still ends at the next `/`, or at the first one where it doesn't start
+            // with one.
+            ("${x/////}", "/", Some("/")),
+            ("${x//a/b}", "a", Some("b")),
+            ("${x//\\//-}", "\\/", Some("-")),
+            ("${x//}", "", None),
+            // Only `//` is followed by such a pattern.
+            ("${x/#//b}", "", Some("/b")),
+            ("${x/%//b}", "", Some("/b")),
+        ] {
+            let parsed = super::parse(word, &ParserOptions::default())?;
+            assert_matches!(
+                parsed.as_slice(),
+                [WordPieceWithSource {
+                    piece: WordPiece::ParameterExpansion(ParameterExpr::ReplaceSubstring {
+                        pattern, replacement, ..
+                    }),
+                    ..
+                }] if pattern == expected_pattern && replacement.as_deref() == expected_replacement,
+                "for {word:?}"
+            );
+        }
         Ok(())
     }
 

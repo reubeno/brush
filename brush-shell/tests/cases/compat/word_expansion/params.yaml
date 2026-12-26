@@ -579,6 +579,16 @@ cases:
       echo "\${arr[@]//world/WORLD}: ${arr[@]//world/WORLD}"
       echo "\${arr[*]//world/WORLD}: ${arr[*]//world/WORLD}"
 
+  - name: "Global substring replacement with a pattern starting with a slash"
+    stdin: |
+      path="/usr/local/bin/"
+      echo "${path////-}" "${path///l/_}" "${path///}" "${path////}" "${path/////}"
+      echo "${path/#//-}" "${path/%//-}" "${path//\//-}"
+      echo ${path////-}
+
+      paths=(/a/b c/d)
+      echo "${paths[@]////-}"
+
   - name: "Substring replacement with an empty pattern or an empty value"
     known_failure: true # an empty pattern matches nothing unless anchored, and an empty value is left alone; brush matches at every position and anchors in an empty value
     stdin: |
