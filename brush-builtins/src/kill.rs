@@ -41,11 +41,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
-        // With `None`, no signal is sent: signal 0 only checks that the target can be signaled.
-        let mut signal = Some(TrapSignal::Signal(nix::sys::signal::Signal::SIGTERM));
-
         // Try parsing the signal name (if specified). `-s` takes a number too.
-        if let Some(signal_name) = &self.signal_name {
+        // With `None`, no signal is sent: signal 0 only checks that the target can be signaled.
+        let mut signal = if let Some(signal_name) = &self.signal_name {
             let Ok(parsed) = parse_sigspec(signal_name) else {
                 writeln!(
                     context.stderr(),
@@ -55,8 +53,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                 )?;
                 return Ok(ExecutionExitCode::InvalidUsage.into());
             };
-            signal = parsed;
-        }
+            parsed
+        } else {
+            Some(TrapSignal::Signal(nix::sys::signal::Signal::SIGTERM))
+        };
 
         // Try parsing the signal number (if specified).
         if let Some(signal_number) = &self.signal_number {
