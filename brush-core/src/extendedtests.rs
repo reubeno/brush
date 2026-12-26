@@ -1,4 +1,4 @@
-use brush_parser::ast;
+use brush_parser::{ast, word::Parameter};
 use std::path::Path;
 
 use crate::{
@@ -209,12 +209,13 @@ fn variable_or_element_is_set(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     operand: &str,
 ) -> Result<bool, error::Error> {
-    let Some((name, subscript)) = operand
-        .strip_suffix(']')
-        .and_then(|rest| rest.split_once('['))
-        .filter(|(name, subscript)| env::valid_variable_name(name) && !subscript.is_empty())
-    else {
-        return Ok(shell.env().is_set(operand));
+    let parameter = brush_parser::word::parse_parameter(operand, &shell.parser_options());
+    let (name, subscript) = match &parameter {
+        Ok(Parameter::NamedWithIndex { name, index }) if !index.is_empty() => (name, index.as_str()),
+        Ok(Parameter::NamedWithAllIndices { name, concatenate }) => {
+            (name, if *concatenate { "*" } else { "@" })
+        }
+        _ => return Ok(shell.env().is_set(operand)),
     };
 
     let Some(value) = shell.env_var(name).map(|var| var.resolve_value(shell)) else {
