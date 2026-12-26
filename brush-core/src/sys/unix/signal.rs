@@ -30,7 +30,7 @@ pub fn kill_process(
     signal: traps::TrapSignal,
 ) -> Result<(), error::Error> {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), real_signal(signal)?)
-        .map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
+        .map_err(signal_error)?;
 
     Ok(())
 }
@@ -45,7 +45,7 @@ pub(crate) fn kill_process_group(
     signal: traps::TrapSignal,
 ) -> Result<(), error::Error> {
     nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pgid), real_signal(signal)?)
-        .map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
+        .map_err(signal_error)?;
 
     Ok(())
 }
