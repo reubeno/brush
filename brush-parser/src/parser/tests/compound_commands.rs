@@ -371,3 +371,42 @@ fn parse_arith_and_non_arith_parens() -> Result<()> {
     });
     Ok(())
 }
+
+// Runs of parentheses that turn out not to be arithmetic (or not to be closed)
+
+#[test]
+fn parse_nested_parens_quickly() {
+    // A `(` is tried as the start of an arithmetic command or group before it's read as anything
+    // else. Unless each is read as arithmetic only once, a run of them takes time exponential in
+    // its length.
+    let peg = &super::parser_configs()[0];
+
+    // Never closed.
+    for open in ["(", "( ", "{ ((", "for ((", "[[ a =~ ((", "[[ a =~ ( ("] {
+        let input = open.repeat(40);
+        assert!(
+            matches!(
+                super::parse_with_config(&input, peg),
+                Err(crate::error::ParseError::ParsingAtEndOfInput)
+            ),
+            "for {input}"
+        );
+    }
+
+    // Closed, but not arithmetic: read as nested subshells.
+    for (open, close) in [("(", ";:)"), ("( ", " )"), ("{ (( ", " )); }")] {
+        let input = std::format!("{}:{}", open.repeat(40), close.repeat(40));
+        assert!(super::parse_with_config(&input, peg).is_ok(), "for {input}");
+    }
+}
+
+#[test]
+fn parse_error_in_nested_subshells_is_reported_where_it_is() {
+    // `( (` can't start an arithmetic command, so what's in it isn't read as one: the error is at
+    // the `;;`, and not at the end of the input, which would suggest that more input is needed.
+    let result = super::parse_with_config("( (echo ;;", &super::parser_configs()[0]);
+    assert!(
+        matches!(&result, Err(crate::error::ParseError::ParsingNear(position)) if position.column == 9),
+        "{result:?}"
+    );
+}

@@ -109,13 +109,11 @@ peg::parser! {
             expected!("compound command")
 
         pub(crate) rule arithmetic_command() -> ast::ArithmeticCommand =
-            start:specific_operator("(") open:specific_operator("(") expr:arithmetic_expression() close:specific_operator(")") end:specific_operator(")") {?
+            start:arithmetic_open() expr:arithmetic_expression() close:specific_operator(")") end:specific_operator(")") {?
                 // As in bash, `((` and `))` only form an arithmetic command when each pair of
                 // parentheses touch. Otherwise (e.g., `( (cmd) )`) we decline, and the text is
                 // read as nested subshells instead.
-                if !locations_are_contiguous(start.location(), open.location())
-                    || !locations_are_contiguous(close.location(), end.location())
-                {
+                if !locations_are_contiguous(close.location(), end.location()) {
                     return Err("arithmetic command");
                 }
 
@@ -126,9 +124,24 @@ peg::parser! {
                 Ok(ast::ArithmeticCommand { expr, loc })
             }
 
+        // The `((` of an arithmetic command, yielding its first parenthesis. A pair that doesn't
+        // touch is declined here, before the expression is read; otherwise each of a run of nested
+        // subshells would be read as arithmetic to its end first.
+        rule arithmetic_open() -> &'input Token =
+            start:specific_operator("(") open:specific_operator("(") {?
+                if locations_are_contiguous(start.location(), open.location()) {
+                    Ok(start)
+                } else {
+                    Err("arithmetic command")
+                }
+            }
+
         pub(crate) rule arithmetic_expression() -> ast::UnexpandedArithmeticExpr =
             raw_expr:$(arithmetic_expression_piece()*) { ast::UnexpandedArithmeticExpr { value: raw_expr } }
 
+        // Cached: a `(` whose group isn't closed, or holds a `;`, is read again as an ordinary token.
+        // A run of them would otherwise take time exponential in its length.
+        #[cache]
         rule arithmetic_expression_piece() =
             // Allow a parenthesized expression (with matching opening and closing parens).
             specific_operator("(") (!specific_operator(")") arithmetic_expression_piece())* specific_operator(")") {} /
@@ -312,6 +325,9 @@ peg::parser! {
                 ast::Word::from(value)
             }
 
+        // Cached: in a parenthesized group, a `(` that isn't closed is read again as an ordinary
+        // token. A run of them would otherwise take time exponential in its length.
+        #[cache]
         rule regex_word_piece() =
             word() {} /
             specific_operator("|") {} /
