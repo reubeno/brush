@@ -138,7 +138,8 @@ impl MapFileCommand {
         &self,
         mut input_file: brush_core::openfiles::OpenFile,
     ) -> Result<Vec<String>, brush_core::Error> {
-        let _term_mode = setup_terminal_settings(&input_file)?;
+        // Present only for terminal input, where it also restores the settings on drop.
+        let term_mode = setup_terminal_settings(&input_file)?;
 
         let mut entries = vec![];
         let mut read_count = 0;
@@ -157,9 +158,11 @@ impl MapFileCommand {
 
             loop {
                 match input_file.read(&mut buf) {
-                    Ok(0) => break,                                         // End of input
-                    Ok(1) if buf[0] == b'\x03' => break,                    // Ctrl+C
-                    Ok(1) if buf[0] == b'\x04' && line.is_empty() => break, // Ctrl+D
+                    Ok(0) => break, // End of input
+                    // Ctrl+C and Ctrl+D are keystrokes only on a terminal; in a pipe
+                    // or a file these bytes are data.
+                    Ok(1) if term_mode.is_some() && buf[0] == b'\x03' => break,
+                    Ok(1) if term_mode.is_some() && buf[0] == b'\x04' && line.is_empty() => break,
                     Ok(1) => {
                         let byte = buf[0];
                         line.push(byte);
@@ -203,6 +206,11 @@ impl MapFileCommand {
 fn setup_terminal_settings(
     file: &brush_core::openfiles::OpenFile,
 ) -> Result<Option<brush_core::terminal::AutoModeGuard>, brush_core::Error> {
+    // The terminal settings stubs can create a guard for any file.
+    if !file.is_terminal() {
+        return Ok(None);
+    }
+
     let mode = brush_core::terminal::AutoModeGuard::new(file.to_owned()).ok();
     if let Some(mode) = &mode {
         let config = brush_core::terminal::Settings::builder()
