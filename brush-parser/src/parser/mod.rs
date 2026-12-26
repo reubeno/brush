@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bon::bon;
@@ -5,6 +6,7 @@ use bon::bon;
 use crate::ast;
 use crate::tokenizer::{Token, TokenEndReason, Tokenizer, TokenizerOptions, Tokens};
 
+pub(crate) mod aliases;
 pub mod peg;
 #[cfg(feature = "winnow-parser")]
 pub mod winnow_str;
@@ -175,6 +177,31 @@ impl<R: std::io::BufRead> Parser<R> {
         }
     }
 
+    /// Parses a program with the supplied aliases in scope. Aliases are substituted
+    /// before parsing the resulting shell syntax. The line offset is added to source
+    /// locations when parsing a chunk from a larger input.
+    pub fn parse_program_with_aliases(
+        &mut self,
+        aliases: &HashMap<String, String>,
+        line_offset: usize,
+    ) -> Result<ast::Program, crate::error::ParseError> {
+        if aliases.is_empty() {
+            if self.options.parser_impl == ParserImpl::Peg && line_offset != 0 {
+                let tokens = self.tokenize_at_line(line_offset + 1)?;
+                return parse_tokens(&tokens, &self.options);
+            }
+            return self.parse_program();
+        }
+        let mut input = String::new();
+        self.reader.read_to_string(&mut input).map_err(|error| {
+            crate::error::ParseError::Tokenizing {
+                inner: error.into(),
+                position: None,
+            }
+        })?;
+        aliases::parse(&input, &self.options, aliases, line_offset)
+    }
+
     /// Parses a function definition body from the input. The body is expected to be
     /// preceded by "()", but no function name.
     pub fn parse_function_parens_and_body(
@@ -182,13 +209,18 @@ impl<R: std::io::BufRead> Parser<R> {
     ) -> Result<ast::FunctionBody, crate::error::ParseError> {
         let tokens = self.tokenize()?;
         let parse_result =
-            peg::token_parser::function_parens_and_body(&Tokens { tokens: &tokens }, &self.options);
+            peg::token_parser::function_parens_and_body(&Tokens::new(&tokens), &self.options);
         parse_result_to_error(parse_result, &tokens)
     }
 
     fn tokenize(&mut self) -> Result<Vec<Token>, crate::error::ParseError> {
+        self.tokenize_at_line(1)
+    }
+
+    fn tokenize_at_line(&mut self, line: usize) -> Result<Vec<Token>, crate::error::ParseError> {
         // First we tokenize the input, according to the policy implied by provided options.
-        let mut tokenizer = Tokenizer::new(&mut self.reader, &self.options.tokenizer_options());
+        let mut tokenizer =
+            Tokenizer::new_at_line(&mut self.reader, &self.options.tokenizer_options(), line);
 
         tracing::debug!(target: "tokenize", "Tokenizing...");
 
@@ -231,7 +263,7 @@ pub fn parse_tokens(
     tokens: &[Token],
     options: &ParserOptions,
 ) -> Result<ast::Program, crate::error::ParseError> {
-    let parse_result = peg::token_parser::program(&Tokens { tokens }, options);
+    let parse_result = peg::token_parser::program(&Tokens::new(tokens), options);
     parse_result_to_error(parse_result, tokens)
 }
 
@@ -248,7 +280,7 @@ pub(crate) fn parse_compound_assignment_value(
 ) -> Option<Vec<String>> {
     let mut parser = Parser::new(input.as_bytes(), options);
     let tokens = parser.tokenize().ok()?;
-    let tokens = Tokens { tokens: &tokens };
+    let tokens = Tokens::new(&tokens);
     let elements = peg::token_parser::compound_assignment_value(&tokens, options).ok()?;
     Some(elements.into_iter().cloned().collect())
 }

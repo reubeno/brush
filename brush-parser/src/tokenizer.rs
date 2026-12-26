@@ -188,6 +188,16 @@ impl TokenizerError {
 pub(crate) struct Tokens<'a> {
     /// Sequence of tokens.
     pub tokens: &'a [Token],
+    pub alias_probe: Option<&'a crate::parser::aliases::AliasProbe<'a>>,
+}
+
+impl<'a> Tokens<'a> {
+    pub const fn new(tokens: &'a [Token]) -> Self {
+        Self {
+            tokens,
+            alias_probe: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -775,6 +785,10 @@ fn expansion_body<'a>(
 
 impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
     pub fn new(reader: &'a mut R, options: &TokenizerOptions) -> Self {
+        Self::new_at_line(reader, options, 1)
+    }
+
+    pub fn new_at_line(reader: &'a mut R, options: &TokenizerOptions, line: usize) -> Self {
         Tokenizer {
             options: options.clone(),
             char_reader: CharReader::new(reader.chars()),
@@ -783,7 +797,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             cross_state: CrossTokenParseState {
                 cursor: SourcePosition {
                     byte_offset: 0,
-                    line: 1,
+                    line,
                     column: 1,
                 },
                 queued_tokens: vec![],

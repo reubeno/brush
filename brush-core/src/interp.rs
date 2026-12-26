@@ -1265,51 +1265,22 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
-                    let mut next_args =
+                    let next_args =
                         expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
                             .await?;
 
-                    if args.is_empty() {
-                        if let Some(cmd_name) = next_args.first() {
-                            // Aliases are only expanded when `expand_aliases` is enabled; it's
-                            // enabled by default for interactive shells.
-                            if context.shell.options().expand_aliases
-                                && let Some(alias_value) =
-                                    context.shell.aliases().get(cmd_name.as_str())
-                            {
-                                //
-                                // TODO(#57): This is a total hack; aliases are supposed to be
-                                // handled much earlier in the process.
-                                //
-                                // N.B. Tokenizing first releases our borrow of the shell's aliases,
-                                // so we can take a mutable borrow of the shell to expand the words.
-                                let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                let mut alias_pieces =
-                                    expand_words(&mut context.shell, &params, alias_words).await?;
-
-                                next_args.remove(0);
-                                alias_pieces.append(&mut next_args);
-
-                                next_args = alias_pieces;
-                            }
-
-                            // Check if we're going to be invoking a special declaration builtin.
-                            // That will change how we parse and process args. (An alias with an
-                            // empty body leaves us with no words at all.)
-                            if let Some(first_arg) = next_args.first()
-                                && context
-                                    .shell
-                                    .builtins()
-                                    .get(first_arg.as_str())
-                                    .is_some_and(|r| {
-                                        r.is_enabled()
-                                            && r.declaration_role()
-                                                == builtins::DeclarationRole::Utility
-                                    })
-                            {
-                                command_takes_assignments = true;
-                            }
-                        }
+                    if args.is_empty()
+                        && let Some(first_arg) = next_args.first()
+                        && context
+                            .shell
+                            .builtins()
+                            .get(first_arg.as_str())
+                            .is_some_and(|r| {
+                                r.is_enabled()
+                                    && r.declaration_role() == builtins::DeclarationRole::Utility
+                            })
+                    {
+                        command_takes_assignments = true;
                     }
 
                     let mut next_args = next_args.into_iter().map(CommandArg::String).collect();
@@ -1448,31 +1419,6 @@ async fn execute_command(
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?
     cmd.execute().await
-}
-
-/// Tokenizes the body of an alias into the unexpanded words that should replace the aliased command
-/// name.
-///
-/// This only handles alias bodies that amount to a simple sequence of words; bodies containing
-/// operators (pipes, redirections, `&&`, ...) and recursive expansion of chained aliases require
-/// alias substitution to happen in the tokenizer instead (see issue #57).
-fn tokenize_alias_body(
-    shell: &Shell<impl extensions::ShellExtensions>,
-    alias_value: &str,
-) -> Vec<String> {
-    // Tokenize the body the same way the shell would tokenize any other input it's given.
-    let options = shell.parser_options().tokenizer_options();
-
-    // If we can't tokenize the body, fall back to naively splitting it on whitespace.
-    brush_parser::tokenize_str_with_options(alias_value, &options).map_or_else(
-        |_| {
-            alias_value
-                .split_ascii_whitespace()
-                .map(str::to_owned)
-                .collect()
-        },
-        |tokens| tokens.iter().map(|t| t.to_str().to_owned()).collect(),
-    )
 }
 
 /// Expands the given words, with splitting enabled, yielding the fields they expand to.
