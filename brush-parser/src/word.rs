@@ -1396,10 +1396,17 @@ peg::parser! {
         }}
 
         rule substring_offset() -> ast::UnexpandedArithmeticExpr =
-            s:$(arithmetic_word(<[':' | '}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
+            s:$(substring_offset_text()) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
 
+        // As in bash, the offset ends at the first `:` that doesn't belong to a conditional
+        // expression (`cond ? a : b`) in it.
+        rule substring_offset_text() =
+            arithmetic_word(<['?' | ':' | '}']>) ("?" substring_offset_text() (":" substring_offset_text())?)?
+
+        // The length is all of the rest. (A `:` it holds can only be a conditional expression's, or
+        // an error for the arithmetic parser to report.)
         rule substring_length() -> ast::UnexpandedArithmeticExpr =
-            s:$(arithmetic_word(<[':' | '}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
+            s:$(arithmetic_word(<['}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
 
         rule parameter_replacement_str() -> String =
             "/" s:$(word(<['}']>)) { s.to_owned() }
@@ -1718,6 +1725,40 @@ mod tests {
     #[test]
     fn parse_arithmetic_expansion() -> Result<()> {
         assert_ron_snapshot!(test_parse("$((0))")?);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_substring_with_conditional_expressions() -> Result<()> {
+        for (word, expected_offset, expected_length) in [
+            ("${x:1:2}", "1", Some("2")),
+            ("${x:1?2:3}", "1?2:3", None),
+            ("${x:1?2:3:4}", "1?2:3", Some("4")),
+            ("${x: 1 ? 2 : 3 : 4 }", " 1 ? 2 : 3 ", Some(" 4 ")),
+            ("${x:1:2?3:4}", "1", Some("2?3:4")),
+            // Nested, in either branch.
+            ("${x:1?2?3:4:5:6}", "1?2?3:4:5", Some("6")),
+            ("${x:1?2:3?4:5:6}", "1?2:3?4:5", Some("6")),
+            // Hidden by what encloses them.
+            ("${x:(1?2:3):4}", "(1?2:3)", Some("4")),
+            ("${x:a[1?2:3]:4}", "a[1?2:3]", Some("4")),
+            // Malformed expressions are the arithmetic parser's to report.
+            ("${x:1?2}", "1?2", None),
+            ("${x:1:2:3}", "1", Some("2:3")),
+        ] {
+            let parsed = super::parse(word, &ParserOptions::default())?;
+            assert_matches!(
+                parsed.as_slice(),
+                [WordPieceWithSource {
+                    piece: WordPiece::ParameterExpansion(ParameterExpr::Substring {
+                        offset, length, ..
+                    }),
+                    ..
+                }] if offset.value == expected_offset
+                    && length.as_ref().map(|length| length.value.as_str()) == expected_length,
+                "for {word:?}"
+            );
+        }
         Ok(())
     }
 
