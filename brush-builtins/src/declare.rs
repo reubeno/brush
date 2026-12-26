@@ -250,6 +250,20 @@ impl DeclareCommand {
         true
     }
 
+    const fn declaration_lookup_policy(
+        &self,
+        create_var_local: bool,
+        has_assigned_index: bool,
+    ) -> EnvironmentLookup {
+        if create_var_local {
+            EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local)
+        } else if self.create_global && !has_assigned_index {
+            EnvironmentLookup::OnlyInGlobal
+        } else {
+            EnvironmentLookup::Anywhere
+        }
+    }
+
     fn process_declaration(
         &self,
         context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
@@ -294,11 +308,7 @@ impl DeclareCommand {
         }
 
         // Figure out where we should look.
-        let lookup = if create_var_local {
-            EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local)
-        } else {
-            EnvironmentLookup::Anywhere
-        };
+        let lookup = self.declaration_lookup_policy(create_var_local, assigned_index.is_some());
 
         // `local -I x[=v]` / `declare -I` (bash 5.0+): the new local inherits
         // value and attributes from the nearest same-name variable in an
