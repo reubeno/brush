@@ -349,47 +349,33 @@ peg::parser! {
             (w:word() { ast::Word::from(w) })+
 
         pub(crate) rule case_clause() -> ast::CaseClauseCommand =
-            start:specific_word("case") w:word() linebreak() _in() linebreak() first_items:case_item()* last_item:case_item_ns()? end:specific_word("esac") {
-                let mut cases = first_items;
-
-                if let Some(last_item) = last_item {
-                    cases.push(last_item);
-                }
-
+            start:specific_word("case") w:word() linebreak() _in() linebreak() cases:case_item()* end:specific_word("esac") {
                 let loc = SourceSpan::within(start.location(), end.location());
                 ast::CaseClauseCommand { value: ast::Word::from(w), cases, loc }
             }
 
-        pub(crate) rule case_item_ns() -> ast::CaseItem =
-            s:case_item_start() p:pattern() specific_operator(")") c:compound_list() {
+        // N.B. An item with and without a terminator share one alternative. If they were tried in
+        // turn, the commands of the last item would be parsed twice, and so twice as often for each `case`
+        // around them.
+        pub(crate) rule case_item() -> ast::CaseItem =
+            s:case_item_start() p:pattern() close:specific_operator(")") linebreak() cmd:compound_list()? terminator:case_item_terminator() {
                 let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
-                let end = c.location();
+                let (post_action, end) = match terminator {
+                    Some((post_action, loc)) => (post_action, Some(loc.clone())),
+                    None => (
+                        ast::CaseItemPostAction::ExitCase,
+                        cmd.as_ref().map_or_else(|| Some(close.location().clone()), SourceLocation::location),
+                    ),
+                };
 
                 let loc = maybe_location(start, end.as_ref());
-
-                ast::CaseItem { patterns: p, cmd: Some(c), post_action: ast::CaseItemPostAction::ExitCase, loc }
-            } /
-            s:case_item_start() p:pattern() e:specific_operator(")") linebreak() {
-                let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
-                let end = Some(e.location());
-
-                let loc = maybe_location(start, end);
-                ast::CaseItem { patterns: p, cmd: None, post_action: ast::CaseItemPostAction::ExitCase, loc }
+                ast::CaseItem { patterns: p, cmd, post_action, loc }
             }
 
-        pub(crate) rule case_item() -> ast::CaseItem =
-            s:case_item_start() p:pattern() specific_operator(")") linebreak() post_action:case_item_post_action() linebreak() {
-                let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
-                let end = Some(post_action.1);
-                let loc = maybe_location(start, end);
-                ast::CaseItem { patterns: p, cmd: None, post_action: post_action.0, loc }
-            } /
-            s:case_item_start() p:pattern() specific_operator(")") c:compound_list() post_action:case_item_post_action() linebreak() {
-                let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
-                let end = Some(post_action.1);
-                let loc = maybe_location(start, end);
-                ast::CaseItem { patterns: p, cmd: Some(c), post_action: post_action.0, loc }
-            }
+        // Only the last item, right before `esac`, can go without a terminator.
+        rule case_item_terminator() -> Option<(ast::CaseItemPostAction, &'input SourceSpan)> =
+            post_action:case_item_post_action() linebreak() { Some(post_action) } /
+            &specific_word("esac") { None }
 
         // The optional `(` of a case item. As in bash, where an item could start, the word `esac` ends
         // the command instead; it's only a pattern after a `(` (or, further on, a `|`).

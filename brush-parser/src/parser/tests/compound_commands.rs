@@ -320,6 +320,54 @@ fn parse_case_continue() -> Result<()> {
 }
 
 #[test]
+fn parse_case_items_without_terminator() {
+    // An item right before `esac` may go without `;;`, with or without commands.
+    let peg = &super::parser_configs()[0];
+    let listing = |input: &str| {
+        super::parse_with_config(input, peg)
+            .map(|program| program.to_string())
+            .unwrap()
+    };
+    for (input, with_terminators) in [
+        ("case x in a) b; esac", "case x in a) b;; esac"),
+        ("case x in a) b\nesac", "case x in a) b;; esac"),
+        ("case x in a) esac", "case x in a) ;; esac"),
+        ("case x in (a)\n\nesac", "case x in (a) ;; esac"),
+        ("case x in a) b;; c) esac", "case x in a) b;; c) ;; esac"),
+        (
+            "case x in a) b;& c|d) e & esac",
+            "case x in a) b;& c|d) e & ;; esac",
+        ),
+    ] {
+        assert_eq!(listing(input), listing(with_terminators), "for {input:?}");
+    }
+    for input in [
+        "case x in a) b; c) d;; esac",
+        "case x in a) (b) c) d;; esac",
+        "case x in a) b",
+        "case x in a) b esac",
+    ] {
+        assert!(
+            super::parse_with_config(input, peg).is_err(),
+            "for {input:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_nested_case_without_terminators_quickly() {
+    // If the last item were parsed once with and once without a terminator, each of these would take
+    // time exponential in the nesting depth.
+    let peg = &super::parser_configs()[0];
+    let nested = |depth, close: &str| {
+        std::format!("{}:{}", "case a in a) ".repeat(depth), close.repeat(depth))
+    };
+    assert!(super::parse_with_config(&nested(30, "; esac"), peg).is_ok());
+    assert!(super::parse_with_config(&nested(30, " ;; esac )"), peg).is_err());
+    assert!(super::parse_with_config(&nested(30, ""), peg).is_err());
+}
+
+#[test]
 fn parse_case_ended_by_esac_before_paren() {
     // Where an item could start, `esac` ends the command, even if a `)` follows.
     let peg = &super::parser_configs()[0];
