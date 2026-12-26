@@ -302,3 +302,49 @@ cases:
       #send:Enter
       #expect:finished>
       #send:Ctrl+D
+
+  - name: "PS0 executes current-shell REPLY substitution only with promptvars"
+    pty: true
+    ignore_stdout: true
+    min_oracle_version: "5.3"
+    stdin: |
+      #expect-prompt
+      REPLY=outer; brush_title() { local label=${ printf 'Brush'; }; printf -v REPLY '[title-%s]' "$label"; }
+      #send:Enter
+      #expect-prompt
+      PS0='${| brush_title; }'
+      #send:Enter
+      #expect-prompt
+      printf '[body-%s]\n' "$REPLY"
+      #send:Enter
+      #expect:[title-Brush][body-outer]
+      #expect-prompt
+      shopt -u promptvars
+      #send:Enter
+      #expect-prompt
+      printf '[disabled-%s]\n' "$REPLY"
+      #send:Enter
+      #expect:${| brush_title; }[disabled-outer]
+      #expect-prompt
+      #send:Ctrl+D
+
+  - name: "PS0 current-shell substitution can exit before the command"
+    pty: true
+    ignore_stdout: true
+    min_oracle_version: "5.3"
+    stdin: |
+      #expect-prompt
+      PS0='${| exit 9; }'
+      #send:Enter
+      #expect-prompt
+      printf 'unreachable\n'
+      #send:Enter
+
+  - name: "PS1 current-shell substitution can exit before the next read"
+    pty: true
+    ignore_stdout: true
+    min_oracle_version: "5.3"
+    stdin: |
+      #expect-prompt
+      PS1='${| exit 8; }'
+      #send:Enter

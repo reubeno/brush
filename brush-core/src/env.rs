@@ -96,6 +96,13 @@ impl ShellEnvironment {
         self.scopes.len()
     }
 
+    pub(crate) fn has_local_scope(&self) -> bool {
+        self.scopes
+            .iter()
+            .rev()
+            .any(|(kind, _)| *kind == EnvironmentScope::Local)
+    }
+
     /// Pushes a new scope of the given type onto the environment's scope stack.
     ///
     /// # Arguments
