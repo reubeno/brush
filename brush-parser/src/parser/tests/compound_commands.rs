@@ -269,6 +269,24 @@ fn parse_case_continue() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn parse_case_ended_by_esac_before_paren() {
+    // Where an item could start, `esac` ends the command, even if a `)` follows.
+    let peg = &super::parser_configs()[0];
+    for input in [
+        "( case x in x) echo x;; esac )",
+        "( case x in (x) echo x;; esac)",
+        "( case x in x) echo x;& y) ;; esac )",
+        "( case x in esac )",
+        // `esac` is still a pattern after a `(` or a `|`.
+        "case x in (esac) echo x;; esac",
+        "case x in x|esac) echo x;; esac",
+    ] {
+        assert!(super::parse_with_config(input, peg).is_ok(), "for {input}");
+    }
+    assert!(super::parse_with_config("case x in esac) echo x;; esac", peg).is_err());
+}
+
 // If clause
 
 #[test]
