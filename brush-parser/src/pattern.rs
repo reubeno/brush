@@ -144,6 +144,10 @@ peg::parser! {
         rule extglob_enabled() -> () =
             &[_] {? if enable_extended_globbing { Ok(()) } else { Err("extglob disabled") } }
 
+        // Cached: where the closing parenthesis is missing, everything from the opening one on is read
+        // again as ordinary characters. A run of such patterns would otherwise take time exponential
+        // in its length.
+        #[cache]
         pub(crate) rule extended_glob_pattern() -> String =
             kind:extended_glob_prefix() "(" branches:extended_glob_body() ")" {
                 let mut s = String::new();
@@ -292,6 +296,23 @@ mod tests {
         assert_eq!(pattern_to_regex_str("[]", true)?, r"\[\]");
         assert_eq!(pattern_to_regex_str("[!]", true)?, r"\[!\]");
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_unterminated_extended_globs_quickly() -> Result<()> {
+        // Unless the parse of an extended glob is memoized, each of these takes time exponential in
+        // its length.
+        for kind in ["+", "@", "!", "?", "*"] {
+            let pattern = std::format!("{kind}(").repeat(40);
+            let regex = pattern_to_regex_str(&pattern, true)?;
+            assert_eq!(regex, pattern_to_regex_str(&pattern, false)?, "for {kind}");
+            assert_eq!(
+                pattern_has_glob_metacharacters(&pattern, true),
+                pattern_has_glob_metacharacters(&pattern, false),
+                "for {kind}"
+            );
+        }
         Ok(())
     }
 
