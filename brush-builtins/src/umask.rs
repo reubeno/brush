@@ -63,20 +63,23 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UmaskCommand {
                     }
                 }
             }
+
+            // Like bash, `-S` with a mode also prints the new mask.
+            if self.symbolic_output {
+                writeln!(context.stdout(), "{}", format_symbolic(get_umask()?))?;
+            }
         } else {
             let umask = get_umask()?;
 
             let formatted = if self.symbolic_output {
-                let u = symbolic_mask_from_bits((!umask & 0o700) >> 6);
-                let g = symbolic_mask_from_bits((!umask & 0o070) >> 3);
-                let o = symbolic_mask_from_bits(!umask & 0o007);
-                std::format!("u={u},g={g},o={o}")
+                format_symbolic(umask)
             } else {
                 std::format!("{umask:04o}")
             };
 
             if self.print_roundtrippable {
-                writeln!(context.stdout(), "umask {formatted}")?;
+                let flag = if self.symbolic_output { "-S " } else { "" };
+                writeln!(context.stdout(), "umask {flag}{formatted}")?;
             } else {
                 writeln!(context.stdout(), "{formatted}")?;
             }
@@ -179,6 +182,14 @@ fn apply_symbolic_mode(mode: &str, umask: u32) -> Result<u32, String> {
     }
 
     Ok(!perms & 0o777)
+}
+
+/// Formats a umask as the permissions it allows, e.g. `u=rwx,g=rx,o=rx`.
+fn format_symbolic(umask: u32) -> String {
+    let u = symbolic_mask_from_bits((!umask & 0o700) >> 6);
+    let g = symbolic_mask_from_bits((!umask & 0o070) >> 3);
+    let o = symbolic_mask_from_bits(!umask & 0o007);
+    std::format!("u={u},g={g},o={o}")
 }
 
 fn symbolic_mask_from_bits(bits: u32) -> String {
