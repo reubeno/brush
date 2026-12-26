@@ -81,7 +81,7 @@ async fn apply_unary_predicate(
 pub(crate) fn apply_unary_predicate_to_str(
     op: &ast::UnaryPredicate,
     operand: &str,
-    shell: &Shell<impl extensions::ShellExtensions>,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
     match op {
@@ -194,12 +194,52 @@ pub(crate) fn apply_unary_predicate_to_str(
                 Ok(false)
             }
         }
-        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => Ok(shell.env().is_set(operand)),
+        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => {
+            variable_or_element_is_set(shell, operand)
+        }
         ast::UnaryPredicate::ShellVariableIsSetAndNameRef => match shell.env().get(operand) {
             Some((_, reffed)) => Ok(reffed.value().is_set() && reffed.is_treated_as_nameref()),
             None => Ok(false),
         },
     }
+}
+
+/// Evaluates `-v`, whose operand names a variable or an array element (`name[subscript]`).
+fn variable_or_element_is_set(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    operand: &str,
+) -> Result<bool, error::Error> {
+    let Some((name, subscript)) = operand
+        .strip_suffix(']')
+        .and_then(|rest| rest.split_once('['))
+        .filter(|(name, subscript)| env::valid_variable_name(name) && !subscript.is_empty())
+    else {
+        return Ok(shell.env().is_set(operand));
+    };
+
+    let Some(value) = shell.env_var(name).map(|var| var.resolve_value(shell)) else {
+        return Ok(false);
+    };
+
+    // An associative array takes the subscript as it is, `@` and `*` included.
+    if matches!(value, variables::ShellValue::AssociativeArray(_)) {
+        return Ok(value.get_at(subscript, shell)?.is_some());
+    }
+
+    if subscript == "@" || subscript == "*" {
+        return Ok(!value.element_keys(shell).is_empty());
+    }
+
+    let index = brush_parser::arithmetic::parse(subscript)
+        .map_err(|_err| arithmetic::EvalError::ParseError(subscript.to_owned()))?;
+    let index = arithmetic::Evaluatable::eval(&index, shell)?;
+
+    Ok(match value {
+        // A string variable is element 0.
+        variables::ShellValue::String(_) => index == 0,
+        // A negative index reaching before the first element names nothing.
+        _ => matches!(value.get_at(&index.to_string(), shell), Ok(Some(_))),
+    })
 }
 
 #[expect(clippy::too_many_lines)]
