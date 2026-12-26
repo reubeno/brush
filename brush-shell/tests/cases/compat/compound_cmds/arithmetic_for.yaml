@@ -193,6 +193,14 @@ cases:
     stdin: |
       for ((i = 0; i < 5; i++)) { echo "Iteration $i"; }
 
+  - name: "Arithmetic for with alternate syntax (after a separator)"
+    stdin: |
+      for ((i = 0; i < 2; i++)); { echo "Iteration $i"; }
+      for ((i = 0; i < 2; i++))
+      {
+        echo "Iteration $i"
+      }
+
   - name: "Arithmetic for loop with nameref"
     known_failure: true
     stdin: |

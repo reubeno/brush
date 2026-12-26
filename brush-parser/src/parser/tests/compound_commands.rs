@@ -219,6 +219,56 @@ fn parse_for_no_in() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn parse_for_with_body_in_braces() {
+    // The body in braces parses to the same as one between `do` and `done`.
+    let peg = &super::parser_configs()[0];
+    let listing = |input: &str| {
+        super::parse_with_config(input, peg)
+            .map(|program| program.to_string())
+            .unwrap()
+    };
+    for head in [
+        "for x in a b; ",
+        "for x in a b\n",
+        "for x in; ",
+        "for x;\n\n",
+        "for x\n",
+        "for ((;;)) ",
+        "for ((;;)); ",
+        "for ((;;))\n",
+    ] {
+        assert_eq!(
+            listing(&std::format!("{head}{{ echo $x; }}")),
+            listing(&std::format!("{head}do echo $x; done")),
+            "for {head:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_for_with_misplaced_body_in_braces() {
+    let peg = &super::parser_configs()[0];
+    for input in [
+        // As in bash, a `{` needs a separator before it (a `do` doesn't, without an `in`).
+        "for x { echo $x; }",
+        "for x in a b { echo $x; }",
+        // Only braces will do.
+        "for x in a b; ( echo $x )",
+        "for x in a b; echo $x",
+    ] {
+        assert!(super::parse_with_config(input, peg).is_err(), "for {input}");
+    }
+
+    // Not in sh mode.
+    let options = crate::parser::ParserOptions {
+        sh_mode: true,
+        ..Default::default()
+    };
+    let mut parser = crate::parser::Parser::new(&b"for x in a b; { echo $x; }"[..], &options);
+    assert!(parser.parse_program().is_err());
+}
+
 // Case clause
 
 #[test]

@@ -187,13 +187,13 @@ peg::parser! {
             }
 
         rule for_clause() -> ast::ForClauseCommand =
-            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:do_group() {
+            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:for_body() {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
                 ast::ForClauseCommand { variable_name: n.to_owned(), values: w, body: d, loc }
             } /
-            s:specific_word("for") n:name() sequential_sep()? d:do_group() {
+            s:specific_word("for") n:name() d:(sequential_sep() d:for_body() { d } / d:do_group() { d }) {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
@@ -208,7 +208,7 @@ peg::parser! {
                 condition:arithmetic_for_condition()
                 updater:arithmetic_for_expression()?
             specific_operator(")") specific_operator(")")
-            body:arithmetic_for_body() {
+            sequential_sep()? body:for_body() {
                 let start = s.location();
                 let end = &body.loc;
                 let loc = SourceSpan::within(start, end);
@@ -222,9 +222,11 @@ peg::parser! {
             specific_operator(";") condition:arithmetic_expression()? specific_operator(";") { condition } /
             specific_operator(";;") { Some(ast::UnexpandedArithmeticExpr { value: String::new() }) }
 
-        rule arithmetic_for_body() -> ast::DoGroupCommand =
-            sequential_sep()? body:do_group() { body } /
-            body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
+        // N.B. Bash also takes the body of either kind of for loop in braces, instead of between
+        // `do` and `done`. That's a non-sh extension.
+        rule for_body() -> ast::DoGroupCommand =
+            do_group() /
+            non_posix_extensions_enabled() body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
 
         rule extended_test_command() -> ast::ExtendedTestExprCommand =
             s:specific_word("[[") linebreak() expr:extended_test_expression() e:specific_word("]]") {

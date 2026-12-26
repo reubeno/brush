@@ -24,6 +24,32 @@ cases:
       echo "Loop 2: no semicolon"
       for f do echo $f; done
 
+  - name: "for loop with its body in braces"
+    stdin: |
+      for f in 1 2 3; { echo $f; }
+      for f in 1 2 3
+      {
+        [ $f = 2 ] && continue
+        echo $f
+      } | cat
+      for f in; { echo "not reached"; }
+
+      set -- a b c
+      for f; { echo $f; } > out.txt
+      cat out.txt
+      for f
+      { echo $f; break; }
+
+  - name: "for loop with its body in braces is listed with do and done"
+    stdin: |
+      f() { for f in 1 2 3; { echo $f; }; }
+      declare -f f
+
+  - name: "for loop with its body in braces needs a separator"
+    ignore_stderr: true
+    stdin: |
+      for f { echo $f; }
+
   - name: "for loop without in but spaces"
     stdin: |
       set -- a "b c" d
