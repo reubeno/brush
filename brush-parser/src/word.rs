@@ -1370,7 +1370,16 @@ peg::parser! {
             "\\" s:$(['$' | '`' | '\\']) { s } /
             s:$([^'`']) { s }
 
+        // Cached: literal text ends where an expansion starts, so the expansion after it is parsed
+        // both to end the text and for its own sake. An unterminated one is also parsed again by
+        // whatever encloses it. Expansions nested in one another, with strings, `${...}` or
+        // subscripts between them, would otherwise take time exponential in their depth. (The check in
+        // front keeps the cache from being consulted at every character of ordinary text.)
         rule arithmetic_expansion() -> WordPiece =
+            &"$((" piece:cached_arithmetic_expansion() { piece }
+
+        #[cache]
+        rule cached_arithmetic_expansion() -> WordPiece =
             "$((" e:$(arithmetic_word(<"))">)) "))" { WordPiece::ArithmeticExpression(ast::UnexpandedArithmeticExpr { value: e.to_owned() } ) }
 
         rule legacy_arithmetic_expansion() -> WordPiece =
@@ -1765,6 +1774,26 @@ mod tests {
         assert!(super::parse_heredoc(&nested("$(echo"), &options).is_err());
         assert!(super::parse_heredoc(&nested("$((1 +"), &options).is_err());
         assert!(super::parse(&std::format!("\"{}\"", nested("$[1").trim_end()), &options).is_err());
+    }
+
+    #[test]
+    fn parse_nested_arithmetic_expansions_quickly() -> Result<()> {
+        // Unless the parse of `$((...))` is memoized, each of these takes time exponential in the
+        // nesting depth.
+        let options = ParserOptions::default();
+        let word = std::format!("{}1{}", "\"a$((".repeat(30), "))\"".repeat(30));
+        assert_matches!(
+            super::parse(&word, &options)?[0].piece,
+            WordPiece::DoubleQuotedSequence(_)
+        );
+        for unterminated in ["$((\"${x:-", "$(($\"${x:-", "$((a[\"${x:-", "\"a[$(("] {
+            let text = unterminated.repeat(30);
+            assert!(
+                super::parse_heredoc(&text, &options).is_err(),
+                "for {unterminated:?} repeated"
+            );
+        }
+        Ok(())
     }
 
     #[test]
