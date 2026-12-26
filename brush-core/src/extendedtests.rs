@@ -211,7 +211,9 @@ fn variable_or_element_is_set(
 ) -> Result<bool, error::Error> {
     let parameter = brush_parser::word::parse_parameter(operand, &shell.parser_options());
     let (name, subscript) = match &parameter {
-        Ok(Parameter::NamedWithIndex { name, index }) if !index.is_empty() => (name, index.as_str()),
+        Ok(Parameter::NamedWithIndex { name, index }) if !index.is_empty() => {
+            (name, index.as_str())
+        }
         Ok(Parameter::NamedWithAllIndices { name, concatenate }) => {
             (name, if *concatenate { "*" } else { "@" })
         }
