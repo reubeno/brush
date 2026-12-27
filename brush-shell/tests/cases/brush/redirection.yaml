@@ -166,3 +166,13 @@ cases:
       write status: 0
       read status: 1
     expected_stderr: ""
+
+  # Bash assigns the fd to SECONDS through its setter, which brush doesn't support yet.
+  # Rejecting keeps a descriptor from being opened that no variable refers to.
+  - name: "Named fd into a dynamic variable is rejected"
+    stdin: |
+      exec {SECONDS}>&1
+      echo "status: $?"
+    expected_exit_code: 0
+    expected_stdout: |
+      status: 1
