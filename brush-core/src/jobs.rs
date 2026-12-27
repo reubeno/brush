@@ -1,7 +1,6 @@
 //! Job management
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::fmt::Display;
 
 use futures::FutureExt;
@@ -196,7 +195,7 @@ impl JobManager {
 
         let mut i = 0;
         while i != self.jobs.len() {
-            if self.jobs[i].tasks.is_empty() {
+            if self.jobs[i].stages.is_empty() {
                 completed_jobs.push(self.jobs.remove(i));
             } else {
                 i += 1;
@@ -252,10 +251,32 @@ impl Display for JobAnnotation {
     }
 }
 
+/// Represents a command in the pipeline that a job runs.
+pub(crate) enum JobStage {
+    /// The command has not completed.
+    Pending(JobTask),
+    /// The command completed with the given result.
+    Completed(Result<ExecutionResult, error::Error>),
+}
+
+/// Selects the command that gives a job its result.
+#[derive(Clone, Copy)]
+pub(crate) enum JobResultSource {
+    /// The last command of the pipeline.
+    LastStage,
+    /// The last command that failed, or the last command if none failed; this is
+    /// the behavior of the `pipefail` option.
+    LastFailure,
+}
+
 /// Encapsulates a set of processes managed by the shell as a single unit.
 pub struct Job {
-    /// The tasks that make up the job.
-    tasks: VecDeque<JobTask>,
+    /// The commands that make up the job, in pipeline order. Empty once the job's
+    /// result was taken.
+    stages: Vec<JobStage>,
+
+    /// The command that gives the job its result.
+    result_source: JobResultSource,
 
     /// The annotation of the job (e.g., current, previous).
     annotation: JobAnnotation,
@@ -285,16 +306,23 @@ impl Job {
     ///
     /// # Arguments
     ///
-    /// * `children` - The job's known child processes.
+    /// * `stages` - The commands of the job, in pipeline order.
+    /// * `result_source` - The command that gives the job its result.
     /// * `command_line` - The command line of the job.
     /// * `state` - The current operational state of the job.
-    pub(crate) fn new<I>(tasks: I, command_line: String, state: JobState) -> Self
+    pub(crate) fn new<I>(
+        stages: I,
+        result_source: JobResultSource,
+        command_line: String,
+        state: JobState,
+    ) -> Self
     where
-        I: IntoIterator<Item = JobTask>,
+        I: IntoIterator<Item = JobStage>,
     {
         Self {
             id: 0,
-            tasks: tasks.into_iter().collect(),
+            stages: stages.into_iter().collect(),
+            result_source,
             annotation: JobAnnotation::None,
             command_line,
             state,
@@ -338,40 +366,36 @@ impl Job {
     pub fn poll_done(
         &mut self,
     ) -> Result<Option<Result<ExecutionResult, error::Error>>, error::Error> {
-        let mut result: Option<Result<ExecutionResult, error::Error>> = None;
-
         tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", self.id);
 
-        while !self.tasks.is_empty() {
-            let task = &mut self.tasks[0];
-            match task.poll() {
-                Some(r) => {
-                    self.tasks.remove(0);
-                    result = Some(r);
-                }
-                None => {
-                    return Ok(None);
-                }
+        for stage in &mut self.stages {
+            if let JobStage::Pending(task) = stage
+                && let Some(result) = task.poll()
+            {
+                *stage = JobStage::Completed(result);
             }
+        }
+
+        if self.pending_tasks().next().is_some() {
+            return Ok(None);
         }
 
         tracing::debug!(target: trace_categories::JOBS, "Job {} has completed.", self.id);
 
         self.state = JobState::Done;
 
-        Ok(result)
+        Ok(self.take_result())
     }
 
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
-        let mut result = ExecutionResult::success();
+        for stage in self.stages.iter_mut().rev() {
+            let JobStage::Pending(task) = stage else {
+                continue;
+            };
 
-        while let Some(task) = self.tasks.back_mut() {
             match task.wait().await? {
-                JobTaskWaitResult::Completed(execution_result) => {
-                    result = execution_result;
-                    self.tasks.pop_back();
-                }
+                JobTaskWaitResult::Completed(result) => *stage = JobStage::Completed(Ok(result)),
                 JobTaskWaitResult::Stopped => {
                     self.state = JobState::Stopped;
                     return Ok(ExecutionResult::stopped());
@@ -381,7 +405,40 @@ impl Job {
 
         self.state = JobState::Done;
 
-        Ok(result)
+        self.take_result()
+            .unwrap_or_else(|| Ok(ExecutionResult::success()))
+    }
+
+    /// Returns the tasks of the commands that have not completed.
+    fn pending_tasks(&self) -> impl Iterator<Item = &JobTask> {
+        self.stages.iter().filter_map(|stage| match stage {
+            JobStage::Pending(task) => Some(task),
+            JobStage::Completed(_) => None,
+        })
+    }
+
+    /// Removes the results of the job's commands, and returns the one that is the
+    /// result of the job. Returns `None` if the result was already taken.
+    fn take_result(&mut self) -> Option<Result<ExecutionResult, error::Error>> {
+        let mut results: Vec<_> = std::mem::take(&mut self.stages)
+            .into_iter()
+            .filter_map(|stage| match stage {
+                JobStage::Pending(_) => None,
+                JobStage::Completed(result) => Some(result),
+            })
+            .collect();
+
+        let last_failure = match self.result_source {
+            JobResultSource::LastStage => None,
+            JobResultSource::LastFailure => results
+                .iter()
+                .rposition(|result| !result.as_ref().is_ok_and(ExecutionResult::is_success)),
+        };
+
+        match last_failure {
+            Some(index) => Some(results.swap_remove(index)),
+            None => results.pop(),
+        }
     }
 
     /// Moves the job to execute in the background.
@@ -465,17 +522,10 @@ impl Job {
 
     /// Tries to retrieve a "representative" pid for the job.
     pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
-        for task in &self.tasks {
-            match task {
-                JobTask::External(p) => {
-                    if let Some(pid) = p.pid() {
-                        return Some(pid);
-                    }
-                }
-                JobTask::Internal(_) => (),
-            }
-        }
-        None
+        self.pending_tasks().find_map(|task| match task {
+            JobTask::External(child) => child.pid(),
+            JobTask::Internal(_) => None,
+        })
     }
 
     /// Tries to retrieve the process group ID (PGID) of the job: that of its own process group,
@@ -488,9 +538,95 @@ impl Job {
     /// Returns the job's own process group, if it has one: under job control, its processes
     /// run in a group of their own, which needn't be led by the first of them.
     fn own_process_group(&self) -> Option<sys::process::ProcessId> {
-        self.tasks.iter().find_map(|task| match task {
+        self.pending_tasks().find_map(|task| match task {
             JobTask::External(child) => child.pgid(),
             JobTask::Internal(_) => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed_task(exit_code: u8) -> JobStage {
+        let result = Ok(Ok(ExecutionResult::new(exit_code)));
+        JobStage::Pending(JobTask::Internal(tasks::TaskHandle::from_future(
+            std::future::ready(result),
+        )))
+    }
+
+    fn task_ended_by(receiver: futures::channel::oneshot::Receiver<()>, exit_code: u8) -> JobStage {
+        JobStage::Pending(JobTask::Internal(tasks::TaskHandle::from_future(
+            async move {
+                let _ = receiver.await;
+                Ok(Ok(ExecutionResult::new(exit_code)))
+            },
+        )))
+    }
+
+    fn job(stages: impl IntoIterator<Item = JobStage>, result_source: JobResultSource) -> Job {
+        Job::new(stages, result_source, "test".into(), JobState::Running)
+    }
+
+    fn wait_now(job: &mut Job) -> Option<u8> {
+        let result = job.wait().now_or_never()?;
+        Some(result.unwrap().exit_code.into())
+    }
+
+    fn poll_now(job: &mut Job) -> Option<u8> {
+        let result = job.poll_done().unwrap()?;
+        Some(result.unwrap().exit_code.into())
+    }
+
+    #[test]
+    fn job_result_is_that_of_the_last_stage() {
+        let stages = || [completed_task(3), completed_task(4), completed_task(0)];
+
+        assert_eq!(
+            wait_now(&mut job(stages(), JobResultSource::LastStage)),
+            Some(0)
+        );
+        assert_eq!(
+            poll_now(&mut job(stages(), JobResultSource::LastStage)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn job_result_with_pipefail_is_that_of_the_last_failure() {
+        let stages = || [completed_task(3), completed_task(4), completed_task(0)];
+
+        assert_eq!(
+            wait_now(&mut job(stages(), JobResultSource::LastFailure)),
+            Some(4)
+        );
+        assert_eq!(
+            poll_now(&mut job(stages(), JobResultSource::LastFailure)),
+            Some(4)
+        );
+        assert_eq!(
+            wait_now(&mut job(
+                [completed_task(0), completed_task(0)],
+                JobResultSource::LastFailure
+            )),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn dropped_wait_keeps_the_result_of_a_completed_stage() {
+        for finish in [wait_now, poll_now] {
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let mut job = job(
+                [task_ended_by(receiver, 3), completed_task(7)],
+                JobResultSource::LastStage,
+            );
+
+            assert_eq!(wait_now(&mut job), None);
+            sender.send(()).unwrap();
+            assert_eq!(finish(&mut job), Some(7));
+            assert!(matches!(job.state, JobState::Done));
+        }
     }
 }

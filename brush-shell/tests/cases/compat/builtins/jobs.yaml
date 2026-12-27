@@ -21,6 +21,43 @@ cases:
       fg >/dev/null
       echo "fg: $?"
 
+  - name: "wait for a resumed pipeline gives the status of its last command"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 7'; bg >/dev/null; wait %%; echo "last fails: $?"
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 0'; bg >/dev/null; wait %%; echo "last succeeds: $?"
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'exit 4' | sh -c 'sleep 0.3; exit 7'; bg >/dev/null; wait %%; echo "three commands: $?"
+
+  - name: "fg of a stopped pipeline gives the status of its last command"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 7'; fg >/dev/null; echo "fg: $?"
+
+  - name: "A stopped pipeline keeps the status of a command that ended before it stopped"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'sleep 0.3; kill -STOP $$; exit 3' | sh -c 'exit 7'; bg >/dev/null; wait %%; echo "wait: $?"
+      sh -c 'sleep 0.3; kill -STOP $$; exit 3' | sh -c 'exit 0'; fg >/dev/null; echo "fg: $?"
+
+  - name: "A pipeline that stops twice keeps the status of its last command"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'kill -STOP $$; sleep 0.6; kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 7'; fg >/dev/null; fg >/dev/null; echo "status: $?"
+
+  - name: "A resumed pipeline follows the pipefail option that it started with"
+    ignore_stderr: true
+    stdin: |
+      set -m; set -o pipefail
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 0'; bg >/dev/null; wait %%; echo "last succeeds: $?"
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 7'; bg >/dev/null; wait %%; echo "last fails: $?"
+      sh -c 'exit 5' | sh -c 'sleep 0.3; kill -STOP $$; exit 0'; bg >/dev/null; wait %%; echo "ended before the stop: $?"
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 0'; bg >/dev/null; set +o pipefail; wait %%; echo "turned off later: $?"
+      sh -c 'kill -STOP $$; exit 3' | sh -c 'sleep 0.3; exit 0'; bg >/dev/null; set -o pipefail; wait %%; echo "turned on later: $?"
+
   - name: "bg on a job already in the background says so"
     ignore_stderr: true
     stdin: |
