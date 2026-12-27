@@ -174,7 +174,7 @@ peg::parser! {
             }
 
         rule for_clause() -> ast::ForClauseCommand =
-            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:do_group() {
+            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:for_body() {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
@@ -185,7 +185,21 @@ peg::parser! {
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
                 ast::ForClauseCommand { variable_name: n.to_owned(), values: None, body: d, loc }
+            } /
+            non_posix_extensions_enabled() s:specific_word("for") n:name() sequential_sep() body:brace_group() {
+                let start = s.location();
+                let loc = SourceSpan::within(start, &body.loc);
+                ast::ForClauseCommand {
+                    variable_name: n.to_owned(),
+                    values: None,
+                    body: ast::DoGroupCommand { list: body.list, loc: body.loc },
+                    loc,
+                }
             }
+
+        rule for_body() -> ast::DoGroupCommand =
+            do_group() /
+            non_posix_extensions_enabled() body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
 
         // N.B. The arithmetic for loop is a non-sh extension.
         rule arithmetic_for_clause() -> ast::ArithmeticForClauseCommand =
@@ -210,8 +224,10 @@ peg::parser! {
             specific_operator(";;") { Some(ast::UnexpandedArithmeticExpr { value: String::new() }) }
 
         rule arithmetic_for_body() -> ast::DoGroupCommand =
-            sequential_sep()? body:do_group() { body } /
-            body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
+            sequential_sep()? body:(
+                do_group() /
+                body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
+            ) { body }
 
         rule extended_test_command() -> ast::ExtendedTestExprCommand =
             s:specific_word("[[") linebreak() expr:extended_test_expression() e:specific_word("]]") {
