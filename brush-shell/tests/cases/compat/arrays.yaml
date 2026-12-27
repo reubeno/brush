@@ -501,6 +501,19 @@ cases:
       m=([c d]=2); declare -p m
       echo [[; m=([e f]=3); declare -p m
 
+  - name: "Compound assignment with a blank in a key, after a [[ that isn't a command"
+    stdin: |
+      declare -A m
+      echo [[ x
+      m=([a b]=1); declare -p m
+      echo [[ && m=([c d]=2); declare -p m
+      echo \
+      [[ && m=([e f]=3); declare -p m
+      cat <<[[
+      x
+      [[
+      m=([g h]=4); declare -p m
+
   - name: "Compound assignment with an unclosed bracket at the start of an element"
     stdin: |
       try() { (eval "$1" && echo "accepted: $1") 2>/dev/null || echo "rejected: $1"; }

@@ -16,7 +16,7 @@ use crate::ParserOptions;
 use crate::SourceSpan;
 use crate::ast;
 use crate::error;
-use crate::tokenizer::{self, TokenizerError};
+use crate::tokenizer;
 
 /// Encapsulates a `WordPiece` together with its position in the string it came from.
 #[derive(Clone, Debug)]
@@ -748,7 +748,7 @@ pub(crate) fn parse_compound_assignment_value(
     options: &ParserOptions,
 ) -> Option<Vec<(Option<ast::Word>, ast::Word)>> {
     let elements = crate::parser::parse_compound_assignment_value(value, options)?;
-    parse_array_elements(elements.iter(), options).ok()
+    Some(parse_array_elements(elements.iter(), options))
 }
 
 /// Parses an array assignment from a given word and its array elements.
@@ -768,10 +768,7 @@ pub(crate) fn parse_array_assignment(
 
     Ok(ast::Assignment {
         name: assignment_name,
-        value: ast::AssignmentValue::Array(parse_array_elements(
-            elements.iter().copied(),
-            options,
-        )?),
+        value: ast::AssignmentValue::Array(parse_array_elements(elements.iter().copied(), options)),
         append,
         loc: SourceSpan::default(),
     })
@@ -821,13 +818,12 @@ fn zero_padded_width(start: &str, end: &str) -> Option<usize> {
 fn parse_array_elements<'a>(
     elements: impl IntoIterator<Item = &'a String>,
     options: &ParserOptions,
-) -> Result<Vec<(Option<ast::Word>, ast::Word)>, &'static str> {
+) -> Vec<(Option<ast::Word>, ast::Word)> {
     elements
         .into_iter()
         .map(|element| {
-            let (key, value) = split_array_element(element, options)
-                .map_err(|_| "invalid array element in literal")?;
-            Ok((key.map(ast::Word::new), ast::Word::new(value)))
+            let (key, value) = split_array_element(element, options);
+            (key.map(ast::Word::new), ast::Word::new(value))
         })
         .collect()
 }
@@ -837,7 +833,11 @@ fn parse_array_elements<'a>(
 ///
 /// As in bash, the key ends at the `]` that pairs with the opening `[`. If no `=` follows that
 /// `]`, then the whole element is a value; whether it's allowed to lack a key depends on what
-/// kind of array it's assigned to. If nothing pairs with the `[`, it's an error.
+/// kind of array it's assigned to.
+///
+/// Nor is there a key if nothing pairs with the `[`. The tokenizer reports that itself where it
+/// knows that it's reading a compound assignment. Where it doesn't (see its `CommandPosition`), it
+/// ends the word at a blank in the key, and that must not fail the whole script.
 ///
 /// # Arguments
 ///
@@ -846,17 +846,18 @@ fn parse_array_elements<'a>(
 fn split_array_element<'a>(
     element: &'a str,
     options: &ParserOptions,
-) -> Result<(Option<&'a str>, &'a str), TokenizerError> {
+) -> (Option<&'a str>, &'a str) {
     let Some(subscript) = element.strip_prefix('[') else {
-        return Ok((None, element));
+        return (None, element);
     };
 
-    let key = tokenizer::subscript_body(subscript, &options.tokenizer_options())?;
-    let value = subscript
-        .strip_prefix(key)
-        .and_then(|rest| rest.strip_prefix("]="));
-
-    Ok(value.map_or((None, element), |value| (Some(key), value)))
+    tokenizer::subscript_body(subscript, &options.tokenizer_options())
+        .ok()
+        .and_then(|key| {
+            let value = subscript.strip_prefix(key)?.strip_prefix("]=")?;
+            Some((Some(key), value))
+        })
+        .unwrap_or((None, element))
 }
 
 peg::parser! {
@@ -2248,15 +2249,15 @@ mod tests {
             (r"\[k]=v", (None, r"\[k]=v")),
             ("[k]", (None, "[k]")),
             ("[a]b]=v", (None, "[a]b]=v")),
+            ("[a[]=v", (None, "[a[]=v")),
+            ("[a", (None, "[a")),
         ] {
-            assert_matches!(split(element), Ok(parts) if parts == expected, "for {element:?}");
+            assert_eq!(split(element), expected, "for {element:?}");
         }
-
-        assert_matches!(split("[a[]=v"), Err(TokenizerError::UnterminatedSubscript));
 
         // Pairing brackets doesn't recurse for each of them.
         let key = std::format!("{}1{}", "[".repeat(15_000), "]".repeat(15_000));
-        assert_matches!(split(&std::format!("[{key}]=v")), Ok(parts) if parts == (Some(&key), "v"));
+        assert_eq!(split(&std::format!("[{key}]=v")), (Some(key.as_str()), "v"));
     }
 
     #[test]
