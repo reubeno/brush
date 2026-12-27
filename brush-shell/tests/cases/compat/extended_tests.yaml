@@ -411,6 +411,20 @@ cases:
       [[ -v scalar[1] ]] || echo "11. And only element 0"
       [[ -v unset_name[0] ]] || echo "12. Unset variable"
 
+      # A quoted operand reaches -v with the subscript still to be expanded.
+      key=key
+      [[ -v 'assoc[$key]' ]] && echo "13. Associative key from a variable"
+      [[ -v 'assoc["key"]' ]] && echo "14. Quoted associative key"
+      i=1
+      [[ -v 'indexed[$i]' ]] && echo "15. Index from a variable"
+      test -v 'indexed[$i]' && echo "16. test -v expands it too"
+
+      declare -A empty_assoc
+      [[ -v 'empty_assoc[1/0]' ]] || echo "17. A key is not arithmetic"
+
+      created=()
+      [[ -v 'created[created[0]=0]' ]] && echo "18. The subscript runs first"
+
   - name: "Variables in extended tests"
     stdin: |
       var=10
