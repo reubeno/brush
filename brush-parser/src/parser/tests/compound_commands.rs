@@ -220,6 +220,30 @@ fn parse_for_no_in() -> Result<()> {
 }
 
 #[test]
+fn parse_for_with_empty_list() {
+    // Without an `in`, the loop is over the positional parameters; with one, it's over the words
+    // after it, even if there are none.
+    let peg = &super::parser_configs()[0];
+    for (head, expected_listing) in [
+        ("for x in; ", "for x in ;"),
+        ("for x in\n", "for x in ;"),
+        ("for x\nin; ", "for x in ;"),
+        ("for x; ", "for x in \"$@\";"),
+        ("for x\n", "for x in \"$@\";"),
+    ] {
+        for body in ["do echo $x; done", "{ echo $x; }"] {
+            let input = std::format!("{head}{body}");
+            let listing = super::parse_with_config(&input, peg).unwrap().to_string();
+            assert_eq!(
+                listing.lines().next(),
+                Some(expected_listing),
+                "for {input:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parse_for_with_body_in_braces() {
     // The body in braces parses to the same as one between `do` and `done`.
     let peg = &super::parser_configs()[0];

@@ -187,11 +187,11 @@ peg::parser! {
             }
 
         rule for_clause() -> ast::ForClauseCommand =
-            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:for_body() {
+            s:specific_word("for") n:name() linebreak() _in() w:wordlist() sequential_sep() d:for_body() {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
-                ast::ForClauseCommand { variable_name: n.to_owned(), values: w, body: d, loc }
+                ast::ForClauseCommand { variable_name: n.to_owned(), values: Some(w), body: d, loc }
             } /
             s:specific_word("for") n:name() d:(sequential_sep() d:for_body() { d } / d:do_group() { d }) {
                 let start = s.location();
@@ -346,7 +346,7 @@ peg::parser! {
             specific_word("in") { }
 
         rule wordlist() -> Vec<ast::Word> =
-            (w:word() { ast::Word::from(w) })+
+            (w:word() { ast::Word::from(w) })*
 
         pub(crate) rule case_clause() -> ast::CaseClauseCommand =
             start:specific_word("case") w:word() linebreak() _in() linebreak() cases:case_item()* end:specific_word("esac") {
