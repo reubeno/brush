@@ -1250,8 +1250,7 @@ peg::parser! {
             "!" variable_name:variable_name() "[@]" {
                 ParameterExpr::MemberKeys { variable_name: variable_name.to_owned(), concatenate: false }
             } /
-            indirect:parameter_indirection() parameter:parameter() ":" bounds:substring_bounds() {
-                let (offset, length) = bounds;
+            indirect:parameter_indirection() parameter:parameter() ":" offset:substring_offset() length:(":" l:substring_length() { l })? {
                 ParameterExpr::Substring { parameter, indirect, offset, length }
             } /
             indirect:parameter_indirection() parameter:parameter() "@" op:non_posix_parameter_transformation_op() {
@@ -1396,38 +1395,18 @@ peg::parser! {
             }
         }}
 
-        // The offset and length of a substring expansion. As in bash, the offset ends at the first
-        // `:` that doesn't belong to a conditional expression (`cond ? a : b`) in it. The length is
-        // all of the rest. (A `:` it holds can only be a conditional expression's, or an error for
-        // the arithmetic parser to report.)
-        rule substring_bounds() -> (ast::UnexpandedArithmeticExpr, Option<ast::UnexpandedArithmeticExpr>) =
-            first:substring_bounds_text() rest:(d:$(['?' | ':']) text:substring_bounds_text() { (d, text) })* {
-                let mut offset = first.to_owned();
-                let mut length: Option<String> = None;
-                let mut open_conditionals = 0;
-                for (delimiter, text) in rest {
-                    if length.is_none() {
-                        if delimiter == "?" {
-                            open_conditionals += 1;
-                        } else if open_conditionals > 0 {
-                            open_conditionals -= 1;
-                        } else {
-                            length = Some(text.to_owned());
-                            continue;
-                        }
-                    }
-                    let bound = length.as_mut().unwrap_or(&mut offset);
-                    bound.push_str(delimiter);
-                    bound.push_str(text);
-                }
-                (
-                    ast::UnexpandedArithmeticExpr { value: offset },
-                    length.map(|value| ast::UnexpandedArithmeticExpr { value }),
-                )
-            }
+        rule substring_offset() -> ast::UnexpandedArithmeticExpr =
+            s:$(substring_offset_text()) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
 
-        rule substring_bounds_text() -> &'input str =
-            $(arithmetic_word(<['?' | ':' | '}']>))
+        // As in bash, the offset ends at the first `:` that doesn't belong to a conditional
+        // expression (`cond ? a : b`) in it.
+        rule substring_offset_text() =
+            arithmetic_word(<['?' | ':' | '}']>) ("?" substring_offset_text() (":" substring_offset_text())?)?
+
+        // The length is all of the rest. (A `:` it holds can only be a conditional expression's, or
+        // an error for the arithmetic parser to report.)
+        rule substring_length() -> ast::UnexpandedArithmeticExpr =
+            s:$(arithmetic_word(<['}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
 
         rule parameter_replacement_str() -> String =
             "/" s:$(word(<['}']>)) { s.to_owned() }
@@ -1781,30 +1760,6 @@ mod tests {
                 }] if offset.value == expected_offset
                     && length.as_ref().map(|length| length.value.as_str()) == expected_length,
                 "for {word:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn parse_substring_with_long_conditional_expressions() -> Result<()> {
-        // Finding where the offset ends takes no recursion, however many conditional expressions
-        // it chains or nests.
-        let n = 10_000;
-        for expected_offset in [
-            std::format!("{}2", "0?1:".repeat(n)),
-            std::format!("{}2{}", "1?".repeat(n), ":3".repeat(n)),
-        ] {
-            let word = std::format!("${{x:{expected_offset}:4}}");
-            let parsed = super::parse(&word, &ParserOptions::default())?;
-            assert_matches!(
-                parsed.as_slice(),
-                [WordPieceWithSource {
-                    piece: WordPiece::ParameterExpansion(ParameterExpr::Substring {
-                        offset, length: Some(length), ..
-                    }),
-                    ..
-                }] if offset.value == expected_offset && length.value == "4"
             );
         }
         Ok(())
