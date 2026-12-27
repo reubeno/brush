@@ -390,6 +390,14 @@ cases:
       echo "after an error: $?"
       echo $[ 16#ff + $#0 ]
 
+  - name: "A # inside an arithmetic expansion doesn't start a comment"
+    known_failure: true # TODO(tokenizer): brush drops the rest of the line, and prints 4
+    ignore_stderr: true # error wording differs
+    stdin: |
+      echo $((1 #2
+      + 3))
+      echo "after an error: $?"
+
   - name: "Double quotes inside legacy arithmetic expansion in double quotes"
     known_failure: true # TODO(tokenizer): in double quotes, bash doesn't nest quotes inside '$[...]', so the '$[' is left unclosed (a bad substitution); brush expands it
     ignore_stderr: true # error wording differs
@@ -551,6 +559,13 @@ cases:
     stdin: |
       declare -A m=([x]=1 [y]=2)
       echo $((m[x] + m[y]))
+
+  - name: "An arithmetic error inside eval abandons the commands after it"
+    known_failure: true # TODO(arithmetic): brush goes on with the command after the eval
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ( eval 'echo $((1 +))'; echo "after the eval" )
+      echo "status: $?"
 
   - name: "Array subscripts nested in one another"
     stdin: |
