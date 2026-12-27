@@ -433,6 +433,48 @@ cases:
       f() { for (( i = 0; i < 2; i++ )); do :; done; }
       declare -f f
 
+  - name: "Displaying a function with tabs in arithmetic text"
+    known_failure: true # TODO(parser): each run of blanks becomes one space
+    stdin: |
+      eval $'f() { ((\tx\t+\t\t1\t)); for ((\ti\t=\t0;\ti<2\t;i++\t)); do :; done; }'
+      declare -f f
+
+  - name: "Displaying a function with blanks around the parts of an arithmetic for loop"
+    known_failure: true # TODO(parser): only the blanks before a part should be dropped
+    stdin: |
+      f() { for ((  i  =  0  ;  ( i  <  2 )  ;  i++  )); do :; done; }
+      declare -f f
+
+  - name: "Displaying a function with empty parts in an arithmetic for loop"
+    known_failure: true # TODO(parser): bash writes a 1 for each
+    stdin: |
+      f() { for ((;;)); do :; done; for ((  ; ;  )); do :; done; for ((i=0;;i++)); do :; done; }
+      declare -f f
+
+  - name: "Displaying a function with line continuations in arithmetic text"
+    known_failure: true # TODO(parser): the blanks next to them become one
+    stdin: |
+      f() { (( \
+        x  \
+        + 1 )); }
+      declare -f f
+
+  - name: "Displaying a function with an arithmetic command on several lines"
+    known_failure: true # TODO(parser): brush-parser's Display indents the lines after the first
+    stdin: |
+      f() { ((
+        x +
+          1
+      )); }
+      declare -f f
+
+  - name: "Displaying a function with a command substitution in arithmetic text"
+    known_failure: true # TODO(parser): bash writes the command anew, as `$(echo 1)`
+    min_oracle_version: 5.3
+    stdin: |
+      f() { ((x + $(  echo   1  ))); }
+      declare -f f
+
   - name: "Displaying a function whose compound commands have redirections"
     known_failure: true # brush-parser's Display puts no space between a compound command and its
                         # redirections (`fi2>& 1`, which doesn't parse again; `}2> /dev/null`), and

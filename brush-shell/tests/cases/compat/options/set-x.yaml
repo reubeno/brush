@@ -255,3 +255,24 @@ cases:
     stdin: |
       set -x
       [[ x == a,b ]]
+
+  - name: "Arithmetic commands are traced as written, once expanded"
+    known_failure: true # TODO(arithmetic): brush traces the parsed expression, without its parentheses
+    ignore_stderr: true # error wording differs
+    stdin: |
+      BASH_XTRACEFD=1
+      set -x
+      x=2
+      (( ( x+1 )*2,  $x ))
+      ((x>1?x:0))
+      (( ))
+      (( 1 + ))
+      for ((  i  =  0  ;  i  <  1  ;  i++  )); do :; done
+
+  - name: "Empty parts of an arithmetic for loop are traced as 1"
+    known_failure: true # TODO(arithmetic): brush traces a 0, and nothing for the condition
+    stdin: |
+      set -x
+      for ((;;)); do break; done
+      n=0
+      for ((  ;  ;  )); do ((n++)) && break; done

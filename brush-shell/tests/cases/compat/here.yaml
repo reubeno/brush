@@ -932,3 +932,17 @@ cases:
       cat <<EOF
       [$*] [${u:-$*}]
       EOF
+
+  - name: "Number before a redirection on a here doc's line"
+    known_failure: true # TODO(tokenizer): the 2 is taken as the redirection's fd, as though it touched the `>`
+    stdin: |
+      cat <<A; echo x 2 >out.txt; echo "[$(cat out.txt)]"
+      b
+      A
+
+  - name: "Blanks in a regex on a here doc's line"
+    known_failure: true # TODO(tokenizer): the blank in the regex is lost
+    stdin: |
+      cat <<A; [[ 'a b' =~ (a b) ]]; echo $?
+      b
+      A
