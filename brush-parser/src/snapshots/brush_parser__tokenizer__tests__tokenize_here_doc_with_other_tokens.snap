@@ -67,9 +67,9 @@ TokenizerResult(
     )),
     Operator("|", SourceSpan(
       start: SourcePosition(
-        byte_offset: 9,
+        byte_offset: 10,
         line: 1,
-        column: 10,
+        column: 11,
       ),
       end: SourcePosition(
         byte_offset: 11,
@@ -91,9 +91,9 @@ TokenizerResult(
     )),
     Word("-l", SourceSpan(
       start: SourcePosition(
-        byte_offset: 14,
+        byte_offset: 15,
         line: 1,
-        column: 15,
+        column: 16,
       ),
       end: SourcePosition(
         byte_offset: 17,

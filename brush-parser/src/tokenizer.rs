@@ -1548,13 +1548,15 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                     }
                 } else if include_space {
                     state.append_char(c);
-                } else {
-                    // Make sure we don't include this char in the token range.
-                    state.start_position.column += 1;
-                    state.start_position.byte_offset += c.len_utf8();
                 }
 
                 self.consume_char()?;
+
+                // Make sure we don't include this char in the next token's range. (That's also
+                // read here if the last one was held back for a here-document.)
+                if !state.started_token() {
+                    state.start_position = self.cross_state.cursor.clone();
+                }
             }
             //
             // N.B. Inside a parameter expansion, everything left belongs to the word, even
