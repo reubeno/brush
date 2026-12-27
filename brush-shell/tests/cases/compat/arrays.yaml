@@ -527,6 +527,56 @@ cases:
       m[$k]=v
       declare -p m
 
+  # What a subscript expands to is arithmetic, but it isn't expanded again.
+  - name: "A subscript's value isn't expanded again"
+    ignore_stderr: true
+    stdin: |
+      k='$(touch ran; echo 1)'
+      (a[$k]=x; echo "assigned"); echo "status: $?"
+      (a=(p q); a["1+$k"]+=x; echo "appended"); echo "status: $?"
+      (a[$k]=x true)
+      [[ -e ran ]] && echo "the value was run"
+
+  - name: "Text in a subscript isn't expanded a second time"
+    ignore_stderr: true
+    stdin: |
+      i=3
+      (a['$i']=x; declare -p a); echo "status: $?"
+      (a[\$i]=x; declare -p a); echo "status: $?"
+      for v in '$i' '${i}' '$((i))' '"1"' '\1'; do
+        (a[$v]=x; declare -p a); echo "$v: $?"
+      done
+
+  - name: "Subscript is expanded once, then evaluated"
+    stdin: |
+      b=(1 2)
+      v='b[1]+1'
+      a[$v]=x
+      a["${b[$((0+1))]}"]+=y
+      a[$(echo ran >>log; echo "b[0]")]=z
+      declare -p a
+      cat log
+
+  # Within what it expanded to, bash does expand the subscripts of arrays, wherever it evaluates
+  # arithmetic.
+  - name: "A nested subscript in a value is expanded in an assignment's subscript"
+    known_failure: true # Not expanded, on purpose: see "A subscript's value isn't expanded again"
+    ignore_stderr: true
+    stdin: |
+      b=(1 2 3 4)
+      i=3
+      v='b[$i]'
+      a[$v]=x; declare -p a
+
+  - name: "A nested subscript in a value is expanded in an arithmetic expansion"
+    known_failure: true # TODO(arithmetic): an array's subscript isn't expanded when a value is evaluated
+    ignore_stderr: true
+    stdin: |
+      b=(1 2 3 4)
+      i=3
+      v='b[$i]'
+      echo "$((v))"
+
   #
   # An empty subscript in a parameter reference is rejected while the word is parsed, before any
   # array is consulted.
