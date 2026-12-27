@@ -1219,3 +1219,31 @@ async fn completion_filter_is_interpreted_when_completing() -> Result<()> {
 
     Ok(())
 }
+
+/// Completing a word performs no command substitution nested in it, whether by default or
+/// through a completion function that hands the word to `compgen`.
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_command_substitution_is_not_performed_when_completing() -> Result<()> {
+    let mut test_shell = TestShell::new().await?;
+    test_shell.temp_dir.child("vfile").touch()?;
+
+    test_shell
+        .run("a=(v); _f() { COMPREPLY=($(compgen -f -- \"$2\")); }; complete -F _f cmd")
+        .await?;
+
+    for line in [
+        r#"cat "${a[$(echo >ran)]}"#,
+        "cat ${a[`echo>ran`]}/",
+        r#"cmd "${a[$(echo >ran)]}"#,
+        r#"cmd "$(( $(echo >ran) ))"#,
+    ] {
+        test_shell.complete_end_of_line(line).await?;
+        assert!(!test_shell.temp_dir.child("ran").exists(), "{line}");
+    }
+
+    // The same word without a substitution does expand.
+    let candidates = test_shell.complete_end_of_line(r#"cat "${a[0]}"#).await?;
+    assert_eq!(candidates, ["vfile"]);
+
+    Ok(())
+}

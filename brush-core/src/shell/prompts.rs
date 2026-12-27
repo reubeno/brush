@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::{Shell, error, extensions, prompt};
+use crate::{Shell, error, expansion, extensions, prompt};
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Returns the default prompt string for the shell.
@@ -63,7 +63,13 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         // Expand it. We must own the spec here: it borrows `self` (via the
         // returned `Cow`), and `expand_prompt` needs `&mut self`.
         let prompt_spec = prompt_spec.into_owned();
-        let result = prompt::expand_prompt(self, params, &prompt_spec).await;
+        let result = prompt::expand_prompt(
+            self,
+            params,
+            &prompt_spec,
+            &expansion::ExpanderOptions::default(),
+        )
+        .await;
 
         self.restore_command_status(saved_status);
 

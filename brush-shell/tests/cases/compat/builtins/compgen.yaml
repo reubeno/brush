@@ -161,6 +161,11 @@ cases:
       echo "[question mark glob should be literal]"
       compgen -W '?.log' | sort
 
+  - name: "compgen -W performs command substitutions, nested ones too"
+    stdin: |
+      s=xyz p='$(echo prompt)'
+      compgen -W '$(echo plain) $((1 + $(echo 2))) ${s:$(echo 1)} ${p@P}'
+
   - name: "compgen -W with unsorted values"
     stdin: |
       compgen -W 'c b d a'
@@ -224,6 +229,73 @@ cases:
       echo "[0]"
       for p in $(compgen -f '\$HOME/'); do
         echo ${p//$HOME/HOME}
+      done
+
+  - name: "compgen -f with a nested command substitution in arithmetic"
+    stdin: |
+      touch 0file
+      complete_word() {
+        : >ran
+        compgen -f -- "$1" >/dev/null
+        [[ -s ran ]] && echo "$1: ran a command" || echo "$1: ran nothing"
+      }
+
+      complete_word '$(( $(echo 0 >>ran) ))'
+      complete_word '$[ `echo 0 >>ran` ]'
+      complete_word '${unset:-$(( $(echo 0 >>ran) ))}'
+
+  - name: "compgen -f with a nested command substitution in a subscript or an offset"
+    stdin: |
+      touch vfile
+      a=(v) s=vfile ref='a[$(echo 0 >>ran)]'
+      complete_word() {
+        : >ran
+        compgen -f -- "$1" >/dev/null
+        [[ -s ran ]] && echo "$1: ran a command" || echo "$1: ran nothing"
+      }
+
+      complete_word '${a[$(echo 0 >>ran)]}'
+      complete_word '${a[$(echo 0 >>ran)]:=v}'
+      complete_word '${s:$(echo 0 >>ran)}'
+      complete_word '${s:0:$(echo 1; echo 0 >>ran)}'
+      complete_word '${!ref}'
+
+  - name: "compgen -f with a nested command substitution in a prompt string"
+    stdin: |
+      touch file
+      p='$(echo 0 >>ran)' q='$(( $(echo 0 >>ran) ))'
+      complete_word() {
+        : >ran
+        compgen -f -- "$1" >/dev/null
+        [[ -s ran ]] && echo "$1: ran a command" || echo "$1: ran nothing"
+      }
+
+      exec 2>&1
+      complete_word '${p@P}'
+      complete_word '${q@P}'
+
+  - name: "compgen file and directory options with a nested command substitution"
+    stdin: |
+      touch 0file
+      mkdir 0dir
+
+      for flags in -d '-o default' '-o dirnames' '-o plusdirs'; do
+        : >ran
+        compgen $flags -- '$(( $(echo 0 >>ran) ))' >/dev/null
+        [[ -s ran ]] && echo "$flags: ran a command" || echo "$flags: ran nothing"
+      done
+
+  - name: "compgen -f with a command substitution takes the word as it is"
+    known_failure: true # TODO(completion): the command substitution is replaced with nothing
+    stdin: |
+      mkdir dir
+      touch file 0file '$(x)1' dir/inner
+      s=file a=(file)
+
+      for word in '$(x)' './$(x)' '`x`' 'fi$(x)' 'dir/../$(x)' '${s#$(x)}' '$(x)dir/in' \
+        '$(( $(x) ))' '${a[$(x)]}' '${s:$(x)}'; do
+        compgen -f -- "$word"
+        echo "$word: rc=$?"
       done
 
   - name: "compgen with interesting hyphens"

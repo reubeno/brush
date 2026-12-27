@@ -16,3 +16,21 @@ cases:
     stdin: |
       [[ $(compgen -W "\$\$\$'k'") == "$$k" ]] && echo PIDk
     expected_stdout: "PIDk\n"
+
+  - name: "compgen -f with a nested command substitution before a slash"
+    # Deliberately unlike bash, which performs a substitution nested in the directory part of the
+    # word. Brush performs none in the word to complete.
+    test_files:
+      - path: "0/file"
+        contents: ""
+      - path: "v/file"
+        contents: ""
+    stdin: |
+      a=(v) p='$(echo v; echo 0 >>ran)'
+
+      for word in '$(( $(echo 0 >>ran) ))/f' '${a[$(echo 0 >>ran)]}/f' '${p@P}/f'; do
+        compgen -f -- "$word" >/dev/null
+        [[ -e ran ]] && echo "$word: ran a command"
+      done
+      compgen -f -- '$((0))/f'
+    expected_stdout: "0/file\n"
