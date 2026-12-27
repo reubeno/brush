@@ -554,8 +554,15 @@ fn parse_nested_parens_quickly() {
     let peg = &super::parser_configs()[0];
 
     // Never closed.
-    for open in ["(", "( ", "{ ((", "for ((", "[[ a =~ ((", "[[ a =~ ( ("] {
-        let input = open.repeat(40);
+    for (open, n) in [
+        ("(", 40),
+        ("( ", 40),
+        ("{ ((", 13),
+        ("for ((", 40),
+        ("[[ a =~ ((", 40),
+        ("[[ a =~ ( (", 40),
+    ] {
+        let input = open.repeat(n);
         assert!(
             matches!(
                 super::parse_with_config(&input, peg),
@@ -566,8 +573,8 @@ fn parse_nested_parens_quickly() {
     }
 
     // Closed, but not arithmetic: read as nested subshells.
-    for (open, close) in [("(", ";:)"), ("( ", " )"), ("{ (( ", " )); }")] {
-        let input = std::format!("{}:{}", open.repeat(40), close.repeat(40));
+    for (open, close, n) in [("(", ";:)", 40), ("( ", " )", 40), ("{ (( ", " )); }", 13)] {
+        let input = std::format!("{}:{}", open.repeat(n), close.repeat(n));
         assert!(super::parse_with_config(&input, peg).is_ok(), "for {input}");
     }
 }

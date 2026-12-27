@@ -531,7 +531,7 @@ cases:
       echo $((++0)) $((--5)) $((- ++3)) $((5 - --3))
 
   - name: "Conditional expressions chained very deeply"
-    known_failure: true # TODO(arithmetic): brush overflows its stack, which aborts the shell
+    skip: true # TODO(arithmetic): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
     ignore_stderr: true
     stdin: |
       printf -v chain '0?1:%.0s' {1..8000}

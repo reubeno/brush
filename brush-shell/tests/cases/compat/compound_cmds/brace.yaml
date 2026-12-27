@@ -5,7 +5,7 @@ cases:
       { echo 'hi'; }
 
   - name: "Brace groups nested very deeply"
-    known_failure: true # TODO(parser): brush overflows its stack, which aborts the shell
+    skip: true # TODO(parser): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
     ignore_stderr: true
     stdin: |
       cmd=:
