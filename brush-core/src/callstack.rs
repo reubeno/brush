@@ -664,6 +664,32 @@ impl CallStack {
         self.frames.is_empty()
     }
 
+    /// Returns the line from which the frame at the given index was called, or
+    /// `None` if there is no older frame or if the line is not known.
+    ///
+    /// An eval frame gives the line of a call in its text. For a call in a trap
+    /// handler, this is the line of the command that ran the trap.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - The index of the called frame; 0 is the most recent frame.
+    pub fn call_site_line(&self, index: usize) -> Option<usize> {
+        let mut line = None;
+
+        for frame in self.iter().skip(index.saturating_add(1)) {
+            match &frame.frame_type {
+                FrameType::TrapHandler(_) => line = None,
+                FrameType::Eval => line = line.or_else(|| frame.current_line()),
+                FrameType::Script(_)
+                | FrameType::Function(_)
+                | FrameType::CommandString
+                | FrameType::InteractiveSession => return line.or_else(|| frame.current_line()),
+            }
+        }
+
+        line
+    }
+
     /// Returns an iterator over the call frames, starting from the most
     /// recent.
     pub fn iter(&self) -> impl Iterator<Item = &Frame> {
@@ -830,5 +856,59 @@ mod tests {
 
         stack.pop();
         assert_eq!(stack.current_frame().unwrap().current_line(), Some(3));
+    }
+
+    fn set_current_line(stack: &mut CallStack, line: usize) {
+        stack.set_current_pos(Some(Arc::new(crate::SourcePosition {
+            byte_offset: 0,
+            line,
+            column: 1,
+        })));
+    }
+
+    fn push_script_at_line(stack: &mut CallStack, line: usize) {
+        stack.push_script(
+            ScriptCallType::Source,
+            &SourceInfo::from(PathBuf::from("script.sh")),
+            vec![],
+        );
+        set_current_line(stack, line);
+    }
+
+    #[test]
+    fn test_call_site_line_without_caller() {
+        let mut stack = CallStack::new();
+        assert_eq!(stack.call_site_line(0), None);
+
+        push_script_at_line(&mut stack, 3);
+        assert_eq!(stack.call_site_line(0), None);
+    }
+
+    #[test]
+    fn test_call_site_line_uses_innermost_eval() {
+        let mut stack = CallStack::new();
+        push_script_at_line(&mut stack, 3);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        push_script_at_line(&mut stack, 1);
+
+        assert_eq!(stack.call_site_line(0), Some(5));
+    }
+
+    #[test]
+    fn test_call_site_line_ignores_frames_inside_trap() {
+        let mut stack = CallStack::new();
+        push_script_at_line(&mut stack, 3);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        stack.push_trap_handler(traps::TrapSignal::Err, None);
+        set_current_line(&mut stack, 20);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        push_script_at_line(&mut stack, 1);
+
+        assert_eq!(stack.call_site_line(0), Some(4));
     }
 }
