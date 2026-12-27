@@ -14,24 +14,11 @@ Before investigating or implementing, also read the canonical
 [independent-implementation and provenance policy](../CONTRIBUTING.md#independent-implementation-and-provenance)
 required by `AGENTS.md`. Apply it to delegated agents and their tools.
 
-## Code Review Checklist
+## Code Review
 
-When reviewing PRs, verify:
-
-- [ ] **Documentation**: All exported APIs have rustdoc comments (missing docs = CI failure)
-- [ ] **Forbidden patterns**: No `panic`, `unwrap_in_result`, `expect_used`, or `todo` (all denied by clippy)
-- [ ] **Error handling**: Uses `thiserror` for crate errors; `anyhow` only in tests
-- [ ] **Logging**: Uses `tracing::debug!(target: trace_categories::CATEGORY, "msg")` pattern
-- [ ] **Testing**: Compatibility fixes include YAML test cases in `brush-shell/tests/cases/`
-- [ ] **Testing**: Builtin changes have tests in `brush-shell/tests/cases/builtin/`
-- [ ] **Testing**: Unit tests expected for new public APIs (when feasible) (see AGENTS.md section 2)
-- [ ] **Platform code**: Platform-specific code is in `brush-core/src/sys/` modules
-- [ ] **Breaking changes**: Public API changes are clearly highlighted and documented
-- [ ] **Builder pattern**: Configuration uses builder pattern (see `Shell::builder()`)
-- [ ] **Code quality**: Passes `cargo fmt --check` and `cargo clippy` without warnings
-- [ ] **Commit format**: Follows [Conventional Commits](https://www.conventionalcommits.org/) (feat:, fix:, docs:, test:)
-- [ ] **Dependencies**: No unnecessary cloning (use references when possible)
-- [ ] **Cross-platform**: Uses appropriate `cfg(unix)`, `cfg(windows)`, `cfg(target_family = "wasm")`
+When reviewing a pull request, follow the
+[brush-code-review skill](../.agents/skills/brush-code-review/SKILL.md). It is the review
+checklist for this repository, for Copilot and other agents alike.
 
 ## Workspace Structure
 
@@ -322,7 +309,7 @@ GitHub Actions runs these checks (from `.github/workflows/`):
 ### Adding/Modifying Builtins
 1. Edit files in `brush-builtins/src/`
 2. Register in `brush-builtins/src/factory.rs`
-3. Add test cases in `brush-shell/tests/cases/builtin/`
+3. Add test cases in `brush-shell/tests/cases/compat/builtins/`
 
 ### Parser Changes
 1. Modify `brush-parser/src/`
