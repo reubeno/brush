@@ -222,3 +222,33 @@ cases:
     incompatible_platforms: ["macos"] # no /dev/full
     stdin: |
       { cd --help >/dev/full; echo "rc=$?"; } 2>&1
+
+  - name: "cd searches CDPATH"
+    stdin: |
+      top=$PWD
+      mkdir -p base/target base/sub/deep base/both here/both here/local
+      try() {
+        cd "$top/here"
+        cd "$1" >"$top/out"
+        echo "$1: status=$? pwd=${PWD#"$top"}"
+        sed "s|^$top|printed: |" "$top/out"
+      }
+
+      CDPATH="$top/base"
+      try target
+      try sub/deep
+      try local
+      try ./both
+
+      # An empty entry is the current directory, and nothing is printed for it.
+      CDPATH=":$top/base"
+      try both
+
+      CDPATH=.
+      try local
+
+      CDPATH="/nonexistent:../base/"
+      try target
+
+      # It holds an absolute path, which differs between the two shells' runs.
+      rm "$top/out"

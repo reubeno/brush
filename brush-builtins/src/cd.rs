@@ -1,7 +1,7 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use brush_core::{ExecutionResult, builtins, error};
+use brush_core::{ExecutionResult, builtins, error, sys};
 
 /// Change the current shell working directory.
 #[derive(winnow_args::Args)]
@@ -55,6 +55,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
                     writeln!(context.stderr(), "OLDPWD not set")?;
                     return Ok(ExecutionResult::general_error());
                 }
+            } else if let Some(found) = find_in_cdpath(context.shell, target_dir) {
+                should_print = true;
+                found
             } else {
                 // TODO(cd): remove clone, and use temporary lifetime extension after rust 1.75
                 target_dir.clone()
@@ -91,9 +94,36 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
         // the directory change is successful, the absolute pathname of the new working
         // directory is written to the standard output.
         if should_print {
-            writeln!(context.stdout(), "{}", target_dir.display())?;
+            writeln!(
+                context.stdout(),
+                "{}",
+                context.shell.working_dir().display()
+            )?;
         }
 
         Ok(ExecutionResult::success())
     }
+}
+
+/// Looks for `target_dir` under the directories that `CDPATH` lists. Returns the directory to
+/// change to if a non-empty entry supplied it.
+fn find_in_cdpath(
+    shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
+    target_dir: &Path,
+) -> Option<PathBuf> {
+    // A name that is absolute, or that starts with `.` or `..`, isn't looked up.
+    if !matches!(target_dir.components().next(), Some(Component::Normal(_))) {
+        return None;
+    }
+
+    let cdpath = shell.env_str("CDPATH")?;
+    for entry in sys::fs::split_paths(cdpath.as_ref()) {
+        let candidate = shell.absolute_path(entry.join(target_dir));
+        if candidate.is_dir() {
+            // An empty entry stands for the current directory.
+            return (!entry.as_os_str().is_empty()).then_some(candidate);
+        }
+    }
+
+    None
 }
