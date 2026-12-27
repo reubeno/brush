@@ -872,6 +872,13 @@ cases:
       true
       echo "${var:$?:3}"
 
+  - name: "Substring with nothing after the colon"
+    known_failure: true # TODO(word): bash reports a bad substitution; brush takes the missing offset as 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      var="Hello, world!"
+      ( echo "[${var:}]" ); echo "status: $?"
+
   - name: "Substring with too many colons"
     ignore_stderr: true # error wording differs
     stdin: |

@@ -525,6 +525,33 @@ cases:
       (( 1 + )) || echo "or-ran"
       let "1 +"; echo "rc=$?"
 
+  - name: "Doubled signs before a number"
+    known_failure: true # TODO(arithmetic): with no variable to increment or decrement, bash takes these as two unary operators; brush reports an error
+    stdin: |
+      echo $((++0)) $((--5)) $((- ++3)) $((5 - --3))
+
+  - name: "Conditional expressions chained very deeply"
+    known_failure: true # TODO(arithmetic): brush overflows its stack, which aborts the shell
+    ignore_stderr: true
+    stdin: |
+      printf -v chain '0?1:%.0s' {1..8000}
+      eval "echo \$((${chain}2))"
+      echo "status: $?"
+
+  - name: "A subscript with a side effect is evaluated once"
+    known_failure: true # TODO(arithmetic): brush evaluates the subscript to read the element, and again to write it
+    stdin: |
+      a=(1 2 3); i=0
+      echo $((a[i++]++)) $i "${a[@]}"
+      a=(1 2 3); i=0
+      echo $((a[i++] += 5)) $i "${a[@]}"
+
+  - name: "Associative array elements in arithmetic"
+    known_failure: true # TODO(arithmetic): brush evaluates the key as an arithmetic expression
+    stdin: |
+      declare -A m=([x]=1 [y]=2)
+      echo $((m[x] + m[y]))
+
   - name: "Array subscripts nested in one another"
     stdin: |
       a=(1 2 3 0)

@@ -63,3 +63,12 @@ cases:
     ignore_stderr: true # error wording differs
     stdin: |
       ( (echo ;;
+
+  - name: "Subshells nested very deeply"
+    known_failure: true # TODO(parser): brush overflows its stack, which aborts the shell
+    ignore_stderr: true
+    stdin: |
+      cmd=:
+      for ((i = 0; i < 2000; i++)); do cmd="( $cmd )"; done
+      eval "$cmd"
+      echo "status: $?"
