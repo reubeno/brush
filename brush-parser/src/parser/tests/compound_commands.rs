@@ -371,3 +371,21 @@ fn parse_arith_and_non_arith_parens() -> Result<()> {
     });
     Ok(())
 }
+
+#[test]
+fn case_end_before_subshell_close() -> Result<()> {
+    for input in [
+        "(case x in esac)",
+        "(case x in x) :;; esac)",
+        "(case x in (x) :;; esac)",
+        "(case x in x) :; esac)",
+        "(case x in (esac) :;; esac)",
+        "(case x in 'esac') :;; esac)",
+        "(case x in x|esac) :;; esac)",
+        "(case x in x) (case y in y) :;; esac);; esac)",
+    ] {
+        test_with_snapshot(input)?;
+    }
+    anyhow::ensure!(test_with_snapshot("case x in esac) :;; esac").is_err());
+    Ok(())
+}

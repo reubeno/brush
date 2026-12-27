@@ -301,12 +301,10 @@ cases:
       echo "rc=$? x=$x"
 
   - name: "Case statement with unparenthesized pattern in command substitution"
-    known_failure: true # TODO(tokenizer): #1052: the ')' ending a case pattern is taken as closing the '$('
     stdin: |
       echo "$(case x in x) echo matched;; esac)"
 
   - name: "Case statement with unparenthesized pattern in command substitution in here doc"
-    known_failure: true # TODO(tokenizer): #1052: the ')' ending a case pattern is taken as closing the '$('
     stdin: |
       cat <<EOF
       $(case x in x) echo matched;; esac)
@@ -408,3 +406,66 @@ cases:
       echo "rc=$?"
       x=${ echo hi; }
       echo "x=$x"
+
+  - name: "Case patterns in command substitution with nesting and trailing words"
+    stdin: |
+      for x in red green blue; do
+        answer=$(case "$x" in
+          red|pink) echo warm ;;
+          (green) case "$x" in g*) echo leaf;; esac ;;
+          *) echo "$(case $x in blue) echo sky;; esac)" ;;
+        esac)
+        printf '[%s]\n' "$answer"
+      done
+      echo "before$( (case a in a) echo one;; esac) )after"
+      echo "before$( (case b in (b) echo two;; esac) )after"
+
+  - name: "Case pattern boundaries with empty lists and fallthrough"
+    stdin: |
+      echo "$(case x in   esac)end"
+      echo "$(case case in case) echo first;& y) echo second;;& c*) echo third;; esac)"
+      echo "$(  case x in x) echo esac;; esac)"
+
+  - name: "Case keywords as data inside command substitutions"
+    stdin: |
+      echo "$(echo case x in)"
+      echo "$(items=(case x in); echo "${items[*]}")"
+      echo "$(cat <<EOF
+      case
+      EOF
+      echo in)"
+      case=1
+      in=2
+      echo "$((case + in + (3)))"
+
+  - name: "Case words after process substitution inside command substitution"
+    stdin: |
+      v=$(echo <(printf ok) case x in other)
+      # The descriptor path is specific to the shell.
+      echo "${v#* }"
+      v=$(echo <(echo <(:)) case x in other)
+      echo "${v#* }"
+      v=$(echo >(:) case x in other)
+      echo "${v#* }"
+      v=$(echo <(:) >/dev/null; case x in x) echo ok;; esac)
+      echo "$v"
+
+  - name: "Case after a timing prefix in command substitution"
+    ignore_stderr: true # Elapsed time varies.
+    stdin: |
+      v=$(time -p case x in x) echo ok;; esac); echo "$v"
+      echo "$(time case y in x) echo missed;; y) echo matched;; esac)"
+      echo "$(time -p echo case x in other)"
+
+  - name: "Case as a function body in command substitution"
+    stdin: |
+      v=$(function f case x in x) echo ok;; esac; f); echo "$v"
+      echo "$(function f() case y in x) echo missed;; *) echo matched;; esac; f)"
+      echo "$(f() case x in x) echo ok;; esac; f)"
+      echo "$(echo function f case x in other)"
+
+  - name: "Case in a function subshell inside command substitution"
+    stdin: |
+      v=$(function f ( case x in x) echo ok;; esac ); f); echo "$v"
+      echo "$(function f (case x in x) echo hit;; esac); f)"
+      echo "$(function f() (case y in x) echo no;; y) echo yes;; esac); f)"
