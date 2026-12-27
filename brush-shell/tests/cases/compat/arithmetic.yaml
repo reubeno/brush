@@ -552,6 +552,13 @@ cases:
       declare -A m=([x]=1 [y]=2)
       echo $((m[x] + m[y]))
 
+  - name: "An arithmetic error inside eval abandons the commands after it"
+    known_failure: true # TODO(arithmetic): brush goes on with the command after the eval
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ( eval 'echo $((1 +))'; echo "after the eval" )
+      echo "status: $?"
+
   - name: "Array subscripts nested in one another"
     stdin: |
       a=(1 2 3 0)

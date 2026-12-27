@@ -419,6 +419,20 @@ cases:
       d[(i+1)*2]=y
       declare -p d
 
+  - name: "Blanks in an assignment's subscript"
+    known_failure: true # TODO(tokenizer): a blank in the subscript ends the word, so brush runs `x[1` as a command
+    stdin: |
+      x[1 + 1]=5
+      declare -p x
+
+  - name: "Parentheses in a subscript that isn't assigned to"
+    known_failure: true # TODO(tokenizer): '(' inside the subscript is tokenized as an operator (see #1211 for assignments)
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # With no `=` after the subscript, this is the name of a command, which doesn't exist.
+      x[(a b)]
+      echo "status: $?"
+
   - name: "Compound assignment appends to an element with [key]+="
     known_failure: true # TODO(parser): an element's += isn't parsed, so the word is taken as a value
     stdin: |
