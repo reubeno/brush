@@ -428,6 +428,21 @@ cases:
       eval "$src"
       y=1 f
 
+  - name: "Displaying a function with esac as a case pattern"
+    stdin: |
+      f() {
+        case "$1" in
+          (esac) echo alone;;
+          (esac|b) echo first;;
+          c|esac) echo last;;
+          "esac") echo quoted;;
+          esac*) echo prefix;;
+        esac
+      }
+      declare -f f
+      eval "$(declare -f f)"
+      f esac; f b; f c; f esac1
+
   - name: "Displaying a function with case patterns"
     stdin: |
       f() {

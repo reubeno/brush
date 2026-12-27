@@ -946,6 +946,10 @@ impl SourceLocation for CaseItem {
 impl Display for CaseItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f)?;
+        // An `esac` here would end the `case` command, were it not for a parenthesis before it.
+        if self.patterns.first().is_some_and(|p| p.value == "esac") {
+            write!(f, "(")?;
+        }
         for (i, pattern) in self.patterns.iter().enumerate() {
             if i > 0 {
                 // Note the spaces, which the shell puts around the pattern separator.
