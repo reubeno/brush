@@ -197,7 +197,7 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 
 - Whenever changing public API shape, evaluate whether downstream users must
   change their code. Consult the
-  [breaking-api-change skill](.github/skills/breaking-api-change/SKILL.md) for that
+  [breaking-api-change skill](.agents/skills/breaking-api-change/SKILL.md) for that
   assessment and, when migration is required, use its authoring and validation
   workflow. Include migration guidance in the same contribution, following the
   [authoring policy](docs/reference/migrations.md#maintaining-guides).
