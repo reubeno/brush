@@ -477,6 +477,12 @@ cases:
       read -t abc x <<< "hello"
       echo "read: $?"
 
+  - name: "read into dynamically-expanded variable name"
+    stdin: |
+      v=RVAR
+      read ${v} <<< "line-content"
+      echo "RVAR=[$RVAR]"
+
   - name: "read preserves control bytes from nonterminal input"
     env:
       LC_ALL: C
