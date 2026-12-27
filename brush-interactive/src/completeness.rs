@@ -3,8 +3,6 @@
 //! Input backends read a line at a time and need to know when they have enough to hand
 //! over for execution.
 
-use brush_core::Shell;
-
 /// Returns whether the given accumulated input is an incomplete shell program, i.e.
 /// whether more input must be read before it can be executed.
 ///
@@ -15,8 +13,8 @@ use brush_core::Shell;
 /// # Arguments
 ///
 /// * `shell_ref` - The shell whose parsing options should be used.
-/// * `input` - The input accumulated so far.
-#[allow(dead_code)]
+/// * `input` - The lines accumulated so far, including the newline that ended the last one.
+#[allow(dead_code, reason = "the crate can be built without an input backend")]
 pub(crate) fn needs_more_input(
     shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
     input: &str,
@@ -26,167 +24,97 @@ pub(crate) fn needs_more_input(
         return false;
     };
 
-    needs_more_input_locked(&shell, input)
-}
-
-/// Returns whether more input is needed, given an already-acquired shell.
-#[allow(dead_code)]
-fn needs_more_input_locked(shell: &Shell<impl brush_core::ShellExtensions>, input: &str) -> bool {
     match shell.parse_string(input) {
-        // Mid-token: unclosed quotes, unterminated here documents, and the like.
-        Err(brush_parser::ParseError::Tokenizing { inner, position: _ })
-            if inner.is_incomplete() =>
-        {
-            true
-        }
-        // Ran out of tokens partway through a construct; more input may complete it.
-        Err(brush_parser::ParseError::ParsingAtEndOfInput) => true,
-        // A bad token at a specific position stays bad no matter what follows it.
-        Err(_) => false,
+        Err(err) => err.is_incomplete(),
         // Parsed cleanly. One catch: a trailing backslash-newline is a line
         // continuation, which the tokenizer drops silently at end of input. Ask again
         // with the newline removed; that leaves the input incomplete (e.g., an
         // unterminated escape, or a here-document body not yet ended) only if that
         // backslash was really escaping the newline.
-        Ok(_) => ends_with_line_continuation(shell, input),
+        Ok(_) => input
+            .strip_suffix('\n')
+            .filter(|line| line.ends_with('\\'))
+            .is_some_and(|line| {
+                shell
+                    .parse_string(line)
+                    .is_err_and(|err| err.is_incomplete())
+            }),
     }
-}
-
-/// Returns whether the given input ends with a backslash-newline acting as a line
-/// continuation.
-fn ends_with_line_continuation(
-    shell: &Shell<impl brush_core::ShellExtensions>,
-    input: &str,
-) -> bool {
-    let Some(truncated) = input.strip_suffix('\n') else {
-        return false;
-    };
-
-    // Keeps the extra parse off the common path.
-    if !truncated.ends_with('\\') {
-        return false;
-    }
-
-    matches!(
-        shell.parse_string(truncated),
-        Err(brush_parser::ParseError::Tokenizing { inner, position: _ }) if inner.is_incomplete()
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
-    async fn test_shell() -> Shell<brush_core::extensions::DefaultShellExtensions> {
-        brush_core::Shell::builder().build().await.unwrap()
+    // Telling incomplete input from invalid input is the parser's job, tested there. These
+    // cover what's added to it: line continuations.
+
+    async fn assert_needs_more(expected: bool, inputs: &[&str]) {
+        let shell = brush_core::Shell::builder().build().await.unwrap();
+        let shell_ref: crate::ShellRef = Arc::new(tokio::sync::Mutex::new(shell));
+
+        for input in inputs {
+            assert_eq!(
+                needs_more_input(&shell_ref, input),
+                expected,
+                "for input {input:?}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn treats_trailing_line_continuation_as_incomplete() {
-        let shell = test_shell().await;
-
-        assert!(needs_more_input_locked(&shell, "echo a\\\n"));
-        assert!(needs_more_input_locked(&shell, "printf '%s' \\\n"));
-        assert!(needs_more_input_locked(&shell, "echo \"quoted\" \\\n"));
-        // A backslash at the very end, with no newline yet.
-        assert!(needs_more_input_locked(&shell, "echo a\\"));
+    async fn trailing_line_continuation_needs_more() {
+        assert_needs_more(
+            true,
+            &[
+                "echo a\\\n",
+                "printf '%s' \\\n",
+                "echo \"quoted\" \\\n",
+                // A `#` that's quoted or mid-word doesn't start a comment.
+                "echo \"# not a comment\" \\\n",
+                "echo '# not a comment' \\\n",
+                "echo a#b \\\n",
+                // The tag comes on the next line.
+                "cat << \\\n",
+                "cat <<\\\n",
+                // This joins the next line onto what would be the end tag.
+                "cat <<E\nabc\nE\\\n",
+            ],
+        )
+        .await;
     }
 
     #[tokio::test]
-    async fn treats_input_ending_before_here_tag_as_incomplete() {
-        let shell = test_shell().await;
-
-        // A line continuation right after the operator: the tag comes on the next line.
-        assert!(needs_more_input_locked(&shell, "cat << \\\n"));
-        // Input ending right at the operator is incomplete too (the parser reports it).
-        assert!(needs_more_input_locked(&shell, "cat <<"));
-        assert!(needs_more_input_locked(&shell, "cat <<\\\n"));
-        // A line continuation after what would be a here-document's end tag joins the next
-        // line onto it, so the body hasn't ended.
-        assert!(needs_more_input_locked(&shell, "cat <<E\nabc\nE\\\n"));
-        // A newline where the tag belongs is an error, though, not a reason to wait.
-        assert!(!needs_more_input_locked(&shell, "cat <<\n"));
+    async fn backslash_that_continues_no_line_needs_no_more() {
+        assert_needs_more(
+            false,
+            &[
+                // It's escaped itself.
+                "echo a\\\\\n",
+                // The line it continues has been read.
+                "echo a\\\nb\n",
+                // It escapes a blank.
+                "echo a\\ \n",
+                "echo a\\\t\n",
+                // It's literal in single quotes and in comments.
+                "echo 'a\\'\n",
+                "echo hi # trailing\\\n",
+                "# whole-line comment\\\n",
+            ],
+        )
+        .await;
     }
 
     #[tokio::test]
-    async fn treats_here_doc_with_empty_tag_as_incomplete_until_empty_line() {
-        let shell = test_shell().await;
-
-        // As in bash, an empty tag's body ends at the first empty line, which hasn't been
-        // read yet; the input isn't complete (with an empty body) at the tag's newline.
-        assert!(needs_more_input_locked(&shell, "cat <<''\n"));
-        assert!(needs_more_input_locked(&shell, "cat <<\"\"\n"));
-        assert!(needs_more_input_locked(&shell, "cat <<''\nbody\n"));
-        assert!(!needs_more_input_locked(&shell, "cat <<''\n\n"));
-        assert!(!needs_more_input_locked(&shell, "cat <<''\nbody\n\n"));
-    }
-
-    #[tokio::test]
-    async fn treats_complete_programs_as_complete() {
-        let shell = test_shell().await;
-
-        assert!(!needs_more_input_locked(&shell, "echo a\n"));
-        assert!(!needs_more_input_locked(&shell, ""));
-        // An escaped backslash is a literal backslash, not an escape of the newline.
-        assert!(!needs_more_input_locked(&shell, "echo a\\\\\n"));
-        // A continuation that isn't at the end has already been joined.
-        assert!(!needs_more_input_locked(&shell, "echo a\\\nb\n"));
-        // A backslash followed by a space escapes the space, not the newline.
-        assert!(!needs_more_input_locked(&shell, "echo a\\ \n"));
-        assert!(!needs_more_input_locked(&shell, "echo a\\\t\n"));
-    }
-
-    #[tokio::test]
-    async fn ignores_backslashes_that_do_not_escape() {
-        let shell = test_shell().await;
-
-        // Backslashes are literal inside single quotes...
-        assert!(!needs_more_input_locked(&shell, "echo 'a\\'\n"));
-        // ...and inside comments, which end at the newline regardless.
-        assert!(!needs_more_input_locked(&shell, "echo hi # trailing\\\n"));
-        assert!(!needs_more_input_locked(&shell, "# whole-line comment\\\n"));
-    }
-
-    #[tokio::test]
-    async fn honors_quoting_context() {
-        let shell = test_shell().await;
-
-        // A `#` inside quotes doesn't start a comment, so these really are continuations.
-        assert!(needs_more_input_locked(
-            &shell,
-            "echo \"# not a comment\" \\\n"
-        ));
-        assert!(needs_more_input_locked(
-            &shell,
-            "echo '# not a comment' \\\n"
-        ));
-        // A `#` mid-word doesn't start a comment either.
-        assert!(needs_more_input_locked(&shell, "echo a#b \\\n"));
-    }
-
-    #[tokio::test]
-    async fn treats_bad_syntax_as_complete_even_with_a_trailing_continuation() {
-        let shell = test_shell().await;
-
+    async fn parse_errors_decide_before_line_continuations() {
+        assert_needs_more(true, &["if true\n"]).await;
         // More input can't repair a bad token, so don't sit waiting for it.
-        assert!(!needs_more_input_locked(&shell, "echo ;;\n"));
-        assert!(!needs_more_input_locked(&shell, "echo ;; \\\n"));
-        // Nor one in a nested subshell, which isn't read as arithmetic first.
-        assert!(!needs_more_input_locked(&shell, "( (echo ;;\n"));
+        assert_needs_more(false, &["echo ;;\n", "echo ;; \\\n"]).await;
     }
 
     #[tokio::test]
-    async fn treats_unfinished_constructs_as_incomplete() {
-        let shell = test_shell().await;
-
-        assert!(needs_more_input_locked(&shell, "if true\n"));
-        assert!(needs_more_input_locked(&shell, "f() {\n"));
-        assert!(needs_more_input_locked(&shell, "cat <<EOF\n"));
-        assert!(needs_more_input_locked(&shell, "echo 'unterminated\n"));
-        assert!(needs_more_input_locked(&shell, "true &&\n"));
-        assert!(needs_more_input_locked(&shell, "( (echo\n"));
-        assert!(needs_more_input_locked(&shell, "((1 +\n"));
-        assert!(needs_more_input_locked(&shell, "case x in x) echo\n"));
-        assert!(needs_more_input_locked(&shell, "for x in a; {\n"));
+    async fn complete_programs_need_no_more() {
+        assert_needs_more(false, &["", "\n", "echo a\n", "cat <<''\nbody\n\n"]).await;
     }
 }

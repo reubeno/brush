@@ -166,20 +166,25 @@ impl TokenizerError {
     /// Returns true if the error represents an error that could possibly be due
     /// to an incomplete input stream.
     pub const fn is_incomplete(&self) -> bool {
-        matches!(
-            self,
+        // Without a wildcard, so that a new variant has to choose.
+        match self {
             Self::UnterminatedEscapeSequence
-                | Self::UnterminatedAnsiCQuote(..)
-                | Self::UnterminatedSingleQuote(..)
-                | Self::UnterminatedDoubleQuote(..)
-                | Self::UnterminatedBackquote(..)
-                | Self::UnterminatedCommandSubstitution
-                | Self::UnterminatedExpansion
-                | Self::UnterminatedVariable
-                | Self::UnterminatedExtendedGlob(..)
-                | Self::UnterminatedHereDocuments(..)
-                | Self::MissingHereTagAtEndOfInput
-        )
+            | Self::UnterminatedAnsiCQuote(..)
+            | Self::UnterminatedSingleQuote(..)
+            | Self::UnterminatedDoubleQuote(..)
+            | Self::UnterminatedBackquote(..)
+            | Self::UnterminatedCommandSubstitution
+            | Self::UnterminatedExpansion
+            | Self::UnterminatedVariable
+            | Self::UnterminatedExtendedGlob(..)
+            | Self::UnterminatedHereDocuments(..)
+            | Self::MissingHereTagAtEndOfInput => true,
+            Self::FailedDecoding
+            | Self::MissingHereTagForDocumentBody
+            | Self::MissingHereTag(..)
+            | Self::ExpansionNestingTooDeep
+            | Self::ReadError(..) => false,
+        }
     }
 }
 
