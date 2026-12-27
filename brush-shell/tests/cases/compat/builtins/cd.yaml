@@ -252,3 +252,24 @@ cases:
 
       # It holds an absolute path, which differs between the two shells' runs.
       rm "$top/out"
+
+  - name: "cd resolves .. in CDPATH logically unless -P"
+    stdin: |
+      top=$(pwd -P)
+      cd "$top"
+      mkdir -p base/target real/deep real/physical here
+      ln -s ../real/deep base/link
+      try() {
+        cd "$top/here"
+        cd "$@" >/dev/null 2>&1
+        echo "$*: status=$? pwd=${PWD#"$top"}"
+      }
+
+      CDPATH="$top/base/link/.."
+      try target
+      try -P target
+      try -P physical
+
+      CDPATH="$top/base"
+      try link/../target
+      try -P link/../target

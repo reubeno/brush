@@ -44,6 +44,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             return error::unimp("cd -@");
         }
 
+        let physical = self.use_physical_dir
+            || context
+                .shell
+                .options()
+                .do_not_resolve_symlinks_when_changing_dir;
+
         let mut should_print = false;
         let mut target_dir = if let Some(target_dir) = &self.target_dir {
             // `cd -', equivalent to `cd $OLDPWD'
@@ -55,7 +61,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
                     writeln!(context.stderr(), "OLDPWD not set")?;
                     return Ok(ExecutionResult::general_error());
                 }
-            } else if let Some(found) = find_in_cdpath(context.shell, target_dir) {
+            } else if let Some(found) = find_in_cdpath(context.shell, target_dir, physical) {
                 should_print = true;
                 found
             } else {
@@ -72,12 +78,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             }
         };
 
-        if self.use_physical_dir
-            || context
-                .shell
-                .options()
-                .do_not_resolve_symlinks_when_changing_dir
-        {
+        if physical {
             // -e is only relevant in physical mode.
             if self.exit_on_failed_cwd_resolution {
                 return error::unimp("cd -e");
@@ -110,6 +111,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
 fn find_in_cdpath(
     shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
     target_dir: &Path,
+    physical: bool,
 ) -> Option<PathBuf> {
     // A name that is absolute, or that starts with `.` or `..`, isn't looked up.
     if !matches!(target_dir.components().next(), Some(Component::Normal(_))) {
@@ -118,7 +120,13 @@ fn find_in_cdpath(
 
     let cdpath = shell.env_str("CDPATH")?;
     for entry in sys::fs::split_paths(cdpath.as_ref()) {
-        let candidate = shell.absolute_path(entry.join(target_dir));
+        let path = entry.join(target_dir);
+        // In logical mode, `..` is resolved before the directory is looked for.
+        let candidate = if physical {
+            shell.absolute_path(path)
+        } else {
+            shell.logical_absolute_path(path)
+        };
         if candidate.is_dir() {
             // An empty entry stands for the current directory.
             return (!entry.as_os_str().is_empty()).then_some(candidate);
