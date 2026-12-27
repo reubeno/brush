@@ -554,13 +554,30 @@ cases:
       echo $((----x)) $x
       echo $((- --x)) $x
 
-  - name: "Doubled signs between a number and a variable"
-    known_failure: true # TODO(arithmetic): bash takes these as an increment or decrement and reports an error; brush takes the second sign as a unary operator
+  - name: "Doubled signs between an operand and a variable"
     ignore_stderr: true # error wording differs
     stdin: |
-      x=5
+      x=5; y=3; a=(7 8)
       (echo $((1++x)))
       (echo $((1--x)))
+      (echo $((1 ++ x)))
+      (echo $(((x)++y)))
+      (echo $((1++a[1])))
+      (echo $((x++ ++y)))
+      (echo $((x-- --y)))
+      echo "x is now $x, y is now $y"
+
+  - name: "Repeated signs between two operands"
+    stdin: |
+      x=5; y=3
+      echo $((1++2)) $((1--2)) $((1+++2)) $((1---2)) $((1++(x))) $((1--~x))
+      echo $((1+ +x)) $((1- -x)) $((1+-+x))
+      echo $((1+++x)) $x
+      echo $((1---x)) $x
+      echo $((x+++y)) $x $y
+      echo $((x---y)) $x $y
+      echo $((x+++++y)) $x $y
+      echo $((x-----y)) $x $y
 
   - name: "Conditional expressions chained very deeply"
     skip: true # TODO(arithmetic): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
