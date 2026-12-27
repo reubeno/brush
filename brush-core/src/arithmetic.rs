@@ -93,17 +93,17 @@ pub(crate) async fn expand_and_eval(
     trace_if_needed: bool,
 ) -> Result<i64, EvalError> {
     let options = expansion::ExpanderOptions::default();
-    let expr = expand_and_parse(shell, params, expr, &options).await?;
+    let expanded = expand_with_options(shell, params, expr, &options).await?;
 
-    // Trace if applicable.
+    // Trace if applicable. As in bash, that's the text as written (but expanded), traced even if
+    // it turns out not to parse.
     if trace_if_needed && shell.options().print_commands_and_arguments {
         shell
-            .trace_command(params, std::format!("(( {expr} ))"))
+            .trace_command(params, std::format!("(( {expanded} ))"))
             .await;
     }
 
-    // Now evaluate.
-    expr.eval(shell)
+    eval_expanded(shell, &expanded)
 }
 
 /// Like [`expand_and_eval`], but expands the expression with the given options, and never traces
@@ -121,22 +121,8 @@ pub(crate) async fn expand_and_eval_with_options(
     expr: &str,
     options: &expansion::ExpanderOptions,
 ) -> Result<i64, EvalError> {
-    expand_and_parse(shell, params, expr, options)
-        .await?
-        .eval(shell)
-}
-
-async fn expand_and_parse(
-    shell: &mut Shell<impl extensions::ShellExtensions>,
-    params: &ExecutionParameters,
-    expr: &str,
-    options: &expansion::ExpanderOptions,
-) -> Result<ast::ArithmeticExpr, EvalError> {
-    // Per documentation, first shell-expand it.
     let expanded = expand_with_options(shell, params, expr, options).await?;
-
-    // Now parse.
-    parse_expanded(&expanded)
+    eval_expanded(shell, &expanded)
 }
 
 /// Expands an arithmetic expression, without evaluating it.

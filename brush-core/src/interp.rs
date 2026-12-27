@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::arithmetic::ExpandAndEvaluate;
+use crate::arithmetic::{self, ExpandAndEvaluate};
 use crate::commands::{self, CommandArg};
 use crate::env::{AssignmentOptions, EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
@@ -1107,16 +1107,20 @@ impl Execute for ast::ArithmeticForClauseCommand {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
-        if let Some(initializer) = &self.initializer {
-            initializer.eval(shell, params, true).await?;
-        }
+
+        // As in bash, a part that was left out (e.g., all three in `for (( ; ; ))`) is evaluated,
+        // and traced, as though it were a 1; so such a condition is always true.
+        let [initializer, condition, updater] = [&self.initializer, &self.condition, &self.updater]
+            .map(|part| match part {
+                Some(expr) if !expr.value.is_empty() => expr.value.as_str(),
+                _ => "1",
+            });
+
+        arithmetic::expand_and_eval(shell, params, initializer, true).await?;
 
         loop {
-            if let Some(condition) = &self.condition {
-                // An empty condition (e.g., `for (( ; ; ))`) means "always true".
-                if !condition.value.is_empty() && condition.eval(shell, params, true).await? == 0 {
-                    break;
-                }
+            if arithmetic::expand_and_eval(shell, params, condition, true).await? == 0 {
+                break;
             }
 
             result = self.body.list.execute(shell, params).await?;
@@ -1132,9 +1136,7 @@ impl Execute for ast::ArithmeticForClauseCommand {
                 break;
             }
 
-            if let Some(updater) = &self.updater {
-                updater.eval(shell, params, true).await?;
-            }
+            arithmetic::expand_and_eval(shell, params, updater, true).await?;
         }
 
         shell.set_last_exit_status(result.exit_code.into());
