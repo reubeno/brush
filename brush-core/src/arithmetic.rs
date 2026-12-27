@@ -76,7 +76,10 @@ impl ExpandAndEvaluate for ast::UnexpandedArithmeticExpr {
     }
 }
 
-/// Evaluate the given arithmetic expression, returning the resulting numeric value.
+/// Expand and evaluate the given arithmetic expression, returning the resulting numeric value.
+///
+/// The expression must be as it was written. If it has been expanded already, then use
+/// [`eval_expanded`]: expanding it again would treat the value of a variable as shell syntax.
 ///
 /// # Arguments
 ///
@@ -99,8 +102,7 @@ pub(crate) async fn expand_and_eval(
         .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
 
     // Now parse.
-    let expr = brush_parser::arithmetic::parse(&expanded_self)
-        .map_err(|_e| EvalError::ParseError(expanded_self))?;
+    let expr = parse_expanded(&expanded_self)?;
 
     // Trace if applicable.
     if trace_if_needed && shell.options().print_commands_and_arguments {
@@ -111,6 +113,25 @@ pub(crate) async fn expand_and_eval(
 
     // Now evaluate.
     expr.eval(shell)
+}
+
+/// Evaluate an arithmetic expression that has been expanded already, returning the resulting
+/// numeric value. Nothing in it is expanded again.
+///
+/// # Arguments
+///
+/// * `shell` - The shell to use for evaluation.
+/// * `expanded_expr` - The expanded arithmetic expression to evaluate.
+pub(crate) fn eval_expanded(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    expanded_expr: &str,
+) -> Result<i64, EvalError> {
+    parse_expanded(expanded_expr)?.eval(shell)
+}
+
+fn parse_expanded(expanded_expr: &str) -> Result<ast::ArithmeticExpr, EvalError> {
+    brush_parser::arithmetic::parse(expanded_expr)
+        .map_err(|_e| EvalError::ParseError(expanded_expr.to_owned()))
 }
 
 /// Trait implemented by evaluatable arithmetic expressions.
@@ -214,8 +235,7 @@ fn deref_lvalue(
         }
     };
 
-    let parsed_value = brush_parser::arithmetic::parse(value_str.as_ref())
-        .map_err(|_err| EvalError::ParseError(value_str.to_string()))?;
+    let parsed_value = parse_expanded(value_str.as_ref())?;
 
     // Literals don't need depth tracking — they can't cause recursion.
     // Only increment depth when the parsed value requires further evaluation
