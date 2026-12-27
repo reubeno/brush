@@ -1631,6 +1631,15 @@ async fn apply_assignment(
             .await;
     }
 
+    // For bash, a list given to a variable for one command isn't an array, so an empty subscript in
+    // it isn't an error, and the command runs.
+    let new_value = match new_value {
+        ShellValueLiteral::Array(elements) if required_scope.is_some() => {
+            ShellValueLiteral::Array(elements.with_empty_subscripts_as_zero())
+        }
+        new_value => new_value,
+    };
+
     // See if we need to eval an array index.
     if let Some(idx) = &array_index {
         // An array subscript is arithmetically evaluated unless the target is an

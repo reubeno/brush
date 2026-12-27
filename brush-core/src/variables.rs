@@ -763,6 +763,24 @@ impl ArrayLiteral {
     pub const fn new(elements: Vec<(Option<String>, String)>) -> Self {
         Self(elements)
     }
+
+    /// Returns the elements for an indexed array with any empty subscript, which would otherwise
+    /// be an error when they're assigned, replaced by 0.
+    pub(crate) fn with_empty_subscripts_as_zero(self) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .map(|(key, value)| match key {
+                    Some(key) => split_indexed_array_element(key, value),
+                    None => (None, value),
+                })
+                .map(|(key, value)| {
+                    let key = key.map(|key| if key.is_empty() { "0".into() } else { key });
+                    (key, value)
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Style for formatting a shell variable's value.

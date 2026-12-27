@@ -562,6 +562,17 @@ cases:
       b+=(3 [$unset]=4 5); echo "not reached"
       echo "$?"
 
+  - name: "A list with an empty subscript as a variable for one command"
+    stdin: |
+      # It isn't assigned to an array, so nothing in it is an error, and the command runs.
+      declare -A m
+      f() { echo "f ran"; }
+      a=([]=1 b) f; echo "$?"
+      k=']=1'; a=([$k]=2) f; echo "$?"
+      a=(1) a+=([]=2) f; echo "$?"
+      m=([]=1) f; echo "$?"; declare -p m
+      a=([]=1) export e=2; echo "$? $e"
+
   - name: "Compound assignment to an indexed array with a bracket in an element's subscript"
     stdin: |
       a=(q ["x]"]=v ['y[']=w)
