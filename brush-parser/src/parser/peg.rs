@@ -136,8 +136,9 @@ peg::parser! {
                 }
             }
 
+        // As in bash, the text is as written, with the blanks at its edges.
         pub(crate) rule arithmetic_expression() -> ast::UnexpandedArithmeticExpr =
-            raw_expr:$(arithmetic_expression_piece()*) { ast::UnexpandedArithmeticExpr { value: raw_expr } }
+            text:$(arithmetic_expression_piece()*) { ast::UnexpandedArithmeticExpr { value: text.with_surroundings() } }
 
         // Cached: a `(` whose group isn't closed, or holds a `;`, is read again as an ordinary token.
         // A run of them would otherwise take time exponential in its length.
@@ -152,9 +153,13 @@ peg::parser! {
             !arithmetic_end() !specific_operator(")") [_] {}
 
         // The tokenizer reads `;;` as a single operator, so in the header of an arithmetic for
-        // loop, an expression must also stop in front of `;;`.
+        // loop, an expression must also stop in front of `;;`. As in bash, blanks (but not
+        // newlines) are dropped from its start, but not from its end.
         rule arithmetic_for_expression() -> ast::UnexpandedArithmeticExpr =
-            raw_expr:$((!specific_operator(";;") arithmetic_expression_piece())*) { ast::UnexpandedArithmeticExpr { value: raw_expr } }
+            text:$((!specific_operator(";;") arithmetic_expression_piece())*) {
+                let value = text.with_surroundings().trim_start_matches([' ', '\t']).to_owned();
+                ast::UnexpandedArithmeticExpr { value }
+            }
 
         // TODO(arithmetic): evaluate arithmetic end; the semicolon is used in arithmetic for loops.
         rule arithmetic_end() -> () =
@@ -219,7 +224,7 @@ peg::parser! {
         // condition is empty and there is no space between the semicolons, the tokenizer has
         // already combined them into a single `;;` operator.
         rule arithmetic_for_condition() -> Option<ast::UnexpandedArithmeticExpr> =
-            specific_operator(";") condition:arithmetic_expression()? specific_operator(";") { condition } /
+            specific_operator(";") condition:arithmetic_for_expression()? specific_operator(";") { condition } /
             specific_operator(";;") { Some(ast::UnexpandedArithmeticExpr { value: String::new() }) }
 
         // N.B. Bash also takes the body of either kind of for loop in braces, instead of between
@@ -324,7 +329,7 @@ peg::parser! {
         // of unescaped operators in regex words.
         rule regex_word() -> ast::Word =
             value:$((!specific_word("]]") regex_word_piece())+) {
-                ast::Word::from(value)
+                ast::Word::from(value.to_string())
             }
 
         // Cached: in a parenthesized group, a `(` that isn't closed is read again as an ordinary
@@ -831,10 +836,40 @@ impl<'a> peg::ParseElem<'a> for Tokens<'a> {
     }
 }
 
-impl<'a> peg::ParseSlice<'a> for Tokens<'a> {
-    type Slice = String;
+/// A run of tokens matched by a rule.
+pub(crate) struct TokenRun<'a> {
+    tokens: &'a Tokens<'a>,
+    start: usize,
+    end: usize,
+}
 
-    /// Reconstructs a source string from a slice of tokens.
+impl<'a> peg::ParseSlice<'a> for Tokens<'a> {
+    type Slice = TokenRun<'a>;
+
+    fn parse_slice(&'a self, start: usize, end: usize) -> Self::Slice {
+        TokenRun {
+            tokens: self,
+            start,
+            end,
+        }
+    }
+}
+
+impl TokenRun<'_> {
+    /// Returns the text of the run as written, line continuations aside. That includes what's
+    /// between it and the tokens on either side of it (see [`Tokens::text_before`]).
+    fn with_surroundings(&self) -> String {
+        let mut text = self.tokens.text_before(self.start).into_owned();
+        for index in self.start..self.end {
+            text.push_str(self.tokens.tokens[index].to_str());
+            text.push_str(&self.tokens.text_before(index + 1));
+        }
+        text
+    }
+}
+
+impl std::fmt::Display for TokenRun<'_> {
+    /// Reconstructs a source string from the tokens.
     ///
     /// Uses each token's source position to detect whether whitespace existed
     /// between adjacent tokens in the original source, preserving it as a
@@ -847,23 +882,22 @@ impl<'a> peg::ParseSlice<'a> for Tokens<'a> {
     /// synthetic here-document end-tag tokens), the gap check evaluates
     /// false and no space is inserted — a safe degradation to the previous
     /// behavior, which also omitted spaces between non-word tokens.
-    fn parse_slice(&'a self, start: usize, end: usize) -> Self::Slice {
-        let mut result = String::new();
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut prev_end_index: Option<usize> = None;
 
-        for token in &self.tokens[start..end] {
+        for token in &self.tokens.tokens[self.start..self.end] {
             let loc = token.location();
 
             if let Some(prev_end) = prev_end_index {
                 if loc.start.byte_offset > prev_end {
-                    result.push(' ');
+                    write!(f, " ")?;
                 }
             }
 
-            result.push_str(token.to_str());
+            write!(f, "{}", token.to_str())?;
             prev_end_index = Some(loc.end.byte_offset);
         }
 
-        result
+        Ok(())
     }
 }

@@ -52,7 +52,6 @@ cases:
       echo $?
 
   - name: "A # in an arithmetic command that goes on past its line"
-    known_failure: true # TODO(tokenizer): brush drops the text from the `#` to the end of the line
     ignore_stderr: true # error wording differs
     stdin: |
       (( 2 #3

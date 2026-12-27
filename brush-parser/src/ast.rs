@@ -502,7 +502,8 @@ impl Display for CompoundCommand {
     derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)
 )]
 pub struct ArithmeticCommand {
-    /// The raw, unparsed and unexpanded arithmetic expression.
+    /// The raw, unparsed and unexpanded arithmetic expression, with any blanks next to the
+    /// parentheses.
     pub expr: UnexpandedArithmeticExpr,
     /// Location of the command
     pub loc: SourceSpan,
@@ -602,6 +603,9 @@ impl Display for ForClauseCommand {
 }
 
 /// An arithmetic for clause, which loops until an arithmetic condition is reached.
+///
+/// Each expression is as written, except for any spaces and tabs before it. One that was left out
+/// is empty, which counts as `1`.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[cfg_attr(
@@ -631,25 +635,14 @@ impl SourceLocation for ArithmeticForClauseCommand {
 
 impl Display for ArithmeticForClauseCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "for ((")?;
+        // As in bash, a part that was left out is written as a 1.
+        let [initializer, condition, updater] = [&self.initializer, &self.condition, &self.updater]
+            .map(|part| match part {
+                Some(expr) if !expr.value.is_empty() => expr.value.as_str(),
+                _ => "1",
+            });
 
-        if let Some(initializer) = &self.initializer {
-            write!(f, "{initializer}")?;
-        }
-
-        write!(f, "; ")?;
-
-        if let Some(condition) = &self.condition {
-            write!(f, "{condition}")?;
-        }
-
-        write!(f, "; ")?;
-
-        if let Some(updater) = &self.updater {
-            write!(f, "{updater}")?;
-        }
-
-        writeln!(f, "))")?;
+        writeln!(f, "for (({initializer}; {condition}; {updater}))")?;
 
         write!(f, "{}", self.body)
     }

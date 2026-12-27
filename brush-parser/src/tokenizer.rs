@@ -188,6 +188,59 @@ impl TokenizerError {
 pub(crate) struct Tokens<'a> {
     /// Sequence of tokens.
     pub tokens: &'a [Token],
+    /// The source that the tokens' locations refer to, if known.
+    source: Option<&'a str>,
+}
+
+impl<'a> Tokens<'a> {
+    pub const fn with_source(tokens: &'a [Token], source: &'a str) -> Self {
+        Self {
+            tokens,
+            source: Some(source),
+        }
+    }
+
+    pub const fn without_source(tokens: &'a [Token]) -> Self {
+        Self {
+            tokens,
+            source: None,
+        }
+    }
+
+    /// Returns the text between the tokens at `index - 1` and `index` that belongs to neither:
+    /// blanks and any comment, as written but without line continuations. Without the source,
+    /// it's a single space if there are blanks.
+    ///
+    /// N.B. If here-document bodies come between the two tokens, they're included. In Bash, too,
+    /// an arithmetic command that goes on past the line of a here-document's tag takes in the
+    /// lines that follow (although they then aren't the body as well).
+    pub fn text_before(&self, index: usize) -> Cow<'a, str> {
+        let start = index
+            .checked_sub(1)
+            .and_then(|previous| self.tokens.get(previous))
+            .map_or(0, |token| token.location().end.byte_offset);
+        let mut end = self
+            .tokens
+            .get(index)
+            .map_or(start, |token| token.location().start.byte_offset);
+
+        let Some(source) = self.source else {
+            return Cow::Borrowed(if end > start { " " } else { "" });
+        };
+
+        // The location of a newline includes the comment before it. (No other token starts with
+        // an unquoted `#`.)
+        if let Some(rest) = source.get(end..).filter(|rest| rest.starts_with('#')) {
+            end += rest.find('\n').unwrap_or(rest.len());
+        }
+
+        let text = source.get(start..end).unwrap_or_default();
+        if text.contains("\\\n") {
+            Cow::Owned(text.replace("\\\n", ""))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
