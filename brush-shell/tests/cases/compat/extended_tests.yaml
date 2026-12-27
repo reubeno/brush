@@ -708,3 +708,21 @@ cases:
     stdin: |
       [[ aab =~ ^((a(a))(b))$ ]] && echo "${BASH_REMATCH[@]}"
       [[ ab =~ ( (a) ) ]] || echo "blanks count"
+
+  - name: "A regex that looks like a compound assignment"
+    stdin: |
+      # The bracket after the paren doesn't start an element's key.
+      [[ 'a=x' =~ a=([^[]*) && 'b=y' =~ (b=([^[]*)) ]] && echo "${BASH_REMATCH[2]}"
+
+  - name: "A regex that looks like a compound assignment after an operator in its parens"
+    stdin: |
+      # None of these ends the regex, let alone the `[[`.
+      [[ 'k=1;a=x[' =~ (^|;)a=([^[;]*) ]] && echo "${BASH_REMATCH[2]}"
+      [[ ';a=x[' =~ (;a=([^[]*)) ]] && echo "${BASH_REMATCH[2]}"
+      [[ 'k&a=x[' =~ (&|]])a=([^[]*) ]] && echo "${BASH_REMATCH[2]}"
+      [[ $'k\na=x[' =~ (;|
+      )a=([^[]*) ]] && echo "${BASH_REMATCH[2]}"
+
+  - name: "A regex that looks like a compound assignment in a command substitution"
+    stdin: |
+      echo $(true && [[ 'k=v' =~ k=([^[]*) ]] && echo "${BASH_REMATCH[1]}")
