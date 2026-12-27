@@ -698,13 +698,11 @@ cases:
   # Trap handler quoting
   #
   - name: "trap handler - single quotes preserved"
-    known_failure: true # TODO(traps): quote escaping in trap -p output differs
     stdin: |
       trap 'echo '\''quoted'\''' INT
       trap -p INT
 
   - name: "trap -p - quotes handlers that have single quotes"
-    known_failure: true # TODO(trap): the quotes in the handler aren't escaped
     stdin: |
       for handler in "'" "'a b'" "a''b" "echo 'it'\\''s'" $'a\n\'b\tc\001\''; do
         trap -- "$handler" INT
@@ -719,7 +717,6 @@ cases:
       done
 
   - name: "trap -p - output restores a handler that has quotes"
-    known_failure: true # TODO(trap): the quotes in the handler aren't escaped
     stdin: |
       text='$(echo expanded >&2) `echo expanded >&2`'
       trap "echo 'a  b'; echo '$text'" EXIT
@@ -729,7 +726,6 @@ cases:
       [[ "$(trap -p EXIT)" == "$saved" ]] && echo "same"
 
   - name: "trap lists handlers in the order of their signals"
-    known_failure: true # TODO(trap): they're listed in no fixed order
     stdin: |
       trap ': x' RETURN TERM ERR USR2 HUP EXIT QUIT DEBUG INT USR1
       # Leave out signals that were ignored when the shell started.
