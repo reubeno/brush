@@ -284,7 +284,6 @@ cases:
       alias a 2>/dev/null; echo "rc=$?"
 
   - name: "alias rejects names with characters that are special to the shell"
-    known_failure: true # TODO(alias): any name is accepted, though `alias` can't print it reusably
     ignore_stderr: true
     stdin: |
       for ((i = 1; i < 128; i++)); do
@@ -297,7 +296,6 @@ cases:
       alias c
 
   - name: "alias checks every character of a name"
-    known_failure: true # TODO(alias): any name is accepted
     ignore_stderr: true
     stdin: |
       for name in ' a' 'a ' '$a' 'a$' '/a' 'a/' ' ' ';' "'" '`' '\\'; do
@@ -313,7 +311,6 @@ cases:
       done
 
   - name: "alias with an invalid name changes nothing"
-    known_failure: true # TODO(alias): any name is accepted
     ignore_stderr: true
     stdin: |
       alias a=1
@@ -323,7 +320,6 @@ cases:
       alias
 
   - name: "alias rejects invalid names in POSIX mode"
-    known_failure: true # TODO(alias): any name is accepted
     ignore_stderr: true
     stdin: |
       set -o posix
@@ -331,7 +327,6 @@ cases:
       alias
 
   - name: "alias output restores the aliases"
-    known_failure: true # TODO(alias): any name is accepted
     ignore_stderr: true
     stdin: |
       alias 'x;echo expanded #=ls' 'y$(echo expanded)=ls'
