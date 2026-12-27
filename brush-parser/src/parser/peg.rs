@@ -7,6 +7,29 @@ use crate::word;
 
 use super::{ParserOptions, Tokens};
 
+/// Returns whether a word is one of the POSIX reserved words, which the grammar
+/// only treats as reserved in command position.
+fn is_reserved_word(word: &str) -> bool {
+    matches!(
+        word,
+        "!" | "{"
+            | "}"
+            | "case"
+            | "do"
+            | "done"
+            | "elif"
+            | "else"
+            | "esac"
+            | "fi"
+            | "for"
+            | "if"
+            | "in"
+            | "then"
+            | "until"
+            | "while"
+    )
+}
+
 peg::parser! {
     pub grammar token_parser<'a>(parser_options: &ParserOptions) for Tokens<'a> {
         pub(crate) rule program() -> ast::Program =
@@ -17,7 +40,7 @@ peg::parser! {
             c:complete_command() ++ newline_list()
 
         rule complete_command() -> ast::CompleteCommand =
-            first:and_or() remainder:(s:separator_op() l:and_or() { (s, l) })* last_sep:separator_op()? {
+            first:and_or(false) remainder:(s:separator_op() l:and_or(false) { (s, l) })* last_sep:separator_op()? {
                 let mut and_ors = vec![first];
                 let mut seps = Vec::with_capacity(remainder.len());
 
@@ -34,18 +57,18 @@ peg::parser! {
                 ast::CompoundList(items)
             }
 
-        rule and_or() -> ast::AndOrList =
-            first:pipeline() additional:_and_or_item()* { ast::AndOrList { first, additional } }
+        rule and_or(in_brace: bool) -> ast::AndOrList =
+            first:pipeline(in_brace) additional:_and_or_item(in_brace)* { ast::AndOrList { first, additional } }
 
-        rule _and_or_item() -> ast::AndOr =
-            op:_and_or_op() linebreak() p:pipeline() { op(p) }
+        rule _and_or_item(in_brace: bool) -> ast::AndOr =
+            op:_and_or_op() linebreak() p:pipeline(in_brace) { op(p) }
 
         rule _and_or_op() -> fn(ast::Pipeline) -> ast::AndOr =
             specific_operator("&&") { ast::AndOr::And } /
             specific_operator("||") { ast::AndOr::Or }
 
-        rule pipeline() -> ast::Pipeline =
-            timed:pipeline_timed()? bang:bang()* seq:pipe_sequence() {?
+        rule pipeline(in_brace: bool) -> ast::Pipeline =
+            timed:pipeline_timed()? bang:bang()* seq:pipe_sequence(in_brace) {?
                 if timed.is_none() && bang.is_empty() && seq.is_empty() {
                     Err("empty pipeline")
                 } else {
@@ -66,8 +89,8 @@ peg::parser! {
 
         rule bang() -> bool = specific_word("!") { true }
 
-        pub(crate) rule pipe_sequence() -> Vec<ast::Command> =
-            c:(c:command() r:&pipe_extension_redirection()? {? // check for `|&` without consuming the stream.
+        pub(crate) rule pipe_sequence(in_brace: bool) -> Vec<ast::Command> =
+            c:(c:command(in_brace) r:&pipe_extension_redirection()? {? // check for `|&` without consuming the stream.
                 let mut c = c;
                 if r.is_some() {
                     add_pipe_extension_redirection(&mut c);
@@ -85,9 +108,9 @@ peg::parser! {
             non_posix_extensions_enabled() p:specific_operator("|&") { p }
 
         // N.B. We needed to move the function definition branch up to avoid conflicts with array assignment syntax.
-        rule command() -> ast::Command =
+        rule command(in_brace: bool) -> ast::Command =
             f:function_definition() { ast::Command::Function(f) } /
-            c:simple_command() { ast::Command::Simple(c) } /
+            c:simple_command(in_brace) { ast::Command::Simple(c) } /
             c:compound_command() r:redirect_list()? { ast::Command::Compound(c, r) } /
             expected!("command")
 
@@ -149,13 +172,13 @@ peg::parser! {
             specific_operator(";") {}
 
         rule subshell() -> ast::SubshellCommand =
-            start:specific_operator("(") list:compound_list() end:specific_operator(")") {
+            start:specific_operator("(") list:compound_list(false) end:specific_operator(")") {
                 let loc = SourceSpan::within(start.location(), end.location());
                 ast::SubshellCommand { list, loc }
             }
 
-        rule compound_list() -> ast::CompoundList =
-            linebreak() first:and_or() remainder:(s:separator() l:and_or() { (s, l) })* last_sep:separator()? {
+        rule compound_list(in_brace: bool) -> ast::CompoundList =
+            linebreak() first:and_or(in_brace) remainder:(s:separator() l:and_or(in_brace) { (s, l) })* last_sep:separator()? {
                 let mut and_ors = vec![first];
                 let mut seps = Vec::with_capacity(remainder.len());
 
@@ -343,7 +366,8 @@ peg::parser! {
             }
 
         pub(crate) rule case_item_ns() -> ast::CaseItem =
-            s:specific_operator("(")? p:pattern() specific_operator(")") c:compound_list() {
+            sp:case_item_patterns() specific_operator(")") c:compound_list(false) {
+                let (s, p) = sp;
                 let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
                 let end = c.location();
 
@@ -351,7 +375,8 @@ peg::parser! {
 
                 ast::CaseItem { patterns: p, cmd: Some(c), post_action: ast::CaseItemPostAction::ExitCase, loc }
             } /
-            s:specific_operator("(")? p:pattern() e:specific_operator(")") linebreak() {
+            sp:case_item_patterns() e:specific_operator(")") linebreak() {
+                let (s, p) = sp;
                 let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
                 let end = Some(e.location());
 
@@ -360,13 +385,15 @@ peg::parser! {
             }
 
         pub(crate) rule case_item() -> ast::CaseItem =
-            s:specific_operator("(")? p:pattern() specific_operator(")") linebreak() post_action:case_item_post_action() linebreak() {
+            sp:case_item_patterns() specific_operator(")") linebreak() post_action:case_item_post_action() linebreak() {
+                let (s, p) = sp;
                 let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
                 let end = Some(post_action.1);
                 let loc = maybe_location(start, end);
                 ast::CaseItem { patterns: p, cmd: None, post_action: post_action.0, loc }
             } /
-            s:specific_operator("(")? p:pattern() specific_operator(")") c:compound_list() post_action:case_item_post_action() linebreak() {
+            sp:case_item_patterns() specific_operator(")") c:compound_list(false) post_action:case_item_post_action() linebreak() {
+                let (s, p) = sp;
                 let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
                 let end = Some(post_action.1);
                 let loc = maybe_location(start, end);
@@ -384,11 +411,18 @@ peg::parser! {
                 (ast::CaseItemPostAction::UnconditionallyExecuteNextCaseItem, s.location())
             }
 
+        // A clause's patterns, with the `(` they may open with. Without one, an `esac` where
+        // the first pattern would start is the reserved word ending the case command, as in
+        // `(case x in x) echo;; esac)`; only `(esac)` makes it a pattern.
+        rule case_item_patterns() -> (Option<&'input Token>, Vec<ast::Word>) =
+            s:specific_operator("(") p:pattern() { (Some(s), p) } /
+            !specific_word("esac") p:pattern() { (None, p) }
+
         rule pattern() -> Vec<ast::Word> =
             (w:word() { ast::Word::from(w) }) ++ specific_operator("|")
 
         rule if_clause() -> ast::IfClauseCommand =
-            s:specific_word("if") condition:compound_list() specific_word("then") then:compound_list() elses:else_part()? e:specific_word("fi") {
+            s:specific_word("if") condition:compound_list(false) specific_word("then") then:compound_list(false) elses:else_part()? e:specific_word("fi") {
                 let start = s.location();
                 let end = e.location();
                 let loc = SourceSpan::within(start, end);
@@ -415,17 +449,17 @@ peg::parser! {
             e:_unconditional_else_part() { vec![e] }
 
         rule _conditional_else_part() -> ast::ElseClause =
-            specific_word("elif") condition:compound_list() specific_word("then") body:compound_list() {
+            specific_word("elif") condition:compound_list(false) specific_word("then") body:compound_list(false) {
                 ast::ElseClause { condition: Some(condition), body }
             }
 
         rule _unconditional_else_part() -> ast::ElseClause =
-            specific_word("else") body:compound_list() {
+            specific_word("else") body:compound_list(false) {
                 ast::ElseClause { condition: None, body }
              }
 
         rule while_clause() -> ast::WhileOrUntilClauseCommand =
-            s:specific_word("while") c:compound_list() d:do_group() {
+            s:specific_word("while") c:compound_list(false) d:do_group() {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
@@ -434,7 +468,7 @@ peg::parser! {
             }
 
         rule until_clause() -> ast::WhileOrUntilClauseCommand =
-            s:specific_word("until") c:compound_list() d:do_group() {
+            s:specific_word("until") c:compound_list(false) d:do_group() {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
@@ -444,7 +478,7 @@ peg::parser! {
 
         // N.B. Coproc is a bash extension.
         rule coproc_clause() -> ast::CoprocessCommand =
-            s:specific_word("coproc") linebreak() name:coproc_name()? body:command() {
+            s:specific_word("coproc") linebreak() name:coproc_name()? body:command(false) {
                 let start = s.location();
                 let loc = body.location().unwrap_or_else(|| start.clone());
 
@@ -490,19 +524,19 @@ peg::parser! {
             !reserved_word() w:fname() { w }
 
         rule brace_group() -> ast::BraceGroupCommand =
-            start:specific_word("{") list:compound_list() end:specific_word("}") {
+            start:specific_word("{") list:compound_list(true) end:specific_word("}") {
                 let loc = SourceSpan::within(start.location(), end.location());
                 ast::BraceGroupCommand { list, loc }
             }
 
         rule do_group() -> ast::DoGroupCommand =
-            start:specific_word("do") list:compound_list() end:specific_word("done") {
+            start:specific_word("do") list:compound_list(false) end:specific_word("done") {
                 let loc = SourceSpan::within(start.location(), end.location());
                 ast::DoGroupCommand { list, loc }
             }
 
-        rule simple_command() -> ast::SimpleCommand =
-            prefix:cmd_prefix() word_and_suffix:(word_or_name:cmd_word() suffix:cmd_suffix()? { (word_or_name, suffix) })? {
+        rule simple_command(in_brace: bool) -> ast::SimpleCommand =
+            prefix:cmd_prefix() word_and_suffix:(word_or_name:cmd_word(in_brace) suffix:cmd_suffix()? { (word_or_name, suffix) })? {
                 match word_and_suffix {
                     Some((word_or_name, suffix)) => {
                         ast::SimpleCommand { prefix: Some(prefix), word_or_name: Some(ast::Word::from(word_or_name)), suffix }
@@ -519,8 +553,19 @@ peg::parser! {
         rule cmd_name() -> &'input Token =
             non_reserved_word()
 
-        rule cmd_word() -> &'input Token =
-            !assignment_word() w:non_reserved_word() { w }
+        // Once an assignment prefix has been read, bash's lexer stops treating
+        // words as reserved -- `y=1 }` runs a command named `}` -- except for
+        // the reserved word that closes the enclosing brace group, if any.
+        rule cmd_word(in_brace: bool) -> &'input Token =
+            !assignment_word() w:word() {?
+                if in_brace
+                    && matches!(w, Token::Word(word, _) if is_reserved_word(word.as_str()))
+                {
+                    Err("reserved word")
+                } else {
+                    Ok(w)
+                }
+            }
 
         rule cmd_prefix() -> ast::CommandPrefix =
             p:(
@@ -649,24 +694,7 @@ peg::parser! {
             [Token::Word(_, _)]
 
         rule reserved_word() -> &'input Token =
-            [Token::Word(w, _) if matches!(w.as_str(),
-                "!" |
-                "{" |
-                "}" |
-                "case" |
-                "do" |
-                "done" |
-                "elif" |
-                "else" |
-                "esac" |
-                "fi" |
-                "for" |
-                "if" |
-                "in" |
-                "then" |
-                "until" |
-                "while"
-            )] /
+            [Token::Word(w, _) if is_reserved_word(w.as_str())] /
 
             // N.B. bash also treats the following as reserved.
             non_posix_extensions_enabled() token:non_posix_reserved_word_token() { token }
