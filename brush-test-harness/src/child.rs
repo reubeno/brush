@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 ///
 /// The new session keeps bash from opening `/dev/tty` and getting tty-related signals. (std's own
 /// `setsid` is unstable, so this uses nix's.) The fds matter because other test threads open fds
-/// that aren't close-on-exec, such as the pty master expectrl gets from `posix_openpt` and `dup`.
+/// that aren't close-on-exec, such as the pty master rexpect gets from `posix_openpt` and `dup`.
 /// A shell started meanwhile would inherit them, and bash sees inherited fds where brush doesn't,
 /// so cases that use fds could differ.
 pub(crate) fn isolate(cmd: &mut std::process::Command) {

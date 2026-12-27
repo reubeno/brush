@@ -139,7 +139,6 @@ assert_cmd = "2.2.0"
 assert_fs = "1.1.3"
 colored = "3.1.1"
 criterion = { version = "0.8.2", features = ["async_tokio", "html_reports"] }
-descape = "3.0.0"
 diff = "0.1.13"
 glob = "0.3.3"
 indent = "0.1.1"
@@ -163,7 +162,7 @@ which = "8.0.2"
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32.0" }
 
-# expectrl's pty support (via ptyprocess) is limited to these platforms;
+# rexpect's pty support (via nix) is limited to these platforms;
 # the interactive tests that rely on it are gated accordingly.
-[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))'.dev-dependencies]
-expectrl = "0.9.0"
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+rexpect = "0.7.2"

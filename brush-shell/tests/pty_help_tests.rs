@@ -1,18 +1,14 @@
 //! Help printed to a pseudo-terminal (pty) is wrapped to the terminal's width.
 
-// Only compile this for platforms supported by expectrl's pty backend.
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd"
-))]
+// Only compile this for platforms supported by rexpect's pty backend.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
-use std::time::Duration;
+use std::process::Stdio;
 
-use expectrl::{Expect, Session};
+use brush_test_harness::util::decode_pty_output;
+use rexpect::session::{Options, StreamSession};
 
 /// Runs `script` with `brush -c` in a terminal `cols` wide and returns its
 /// output. `$BRUSH` names the shell.
@@ -23,13 +19,50 @@ fn run_in_terminal(cols: u16, script: &str) -> anyhow::Result<String> {
     cmd.env_clear().env("TERM", "xterm");
     cmd.env("BRUSH", assert_cmd::cargo::cargo_bin!("brush"));
 
-    let mut session = Session::spawn(cmd)?;
-    session.set_expect_timeout(Some(Duration::from_secs(8)));
-    // The script reads a line first, so it runs only once the size is set.
-    session.get_process_mut().set_window_size(cols, 24)?;
-    session.send_line("")?;
-    let output = session.expect(expectrl::Eof)?;
-    Ok(String::from_utf8_lossy(output.as_bytes()).into_owned())
+    // Make the pty with the size already set: on macOS the size can't be set
+    // through the master afterwards.
+    let size = nix::pty::Winsize {
+        ws_row: 24,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let pty = nix::pty::openpty(&size, None)?;
+    let master = std::fs::File::from(pty.master);
+    let slave = std::fs::File::from(pty.slave);
+    cmd.stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+
+    let mut child = cmd.spawn()?;
+    // Close the parent's copy of the slave, or the master never sees EOF.
+    drop(cmd);
+
+    let result = (|| -> anyhow::Result<String> {
+        let mut session = StreamSession::new(
+            master.try_clone()?,
+            master,
+            Options::new().timeout_ms(Some(8_000)),
+        );
+        // The script reads a line first, so it runs only once the size is set.
+        session.send_line("")?;
+        let output = session.exp_eof()?;
+        Ok(decode_pty_output(&output))
+    })();
+
+    match result {
+        Ok(output) => {
+            // `brushctl --help` exits with a usage status, as the help is what the tests inspect.
+            let _status = child.wait()?;
+            Ok(output)
+        }
+        Err(err) => {
+            // Don't leave the child running (or a zombie) if the session fails.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
+    }
 }
 
 /// The width of the widest line, without escape sequences.
