@@ -698,10 +698,58 @@ cases:
   # Trap handler quoting
   #
   - name: "trap handler - single quotes preserved"
-    known_failure: true # TODO(traps): quote escaping in trap -p output differs
     stdin: |
       trap 'echo '\''quoted'\''' INT
       trap -p INT
+
+  - name: "trap -p - quotes handlers that have single quotes"
+    stdin: |
+      for handler in "'" "'a b'" "a''b" "echo 'it'\\''s'" $'a\n\'b\tc\001\''; do
+        trap -- "$handler" INT
+        trap -p INT
+      done
+
+  - name: "trap -p - prints control characters as they are"
+    stdin: |
+      for handler in $'a\tb' $'a\001\033\177b' $'a\\b\n'; do
+        trap -- "$handler" INT
+        trap -p INT
+      done
+
+  - name: "trap -p - output restores a handler that has quotes"
+    stdin: |
+      text='$(echo expanded >&2) `echo expanded >&2`'
+      trap "echo 'a  b'; echo '$text'" EXIT
+      saved=$(trap -p EXIT)
+      trap - EXIT
+      eval "$saved" 2>&1
+      [[ "$(trap -p EXIT)" == "$saved" ]] && echo "same"
+
+  - name: "trap lists handlers in the order of their signals"
+    stdin: |
+      trap ': x' RETURN TERM ERR USR2 HUP EXIT QUIT DEBUG INT USR1
+      # Leave out signals that were ignored when the shell started.
+      trap | grep ': x'
+
+  - name: "trap -p - names signals without SIG in POSIX mode, and prints unset ones"
+    known_failure: true # TODO(trap): it prints the same as outside POSIX mode
+    stdin: |
+      set -o posix
+      trap 'echo x' USR1
+      trap -p USR1 USR2
+
+  - name: "trap -p - goes on after an invalid signal"
+    known_failure: true # TODO(trap): it stops at the invalid signal
+    ignore_stderr: true
+    stdin: |
+      trap 'echo x' USR1
+      trap -p BOGUS USR1; echo "rc=$?"
+
+  - name: "trap -p - leaves out inherited handlers once a subshell sets one"
+    known_failure: true # TODO(trap): the inherited handlers are still printed
+    stdin: |
+      trap 'echo x' USR1
+      (trap 'echo y' USR2; trap -p USR1 USR2)
 
   - name: "trap handler - double quotes in handler"
     stdin: |
