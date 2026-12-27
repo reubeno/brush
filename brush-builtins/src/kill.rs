@@ -81,22 +81,21 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
 
         // With -l, the remaining args are signals (or exit statuses) to look up.
         if self.list_signals {
-            let signals = match self.args.split_first() {
-                Some((first, rest)) if first == "--" => rest,
-                _ => self.args.as_slice(),
-            };
-            return print_signals(&context, signals);
+            return print_signals(&context, without_double_dash(&self.args));
         }
 
         // Before the first operand there may be one `-sigspec`, unless -s or -n already named the
-        // signal, and `--`. The words after a `-sigspec` are left unparsed above, but `-s` and
-        // `-n` are still options there.
+        // signal, and `--`. The words after a `-sigspec` are left unparsed above, but `-s`, `-n`,
+        // `-l` and `-L` are still options there.
         let mut signal_given = self.signal_name.is_some() || self.signal_number.is_some();
         let mut targets = self.args.as_slice();
         while let Some((arg, mut rest)) = targets.split_first() {
             if arg == "--" {
                 targets = rest;
                 break;
+            }
+            if arg == "-l" || arg == "-L" {
+                return print_signals(&context, without_double_dash(rest));
             }
 
             let sigspec = if arg == "-s" || arg == "-n" {
@@ -110,6 +109,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                 };
                 rest = after_value;
                 value.as_str()
+            } else if let Some(value) = attached_value(arg).filter(|_| signal_given) {
+                value
             } else if let Some(sigspec) = arg.strip_prefix('-').filter(|_| !signal_given) {
                 // This may be a signal name (e.g., -TERM) or a signal number (e.g., -9).
                 sigspec
@@ -149,6 +150,25 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
         }
 
         Ok(result)
+    }
+}
+
+/// The words for `-l` to look up, after any `--`.
+fn without_double_dash(words: &[String]) -> &[String] {
+    match words.split_first() {
+        Some((first, rest)) if first == "--" => rest,
+        _ => words,
+    }
+}
+
+/// The value in a `-sNAME` or `-nNUMBER` word. As in bash, `-s9` is not one.
+fn attached_value(arg: &str) -> Option<&str> {
+    if let Some(name) = arg.strip_prefix("-s") {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            .then_some(name)
+    } else {
+        arg.strip_prefix("-n")
+            .filter(|number| number.starts_with(|c: char| c.is_ascii_digit()))
     }
 }
 

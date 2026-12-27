@@ -205,6 +205,16 @@ cases:
       # Each sends signal 0 to this shell, which only checks that it exists.
       kill -0 -n 0 $$; echo "a=$?"
       kill -TERM -s 0 $$; echo "b=$?"
+      kill -TERM -n0 $$; echo "c=$?"
+      # The attached signal replaces SIGTERM; this shell is already running.
+      kill -TERM -sCONT $$; echo "d=$?"
+
+  - name: "kill -l and -L still list after a -SIG shorthand"
+    stdin: |
+      # Signal 0 only checks, so nothing is sent if these are taken for targets.
+      kill -0 -l 15; echo "a=$?"
+      kill -0 -L 9; echo "b=$?"
+      kill -0 -l -- 15 9; echo "c=$?"
 
   - name: "kill takes -- after a signal"
     ignore_stderr: true
