@@ -16,6 +16,7 @@ use crate::ParserOptions;
 use crate::SourceSpan;
 use crate::ast;
 use crate::error;
+use crate::tokenizer::{self, TokenizerError};
 
 /// Encapsulates a `WordPiece` together with its position in the string it came from.
 #[derive(Clone, Debug)]
@@ -824,14 +825,38 @@ fn parse_array_elements<'a>(
     elements
         .into_iter()
         .map(|element| {
-            let (key, value) = expansion_parser::literal_array_element(element, options)
+            let (key, value) = split_array_element(element, options)
                 .map_err(|_| "invalid array element in literal")?;
-            Ok((
-                key.map(|key| ast::Word::new(key.as_str())),
-                ast::Word::new(value.as_str()),
-            ))
+            Ok((key.map(ast::Word::new), ast::Word::new(value)))
         })
         .collect()
+}
+
+/// Splits the text of an element of a compound array assignment into its key, if it's of the
+/// form `[key]=value`, and its value. Both are slices of the given text.
+///
+/// As in bash, the key ends at the `]` that pairs with the opening `[`. If no `=` follows that
+/// `]`, then the whole element is a value; whether it's allowed to lack a key depends on what
+/// kind of array it's assigned to. If nothing pairs with the `[`, it's an error.
+///
+/// # Arguments
+///
+/// * `element` - The element's text.
+/// * `options` - The parser options to use.
+fn split_array_element<'a>(
+    element: &'a str,
+    options: &ParserOptions,
+) -> Result<(Option<&'a str>, &'a str), TokenizerError> {
+    let Some(subscript) = element.strip_prefix('[') else {
+        return Ok((None, element));
+    };
+
+    let key = tokenizer::subscript_body(subscript, &options.tokenizer_options())?;
+    let value = subscript
+        .strip_prefix(key)
+        .and_then(|rest| rest.strip_prefix("]="));
+
+    Ok(value.map_or((None, element), |value| (Some(key), value)))
 }
 
 peg::parser! {
@@ -1445,14 +1470,6 @@ peg::parser! {
         pub(crate) rule name_equals() -> (ast::AssignmentName, bool) =
             name:assignment_name() append:("+"?) "=" {
                 (name, append.is_some())
-            }
-
-        pub(crate) rule literal_array_element() -> (Option<String>, String) =
-            "[" inner:$((!"]" [_])*) "]=" value:$([_]*) {
-                (Some(inner.to_owned()), value.to_owned())
-            } /
-            value:$([_]+) {
-                (None, value.to_owned())
             }
 
         rule assignment_name() -> ast::AssignmentName =
@@ -2209,6 +2226,40 @@ mod tests {
     }
 
     #[test]
+    fn split_array_element() {
+        let options = ParserOptions::default();
+        let split = |element| super::split_array_element(element, &options);
+
+        for (element, expected) in [
+            ("[k]=v", (Some("k"), "v")),
+            ("[]=v", (Some(""), "v")),
+            ("[k]=", (Some("k"), "")),
+            ("[é]=[x]=v", (Some("é"), "[x]=v")),
+            (r#"["x]"]=v"#, (Some(r#""x]""#), "v")),
+            ("['a]=b']=v", (Some("'a]=b'"), "v")),
+            (r"[x\]]=v", (Some(r"x\]"), "v")),
+            (r#"[${x:-"]"}]=v"#, (Some(r#"${x:-"]"}"#), "v")),
+            ("[$(echo ])]=v", (Some("$(echo ])"), "v")),
+            ("[a[1]]=v", (Some("a[1]"), "v")),
+            ("[#k (]=v", (Some("#k ("), "v")),
+            // These have no key.
+            ("v", (None, "v")),
+            ("k[1]=v", (None, "k[1]=v")),
+            (r"\[k]=v", (None, r"\[k]=v")),
+            ("[k]", (None, "[k]")),
+            ("[a]b]=v", (None, "[a]b]=v")),
+        ] {
+            assert_matches!(split(element), Ok(parts) if parts == expected, "for {element:?}");
+        }
+
+        assert_matches!(split("[a[]=v"), Err(TokenizerError::UnterminatedSubscript));
+
+        // Pairing brackets doesn't recurse for each of them.
+        let key = std::format!("{}1{}", "[".repeat(15_000), "]".repeat(15_000));
+        assert_matches!(split(&std::format!("[{key}]=v")), Ok(parts) if parts == (Some(&key), "v"));
+    }
+
+    #[test]
     fn parse_compound_assignment_value() {
         let options = ParserOptions::default();
         let parse = |value| super::parse_compound_assignment_value(value, &options);
@@ -2224,6 +2275,9 @@ mod tests {
                 if key.value == "key"
                     && value.value == "value"
                     && other.value == r#""other one""#);
+
+        assert_matches!(parse("([a b]=1)").as_deref(), Some([(Some(key), value)])
+            if key.value == "a b" && value.value == "1");
 
         // Text that is not exclusively a compound value must not be accepted; otherwise trailing
         // shell syntax hidden in an expanded value would be silently dropped.

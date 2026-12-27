@@ -30,6 +30,15 @@ pub enum ErrorKind {
     #[error("cannot assign list to array member")]
     AssigningListToArrayMember,
 
+    /// An element of a compound array assignment has an empty subscript.
+    #[error("{0}: bad array subscript")]
+    BadArraySubscript(String),
+
+    /// An element without a subscript was assigned to an associative array, along with others
+    /// that have one.
+    #[error("{0}: must use subscript when assigning associative array")]
+    MissingArraySubscript(String),
+
     /// An attempt was made to convert an associative array to an indexed array.
     #[error("cannot convert associative array to indexed array")]
     ConvertingAssociativeArrayToIndexedArray,

@@ -126,6 +126,11 @@ pub enum TokenizerError {
     #[error("unterminated expansion")]
     UnterminatedExpansion,
 
+    /// An element of a compound array assignment (e.g., `a=([x`) started with a bracket that
+    /// was still open at the end of the input stream.
+    #[error("unterminated array subscript")]
+    UnterminatedSubscript,
+
     /// An error occurred decoding UTF-8 characters in the input stream.
     #[error("failed to decode UTF-8 characters")]
     FailedDecoding,
@@ -152,8 +157,9 @@ pub enum TokenizerError {
     #[error("unterminated here document; tag(s) {0} declared at {1}")]
     UnterminatedHereDocuments(String, String),
 
-    /// Expansions delimited by brackets (`$(...)`, `$((...))`, `$[...]` and `${...}`) were
-    /// nested in one another more deeply than the tokenizer supports.
+    /// Expansions delimited by brackets (`$(...)`, `$((...))`, `$[...]` and `${...}`), or the
+    /// subscripts of array elements, were nested in one another more deeply than the tokenizer
+    /// supports.
     #[error("expansions nested too deeply (limit: {})", MAX_EXPANSION_NESTING)]
     ExpansionNestingTooDeep,
 
@@ -175,6 +181,7 @@ impl TokenizerError {
                 | Self::UnterminatedBackquote(..)
                 | Self::UnterminatedCommandSubstitution
                 | Self::UnterminatedExpansion
+                | Self::UnterminatedSubscript
                 | Self::UnterminatedVariable
                 | Self::UnterminatedExtendedGlob(..)
                 | Self::UnterminatedHereDocuments(..)
@@ -251,7 +258,8 @@ struct CrossTokenParseState {
 }
 
 /// An expansion delimited by brackets, whose contents are tokenized recursively (as a
-/// [`ExpansionFrame`] of their own) while it's consumed as part of a word.
+/// [`ExpansionFrame`] of their own) while it's consumed as part of a word. A subscript isn't
+/// an expansion, but its end is found in the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NestedExpansion {
     /// `$(...)`
@@ -262,6 +270,8 @@ enum NestedExpansion {
     LegacyArithmeticExpansion,
     /// `${...}`
     ParameterExpansion,
+    /// The `[...]` at the start of an element of a compound array assignment.
+    Subscript,
 }
 
 impl NestedExpansion {
@@ -269,16 +279,17 @@ impl NestedExpansion {
     const fn closing_char(self) -> char {
         match self {
             Self::CommandSubstitution | Self::ArithmeticExpansion => ')',
-            Self::LegacyArithmeticExpansion => ']',
+            Self::LegacyArithmeticExpansion | Self::Subscript => ']',
             Self::ParameterExpansion => '}',
         }
     }
 
-    /// Returns whether the expansion's contents are arithmetic, where `<<` is a shift.
+    /// Returns whether the expansion's contents are arithmetic, where `<<` is a shift. (So may
+    /// a subscript's be. If not, they're text, where `<<` has no meaning either.)
     const fn is_arithmetic(self) -> bool {
         matches!(
             self,
-            Self::ArithmeticExpansion | Self::LegacyArithmeticExpansion
+            Self::ArithmeticExpansion | Self::LegacyArithmeticExpansion | Self::Subscript
         )
     }
 
@@ -287,7 +298,7 @@ impl NestedExpansion {
     const fn opening_char(self) -> Option<char> {
         match self {
             Self::CommandSubstitution | Self::ArithmeticExpansion => Some('('),
-            Self::LegacyArithmeticExpansion => Some('['),
+            Self::LegacyArithmeticExpansion | Self::Subscript => Some('['),
             Self::ParameterExpansion => None,
         }
     }
@@ -305,6 +316,7 @@ impl NestedExpansion {
     const fn unterminated_error(self) -> TokenizerError {
         match self {
             Self::ParameterExpansion => TokenizerError::UnterminatedVariable,
+            Self::Subscript => TokenizerError::UnterminatedSubscript,
             _ => TokenizerError::UnterminatedExpansion,
         }
     }
@@ -335,9 +347,44 @@ struct ExpansionFrame {
     /// arithmetic expansion's contents, `<<` is always a shift; see
     /// [`NestedExpansion::is_arithmetic`].)
     arithmetic_command_parens: usize,
+    /// Current state of reading a compound array assignment.
+    compound_assignment: CompoundAssignmentState,
+    /// How many parens are open in the `[[ ... ]]` command being read, if any (`None` outside
+    /// one). It can't hold an assignment, but a regex in it may look like one (e.g.,
+    /// `a=([^[]*)`). `[[` is taken to start one wherever it's a word; if it's in fact an argument,
+    /// then at worst a bracket in a later compound assignment is read as ordinary text.
+    extended_test_parens: Option<usize>,
+}
+
+/// Where the tokenizer is in a compound array assignment, e.g. `a=(x [k]=y)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CompoundAssignmentState {
+    /// Not in one.
+    #[default]
+    None,
+    /// The next char is the `(` that opens the list of elements.
+    BeforeElements,
+    /// In the list of elements, where a word that starts with a `[` holds everything up to the
+    /// `]` that pairs with it, even blanks and operators.
+    InElements,
 }
 
 impl ExpansionFrame {
+    /// Keeps track, given a token that has ended, of whether we're in a `[[ ... ]]` command.
+    fn note_token(&mut self, token: &str, is_operator: bool) {
+        // Where blanks are kept, they may lead the token.
+        let token = token.trim_start_matches(is_blank);
+        self.extended_test_parens = match (self.extended_test_parens, token, is_operator) {
+            (None, "[[", false) => Some(0),
+            (Some(parens), "(", true) => Some(parens + 1),
+            // The last three can only be in a `[[ ... ]]` in the parens of a regex. Otherwise, the
+            // `[[` was an argument.
+            (Some(0), "]]", false) | (Some(0), ")" | ";" | "&", true) => None,
+            (Some(parens), ")", true) => Some(parens - 1),
+            (parens, ..) => parens,
+        };
+    }
+
     /// Notes that `c` was read unquoted from the frame's own contents (not from anything
     /// nested in them), keeping count of the closing chars the expansion needs: an opener
     /// needs one more, and a closing char that doesn't end the expansion closes an opener.
@@ -512,6 +559,10 @@ impl TokenParseState {
         }
 
         let current_here_state = std::mem::take(&mut cross_token_state.frame.here_state);
+        cross_token_state
+            .frame
+            .note_token(&self.token_so_far, self.token_is_operator);
+
         match current_here_state {
             HereState::NextTokenIsHereTag { remove_tabs } => {
                 // Don't yield the operator as a token yet. We need to make sure we collect
@@ -751,6 +802,16 @@ pub(crate) fn legacy_arithmetic_expansion_body<'a>(
     expansion_body(input, options, NestedExpansion::LegacyArithmeticExpansion)
 }
 
+/// Given the text following the `[` that opens the subscript of an element in a compound array
+/// assignment, returns the subscript, i.e. the text before the `]` that pairs with the `[`. As
+/// for the other expansions, quoted brackets and those in nested expansions don't count.
+pub(crate) fn subscript_body<'a>(
+    input: &'a str,
+    options: &TokenizerOptions,
+) -> Result<&'a str, TokenizerError> {
+    expansion_body(input, options, NestedExpansion::Subscript)
+}
+
 fn expansion_body<'a>(
     input: &'a str,
     options: &TokenizerOptions,
@@ -790,6 +851,25 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                 frame: ExpansionFrame::default(),
             },
         }
+    }
+
+    /// Returns a tokenizer for the value of a compound array assignment on its own, e.g.
+    /// `(x [k]=y)`.
+    pub fn for_compound_assignment_value(reader: &'a mut R, options: &TokenizerOptions) -> Self {
+        let mut tokenizer = Self::new(reader, options);
+        tokenizer.cross_state.frame.compound_assignment = CompoundAssignmentState::BeforeElements;
+        tokenizer
+    }
+
+    /// Returns whether a `(` right after the given word opens the elements of a compound array
+    /// assignment, going by the word and by what it's in.
+    fn starts_compound_assignment(&self, word: &str) -> bool {
+        let frame = &self.cross_state.frame;
+        !self.options.sh_mode
+            && frame.extended_test_parens.is_none()
+            && frame.arithmetic_command_parens == 0
+            // Where blanks are kept, they may lead the word.
+            && is_start_of_assignment(word.trim_start_matches(is_blank))
     }
 
     #[expect(clippy::unnecessary_wraps)]
@@ -1175,8 +1255,9 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
         // Directly inside `${...}`, text is a word, not a command: bash recognizes no
         // here-documents, comments or extglobs there.
         let in_parameter_expansion = expansion == Some(NestedExpansion::ParameterExpansion);
-        let in_legacy_arithmetic_expansion =
-            expansion == Some(NestedExpansion::LegacyArithmeticExpansion);
+        let in_subscript = expansion == Some(NestedExpansion::Subscript);
+        let in_brackets =
+            in_subscript || expansion == Some(NestedExpansion::LegacyArithmeticExpansion);
         let in_arithmetic_expansion = expansion.is_some_and(NestedExpansion::is_arithmetic);
 
         while result.is_none() {
@@ -1354,6 +1435,12 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                     if in_arithmetic_expansion || in_parameter_expansion {
                         // Operators have no effect here: arithmetic contents are arithmetic
                         // throughout, and `${...}` contents are a word, not a command.
+                    } else if state.is_specific_operator("(")
+                        && self.cross_state.frame.compound_assignment
+                            == CompoundAssignmentState::BeforeElements
+                    {
+                        self.cross_state.frame.compound_assignment =
+                            CompoundAssignmentState::InElements;
                     } else if self.cross_state.frame.arithmetic_command_parens > 0 {
                         // A `((...))` command ends at the `)` that balances its first `(`.
                         let parens = &mut self.cross_state.frame.arithmetic_command_parens;
@@ -1362,6 +1449,9 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                         } else if state.is_specific_operator(")") {
                             *parens -= 1;
                         }
+                    } else if state.is_specific_operator(")") {
+                        // If this ends a compound assignment's elements, they're over.
+                        self.cross_state.frame.compound_assignment = CompoundAssignmentState::None;
                     } else if state.is_specific_operator("<<") {
                         self.cross_state.frame.here_state =
                             HereState::NextTokenIsHereTag { remove_tabs: false };
@@ -1437,12 +1527,26 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             }
             //
             // [Extension]
+            // A bracket that starts an element of a compound assignment opens a subscript, or
+            // (e.g., in `a=([a-z]*)`) could for all we know until it's closed.
+            else if c == '['
+                && state.unquoted()
+                && self.cross_state.frame.compound_assignment == CompoundAssignmentState::InElements
+                && (!state.started_token() || state.only_blanks_so_far())
+            {
+                self.consume_char()?;
+                state.append_char(c);
+                self.consume_nested_expansion(&mut state, NestedExpansion::Subscript)?;
+            }
+            //
+            // [Extension]
             // If extended globbing is enabled, the last consumed character is an
             // unquoted start of an extglob pattern, *and* if the current character
             // is an open parenthesis, then this begins an extglob pattern.
             else if c == '('
                 && self.options.enable_extended_globbing
                 && !in_parameter_expansion
+                && !in_subscript
                 && state.unquoted()
                 && !state.in_operator()
                 && state
@@ -1522,6 +1626,10 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             //
             } else if state.unquoted() && Self::can_start_operator(c) {
                 if state.started_token() {
+                    if c == '(' && self.starts_compound_assignment(state.current_token()) {
+                        self.cross_state.frame.compound_assignment =
+                            CompoundAssignmentState::BeforeElements;
+                    }
                     result = state.delimit_current_token(
                         TokenEndReason::OperatorStart,
                         &mut self.cross_state,
@@ -1559,8 +1667,8 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             //
             // N.B. Inside a parameter expansion, everything left belongs to the word, even
             // where no token was started: a `#` there never starts a comment (e.g., `${#x}`).
-            // Nor does it in a `$[...]`. (It might in a `$((...))`, which can turn out to be a
-            // command substitution that starts with a subshell.)
+            // Nor does it in a `$[...]` or a subscript. (It might in a `$((...))`, which can turn out
+            // to be a command substitution that starts with a subshell.)
             //
             // Elsewhere, the `!only_blanks_so_far` clause keeps a comment recognizable inside a
             // nested expansion. Blanks are kept in tokens there, so a `#` after them follows a
@@ -1569,7 +1677,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             //
             else if !state.token_is_operator
                 && (in_parameter_expansion
-                    || (c == '#' && in_legacy_arithmetic_expansion)
+                    || (c == '#' && in_brackets)
                     || (state.started_token() && !(c == '#' && state.only_blanks_so_far())))
             {
                 self.consume_char()?;
@@ -1735,6 +1843,21 @@ fn append_expansion_token(
         }
         _ => state.append_str(text),
     }
+}
+
+/// Returns whether a word is what an assignment starts with: a variable's name, possibly a
+/// subscript (even if a list can't be assigned to an element), and `=` or `+=`.
+fn is_start_of_assignment(word: &str) -> bool {
+    let Some(target) = word.strip_suffix('=') else {
+        return false;
+    };
+    let target = target.strip_suffix('+').unwrap_or(target);
+    let name = match target.split_once('[') {
+        Some((name, subscript)) if subscript.ends_with(']') => name,
+        _ => target,
+    };
+    name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 const fn is_blank(c: char) -> bool {
@@ -2536,6 +2659,83 @@ HERE2
             assert_matches!(&tokens[..], [Token::Word(first, _), Token::Word(second, _)]
                 if first == word && second == "b",
                 "for {word:?}");
+        }
+    }
+
+    /// Tokenizes `input`, and returns the text of its words (and not its operators).
+    fn words(input: &str, options: &TokenizerOptions) -> Result<Vec<String>, TokenizerError> {
+        Ok(tokenize_str_with_options(input, options)?
+            .into_iter()
+            .filter_map(|token| match token {
+                Token::Word(word, _) => Some(word),
+                Token::Operator(..) => None,
+            })
+            .collect())
+    }
+
+    #[test]
+    fn tokenize_bracket_in_compound_assignment() -> Result<()> {
+        let options = TokenizerOptions::default();
+        for (input, expected) in [
+            // Only one that starts an element holds blanks and operators.
+            (
+                "a=([b c]=1 [d;(]e f[g h)",
+                &["a=", "[b c]=1", "[d;(]e", "f[g", "h"][..],
+            ),
+            ("a+=(b\n\t[c #d]=1)", &["a+=", "b", "[c #d]=1"]),
+            ("a[1]=([b c]=1)", &["a[1]=", "[b c]=1"]),
+            // The end of a command substitution depends on it, too.
+            ("$(a=(b [)] c)) d", &["$(a=(b [)] c))", "d"]),
+            ("$([[ a ]] && a=([)])) d", &["$([[ a ]] && a=([)]))", "d"]),
+            // The elements end at the `)`.
+            ("a=(b) [c d", &["a=", "b", "[c", "d"]),
+            // These aren't compound assignments.
+            ("echo [b c", &["echo", "[b", "c"]),
+            ("a= ([b c)", &["a=", "[b", "c"]),
+            ("1a=([b c)", &["1a=", "[b", "c"]),
+            ("((a=([b c)))", &["a=", "[b", "c"]),
+            (
+                "[[ a =~ b=([c d) ]]",
+                &["[[", "a", "=~", "b=", "[c", "d", "]]"],
+            ),
+            (
+                "[[ a =~ (;|\n|]])b=([c d) ]]",
+                &["[[", "a", "=~", "]]", "b=", "[c", "d", "]]"],
+            ),
+            // What's before one doesn't matter, though.
+            (
+                "[[ a =~ b ]] && c=([d e])",
+                &["[[", "a", "=~", "b", "]]", "c=", "[d e]"],
+            ),
+            (
+                "echo =~ [[; c=([d e])",
+                &["echo", "=~", "[[", "c=", "[d e]"],
+            ),
+            ("(echo [[) & c=([d e])", &["echo", "[[", "c=", "[d e]"]),
+        ] {
+            assert_eq!(words(input, &options)?, expected, "for {input:?}");
+        }
+
+        // There are no arrays in sh.
+        let sh_options = TokenizerOptions {
+            sh_mode: true,
+            ..options
+        };
+        assert_eq!(words("a=([b c])", &sh_options)?, ["a=", "[b", "c]"]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn tokenize_unterminated_bracket_in_compound_assignment() {
+        for input in ["a=([", "a=([b[c]=1)", "a=(b [c)", "$(a=([b)"] {
+            let result = tokenize_str(input);
+            assert_matches!(
+                &result,
+                Err(TokenizerError::UnterminatedSubscript),
+                "{input:?}"
+            );
+            assert!(result.is_err_and(|err| err.is_incomplete()));
         }
     }
 

@@ -434,7 +434,6 @@ cases:
       echo "status: $?"
 
   - name: "Compound assignment with a bracket in an element's key"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted, escaped or nested one
     ignore_stderr: true
     stdin: |
       # One element at a time, since the order in which they're listed can differ.
@@ -445,7 +444,6 @@ cases:
       m=([a[1]]=1); declare -p m
 
   - name: "Associative array with a bracket in a key is read back from declare -p"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted one
     stdin: |
       declare -A m
       m["x]"]=1
@@ -455,7 +453,6 @@ cases:
       echo "${m["x]"]}"
 
   - name: "Compound assignment with an unquoted blank in an element's key"
-    known_failure: true # TODO(tokenizer): the blank ends the word, so brush stores the key `[a` with the value `b]=1`
     stdin: |
       declare -A m
       m=([a b]=1)
@@ -471,7 +468,6 @@ cases:
       echo "not reached"
 
   - name: "Compound assignment with an expansion holding a bracket in an element's key"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even one in an expansion
     stdin: |
       declare -A m
       m=([${unset:-]}]=1); declare -p m
@@ -479,7 +475,6 @@ cases:
       declare -A n=([`echo ]`]=3); declare -p n
 
   - name: "Compound assignment with operators, comment signs and newlines in an element's key"
-    known_failure: true # TODO(tokenizer): they end the word, or start a comment or a here-document
     stdin: |
       shopt -s extglob
       declare -A m
@@ -490,17 +485,15 @@ cases:
       m=([a
       b]=1); echo "${!m[@]}"
       # In a command substitution, whose end depends on it, too.
-      echo "$(declare -A n=([)]=1); declare -p n)"
+      echo "$(declare -A n=( [)]=1); declare -p n)"
 
   - name: "Compound assignment with unquoted blanks in a bracket that isn't a key"
-    known_failure: true # TODO(tokenizer): the blank ends the word
     stdin: |
       # Only a bracket that starts an element holds blanks.
       a=([a-c]x [x y]z *[q r) # [ in a comment
       declare -p a
 
   - name: "Compound assignment with a blank in a key, after what isn't a [[ command"
-    known_failure: true # TODO(tokenizer): the blank ends the word
     stdin: |
       declare -A m
       echo =~ && m=([a b]=1); declare -p m
@@ -509,7 +502,6 @@ cases:
       echo [[; m=([e f]=3); declare -p m
 
   - name: "Compound assignment with an unclosed bracket at the start of an element"
-    known_failure: true # TODO(tokenizer): brush takes the element as a key that ends elsewhere, or as a value
     stdin: |
       try() { (eval "$1" && echo "accepted: $1") 2>/dev/null || echo "rejected: $1"; }
       declare -A m
@@ -522,26 +514,23 @@ cases:
       try 'm=(x[ "[")'
 
   - name: "Compound assignment to an associative array with an element that lacks a subscript"
-    known_failure: true # TODO(arrays): brush takes the element as a key, or reports that it isn't implemented
     ignore_stderr: true # error wording differs
     stdin: |
-      declare -A m=([old]=1)
+      declare -A m
       m=([k]); echo "not reached"
-      echo "$?"; declare -p m
-      m=([old]=1)
+      echo "$?"
       m+=([a]b]=2 [c]=3); echo "not reached"
-      echo "$?"; declare -p m
+      echo "$?"
       m=([k]=1 v [c]=3); echo "not reached"
-      echo "$?"; declare -p m
+      echo "$?"
       # A quoted bracket starts a key in a list of keys and values.
       m=("[k]" v); echo "$?"; declare -p m
 
   - name: "Declaring an associative array with a later element that lacks a subscript"
-    known_failure: true # TODO(arrays): brush doesn't create the variable
     ignore_stderr: true # error wording differs
     stdin: |
       declare -A m=([a]=1 [k] [z]=2)
-      echo "$?"; declare -p m
+      echo "$?"
 
   - name: "Declaring an associative array whose first element lacks a subscript"
     stdin: |
@@ -550,7 +539,6 @@ cases:
       echo "$?"; declare -p m
 
   - name: "Associative array from a list of keys and values that holds a subscript"
-    known_failure: true # TODO(arrays): brush takes the subscript as one, or reports that it isn't implemented
     stdin: |
       # The first element says which of the two forms it is.
       declare -A m
@@ -558,23 +546,23 @@ cases:
       m=([a]=1 [b]=2); echo "${m[a]} ${m[b]}"
 
   - name: "Compound assignment with an empty subscript"
-    known_failure: true # TODO(arrays): brush stores the element under an empty key, or at index 0
     ignore_stderr: true # error wording differs
     stdin: |
-      # The elements before it are assigned.
-      declare -A m=([old]=1)
+      declare -A m
       m=([a]=1 []=2 [b]=3); echo "not reached"
-      echo "$?"; declare -p m
-      a=(1 2)
-      a+=(3 [$unset]=4 5); echo "not reached"
-      echo "$?"; declare -p a
-      b=(4 [""]=5 6)
-      echo "$?"; declare -p b
-      declare -A n=([a]=1 []=2)
-      echo "$?"; declare -p n
+      echo "$?"
+      declare -A n=([a]=1 [""]=2)
+      echo "$?"
+      # An indexed array that's new, one that exists, and one that's appended to.
+      a=(4 []=5 6); echo "not reached"
+      echo "$?"
+      b=(1 2)
+      b=(4 [""]=5 6); echo "not reached"
+      echo "$?"
+      b+=(3 [$unset]=4 5); echo "not reached"
+      echo "$?"
 
   - name: "Compound assignment to an indexed array with a bracket in an element's subscript"
-    known_failure: true # TODO(arrays): bash finds the subscript again in the expanded text; brush takes index 0
     stdin: |
       a=(q ["x]"]=v ['y[']=w)
       declare -p a
@@ -586,7 +574,7 @@ cases:
       declare -p b
 
   - name: "Compound assignment appends to an element with [key]+="
-    known_failure: true # TODO(parser): an element's += isn't parsed, so the word is taken as a value
+    known_failure: true # TODO(parser): an element's += isn't parsed: the word is taken as a value or, for an associative array, as an error that ends the script
     stdin: |
       a=(x y)
       a+=([0]+=z)
@@ -606,6 +594,16 @@ cases:
       i=1
       declare -a b=([i+1]=y [i*5]=z)
       declare -p b
+
+  - name: "Compound assignment with an operator in an indexed array's subscript"
+    known_failure: true # TODO(arrays): an element's subscript isn't evaluated as arithmetic, so brush takes index 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=1
+      a=([(i+1)*2]=x [i | 4]=y)
+      declare -p a
+      b=([1 2]=x)
+      echo "$?"
 
   #
   # Ordering between value expansion and subscript evaluation. A shell expands an

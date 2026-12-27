@@ -1701,6 +1701,17 @@ async fn apply_assignment(
                 export = true;
             }
 
+            // A plain assignment to an associative array fails if its first element starts with a
+            // bracket but has no key. (For the builtins that declare variables, that element
+            // starts a list of keys and values, as it does here if the bracket is quoted.)
+            if existing_value.value().is_associative_array()
+                && let ast::AssignmentValue::Array(elements) = &assignment.value
+                && let Some((None, first)) = elements.first()
+                && first.value.starts_with('[')
+            {
+                return Err(error::ErrorKind::MissingArraySubscript(first.value.clone()).into());
+            }
+
             existing_value.assign(new_value, assignment.append)?;
         }
 
@@ -1740,7 +1751,12 @@ async fn apply_assignment(
                 };
                 ShellValue::String(s)
             }
-            ShellValueLiteral::Array(values) => ShellValue::indexed_array_from_literals(values),
+            values @ ShellValueLiteral::Array(_) => {
+                let mut array =
+                    ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::IndexedArray));
+                array.assign(values, false)?;
+                array.value().clone()
+            }
         }
     };
 

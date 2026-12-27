@@ -306,8 +306,7 @@ impl ShellVariable {
                         self.assign_at_index(String::from("0"), new_value, append)
                     }
                     ShellValueLiteral::Array(new_values) => {
-                        ShellValue::update_indexed_array_from_literals(existing_values, new_values);
-                        Ok(())
+                        ShellValue::update_indexed_array_from_literals(existing_values, new_values)
                     }
                 },
                 ShellValue::AssociativeArray(existing_values) => match value {
@@ -350,7 +349,10 @@ impl ShellVariable {
                     | ShellValue::Dynamic { .. },
                     ShellValueLiteral::Array(literal_values),
                 ) => {
-                    self.value = ShellValue::indexed_array_from_literals(literal_values);
+                    // Not `indexed_array_from_literals`, which can't report an error.
+                    let mut values = BTreeMap::new();
+                    ShellValue::update_indexed_array_from_literals(&mut values, literal_values)?;
+                    self.value = ShellValue::IndexedArray(values);
                     Ok(())
                 }
 
@@ -831,22 +833,24 @@ impl ShellValue {
         Self::IndexedArray(owned_values)
     }
 
-    /// Returns a new indexed array value constructed from the given literals.
+    /// Returns a new indexed array value constructed from the given literals, up to the first
+    /// (if any) that has an empty subscript. Use [`ShellVariable::assign`] to have that reported.
     ///
     /// # Arguments
     ///
     /// * `literals` - The literals to construct the indexed array from.
     pub fn indexed_array_from_literals(literals: ArrayLiteral) -> Self {
         let mut values = BTreeMap::new();
-        Self::update_indexed_array_from_literals(&mut values, literals);
+        let _ = Self::update_indexed_array_from_literals(&mut values, literals);
 
         Self::IndexedArray(values)
     }
 
+    /// Adds elements to an indexed array in order, up to the first that's in error (if any).
     fn update_indexed_array_from_literals(
         existing_values: &mut BTreeMap<u64, String>,
         literal_values: ArrayLiteral,
-    ) {
+    ) -> Result<(), error::Error> {
         let mut new_key = if let Some((largest_index, _)) = existing_values.last_key_value() {
             largest_index + 1
         } else {
@@ -854,13 +858,24 @@ impl ShellValue {
         };
 
         for (key, value) in literal_values.0 {
+            let (key, value) = match key {
+                Some(key) => split_indexed_array_element(key, value),
+                None => (None, value),
+            };
+
             if let Some(key) = key {
+                if key.is_empty() {
+                    return Err(empty_subscript_error(&value));
+                }
+
                 new_key = key.parse().unwrap_or(0);
             }
 
             existing_values.insert(new_key, value);
             new_key += 1;
         }
+
+        Ok(())
     }
 
     /// Returns a new associative array value constructed from the given literals.
@@ -875,27 +890,36 @@ impl ShellValue {
         Ok(Self::AssociativeArray(values))
     }
 
+    /// Adds elements to an associative array in order, up to the first that's in error (if any).
+    ///
+    /// The first element says how to take them all: if it has a subscript, then all must have
+    /// one. Otherwise they're keys and values in turn, and a subscript is just text.
     fn update_associative_array_from_literals(
         existing_values: &mut BTreeMap<String, String>,
         literal_values: ArrayLiteral,
     ) -> Result<(), error::Error> {
-        let mut current_key = None;
-        for (key, value) in literal_values.0 {
-            if let Some(current_key) = current_key.take() {
-                if key.is_some() {
-                    return error::unimp("misaligned keys/values in associative array literal");
-                } else {
-                    existing_values.insert(current_key, value);
-                }
-            } else if let Some(key) = key {
-                existing_values.insert(key, value);
-            } else {
-                current_key = Some(value);
-            }
-        }
+        let mut elements = literal_values.0.into_iter();
 
-        if let Some(current_key) = current_key {
-            existing_values.insert(current_key, String::new());
+        if matches!(elements.as_slice().first(), Some((Some(_), _))) {
+            for (key, value) in elements {
+                let Some(key) = key else {
+                    return Err(error::ErrorKind::MissingArraySubscript(value).into());
+                };
+                if key.is_empty() {
+                    return Err(empty_subscript_error(&value));
+                }
+
+                existing_values.insert(key, value);
+            }
+        } else {
+            let to_text = |(key, value): (Option<String>, String)| match key {
+                Some(key) => array_element_text(&key, &value),
+                None => value,
+            };
+            while let Some(key) = elements.next().map(to_text) {
+                let value = elements.next().map(to_text).unwrap_or_default();
+                existing_values.insert(key, value);
+            }
         }
 
         Ok(())
@@ -1092,6 +1116,48 @@ impl ShellValue {
             Self::Dynamic { getter, .. } => getter(shell).to_assignable_str(index, shell),
         }
     }
+}
+
+/// Splits an element of a compound assignment to an indexed array into its subscript (if any) and
+/// its value, given those it had before they were expanded.
+///
+/// For an indexed array, bash finds where the subscript ends in the expanded text, not in what was
+/// written. That only differs if the expanded subscript has brackets that aren't paired: the
+/// element `["x]"]=v` is then a value, `[x]]=v`.
+fn split_indexed_array_element(subscript: String, value: String) -> (Option<String>, String) {
+    if !subscript.contains(['[', ']']) {
+        return (Some(subscript), value);
+    }
+
+    let text = array_element_text(&subscript, &value);
+    let mut depth = 0;
+    let end = text.find(|c| {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => (),
+        }
+        depth == 0
+    });
+
+    let split = end
+        .and_then(|end| text.split_at_checked(end))
+        .and_then(|(start, rest)| Some((start.strip_prefix('[')?, rest.strip_prefix("]=")?)))
+        .map(|(subscript, value)| (subscript.to_owned(), value.to_owned()));
+    match split {
+        Some((subscript, value)) => (Some(subscript), value),
+        None => (None, text),
+    }
+}
+
+/// Returns an element of a compound assignment as text.
+fn array_element_text(subscript: &str, value: &str) -> String {
+    std::format!("[{subscript}]={value}")
+}
+
+/// Returns the error for an element of a compound assignment that has an empty subscript.
+fn empty_subscript_error(value: &str) -> error::Error {
+    error::ErrorKind::BadArraySubscript(array_element_text("", value)).into()
 }
 
 fn get_key_for_indexed_array(
