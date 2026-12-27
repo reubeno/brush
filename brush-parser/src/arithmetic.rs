@@ -109,6 +109,10 @@ peg::parser! {
             "(" _ expr:expression() _ ")" { expr }
         }
 
+        // Cached: an operand is tried as the target of an assignment, of `++` and of `--` before
+        // it's taken as a plain reference. Each attempt parses its subscript, so nested subscripts
+        // would otherwise take time exponential in their depth.
+        #[cache]
         rule lvalue() -> ast::ArithmeticTarget =
             name:variable_name() "[" index:expression() "]" {
                 ast::ArithmeticTarget::ArrayElement(name.to_owned(), Box::new(index))
@@ -206,5 +210,22 @@ mod tests {
     #[test]
     fn parse_rejects_an_incomplete_expression() {
         assert!(parse("1 +").is_err());
+    }
+
+    #[test]
+    fn parse_nested_subscripts_quickly() {
+        // An operand is tried as several kinds of assignment before it's taken as a reference;
+        // unless its parse is memoized, each of them parses the subscript again, taking time
+        // exponential in the nesting depth.
+        let nested = |suffix: &str| std::format!("{}0{}", "a[".repeat(30), suffix);
+        assert!(matches!(
+            parse(&nested(&"]".repeat(30))),
+            Ok(ast::ArithmeticExpr::Reference(_))
+        ));
+        assert!(matches!(
+            parse(&nested(&"]++".repeat(30))),
+            Ok(ast::ArithmeticExpr::UnaryAssignment(..))
+        ));
+        assert!(parse(&nested("")).is_err());
     }
 }

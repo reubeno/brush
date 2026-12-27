@@ -171,6 +171,8 @@ mod tests {
         // More input can't repair a bad token, so don't sit waiting for it.
         assert!(!needs_more_input_locked(&shell, "echo ;;\n"));
         assert!(!needs_more_input_locked(&shell, "echo ;; \\\n"));
+        // Nor one in a nested subshell, which isn't read as arithmetic first.
+        assert!(!needs_more_input_locked(&shell, "( (echo ;;\n"));
     }
 
     #[tokio::test]
@@ -182,5 +184,9 @@ mod tests {
         assert!(needs_more_input_locked(&shell, "cat <<EOF\n"));
         assert!(needs_more_input_locked(&shell, "echo 'unterminated\n"));
         assert!(needs_more_input_locked(&shell, "true &&\n"));
+        assert!(needs_more_input_locked(&shell, "( (echo\n"));
+        assert!(needs_more_input_locked(&shell, "((1 +\n"));
+        assert!(needs_more_input_locked(&shell, "case x in x) echo\n"));
+        assert!(needs_more_input_locked(&shell, "for x in a; {\n"));
     }
 }

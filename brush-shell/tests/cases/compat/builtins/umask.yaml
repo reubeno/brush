@@ -39,10 +39,18 @@ cases:
       umask
 
   - name: "umask -p -S prints a reusable symbolic command"
-    known_failure: true # TODO(umask): prints `umask u=...`, without `-S`
     stdin: |
       umask 022
       umask -p -S
+
+  - name: "umask -S with a mode prints the new mask"
+    stdin: |
+      umask 022
+      umask -S 027; echo "status: $?"
+      umask -S g-r
+      umask -p -S 077
+      umask -p 022
+      umask
 
   - name: "umask takes a symbolic mode"
     stdin: |

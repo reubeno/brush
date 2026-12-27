@@ -307,3 +307,22 @@ cases:
     stdin: |
       mapfile -t -d -- arr <<< 'a--b'; declare -p arr
       mapfile -t -s -0 arr <<< $'a\nb'; declare -p arr
+
+  - name: "mapfile takes control bytes from nonterminal input as data"
+    env:
+      LC_ALL: C
+    stdin: |
+      printf 'a\003b\n\004c\nd\n' | {
+        mapfile -t arr
+        echo "pipe status=$? count=${#arr[@]}"
+        printf '<%s>\n' "${arr[@]}"
+      }
+      printf 'a\003b\n\004c\nd\n' > input
+      mapfile -t arr < input
+      echo "file count=${#arr[@]}"
+      printf '<%s>\n' "${arr[@]}"
+      printf 'x\004\004y' | {
+        mapfile -t -d $'\004' arr
+        echo "EOT delimiter count=${#arr[@]}"
+        printf '<%s>\n' "${arr[@]}"
+      }

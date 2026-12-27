@@ -151,3 +151,15 @@ cases:
       touch abc
       touch abd
       echo a*
+
+  - name: "A script with a comment that isn't valid UTF-8"
+    known_failure: true # TODO(tokenizer): brush refuses the whole script
+    stdin: |
+      printf '# \351t\351\necho "ran"\n' >script.sh
+      source ./script.sh
+
+  - name: "A script with a word that isn't valid UTF-8"
+    known_failure: true # TODO(tokenizer): brush refuses the whole script; bash writes the byte unchanged
+    stdin: |
+      printf 'echo \351t\351\n' >script.sh
+      source ./script.sh | od -An -tx1

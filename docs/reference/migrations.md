@@ -64,7 +64,7 @@ Additive APIs do not require entries.
 External consumer trials are optional outer-loop verification, separate from
 authoring migration notes for hypothetical consumers of a changed API.
 Use the
-[evaluate-migration-guide skill](../../.github/skills/evaluate-migration-guide/SKILL.md)
+[evaluate-migration-guide skill](../../.agents/skills/evaluate-migration-guide/SKILL.md)
 when a maintainer requests such a trial.
 
 When evaluating a guide against a consumer, record its revision, resolved
@@ -80,7 +80,7 @@ Keep old-version examples explicitly marked as such; current-version examples
 should be runnable doctests where practical.
 
 Agents can use the
-[breaking-api-change skill](../../.github/skills/breaking-api-change/SKILL.md)
+[breaking-api-change skill](../../.agents/skills/breaking-api-change/SKILL.md)
 for authoring and reviewing required edits against published APIs. Keep revision
 snapshots and evaluation details in the PR description rather than the migration
 instructions.

@@ -52,3 +52,23 @@ cases:
         (continue 2; echo "continued $i: $?")
       done
       echo done
+
+  - name: "Subshells and arithmetic nested in parentheses"
+    stdin: |
+      ( ( ( (echo "deep") ) ) )
+      ((((1 + 2) * (3)) == 9)) && echo "arithmetic"
+      ((echo "one"); echo "two")
+
+  - name: "A syntax error in nested subshells"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ( (echo ;;
+
+  - name: "Subshells nested very deeply"
+    skip: true # TODO(parser): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
+    ignore_stderr: true
+    stdin: |
+      cmd=:
+      for ((i = 0; i < 2000; i++)); do cmd="( $cmd )"; done
+      eval "$cmd"
+      echo "status: $?"

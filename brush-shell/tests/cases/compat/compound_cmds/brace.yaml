@@ -3,3 +3,12 @@ cases:
   - name: "Brace command"
     stdin: |
       { echo 'hi'; }
+
+  - name: "Brace groups nested very deeply"
+    skip: true # TODO(parser): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
+    ignore_stderr: true
+    stdin: |
+      cmd=:
+      for ((i = 0; i < 2000; i++)); do cmd="{ $cmd; }"; done
+      eval "$cmd"
+      echo "status: $?"

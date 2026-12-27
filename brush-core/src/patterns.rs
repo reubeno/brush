@@ -806,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::cognitive_complexity)]
+    #[allow(clippy::cognitive_complexity)]
     fn test_matching() -> Result<()> {
         assert!(Pattern::from("abc").exactly_matches("abc")?);
 

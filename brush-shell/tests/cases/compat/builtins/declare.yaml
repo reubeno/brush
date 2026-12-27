@@ -402,6 +402,24 @@ cases:
       i() { until :; do echo x; done; ( echo s; echo t ); }
       declare -f i
 
+  - name: "Displaying a function with blanks next to the parentheses of an arithmetic command"
+    known_failure: true # TODO(parser): the blanks are dropped
+    stdin: |
+      f() { (( x + 1 )); }
+      declare -f f
+
+  - name: "Displaying a function with several blanks in a row in an arithmetic command"
+    known_failure: true # TODO(parser): they become one
+    stdin: |
+      f() { ((x  +  1)); }
+      declare -f f
+
+  - name: "Displaying a function with blanks next to the parentheses of an arithmetic for loop"
+    known_failure: true # TODO(parser): the blank before the `))` is dropped
+    stdin: |
+      f() { for (( i = 0; i < 2; i++ )); do :; done; }
+      declare -f f
+
   - name: "Displaying a function whose compound commands have redirections"
     known_failure: true # brush-parser's Display puts no space between a compound command and its
                         # redirections (`fi2>& 1`, which doesn't parse again; `}2> /dev/null`), and
@@ -427,6 +445,21 @@ cases:
       unset -f f
       eval "$src"
       y=1 f
+
+  - name: "Displaying a function with esac as a case pattern"
+    stdin: |
+      f() {
+        case "$1" in
+          (esac) echo alone;;
+          (esac|b) echo first;;
+          c|esac) echo last;;
+          "esac") echo quoted;;
+          esac*) echo prefix;;
+        esac
+      }
+      declare -f f
+      eval "$(declare -f f)"
+      f esac; f b; f c; f esac1
 
   - name: "Displaying a function with case patterns"
     stdin: |
@@ -1467,6 +1500,17 @@ cases:
       declare -p y
       declare -ai a=(1+1 2*3)
       declare -p a
+
+  - name: "declare -g updates the global variable instead of a shadowing local scalar"
+    stdin: |
+      x=outer
+      f() {
+        local x=inner
+        declare -g x=new
+        printf '%s\n' "$x"
+      }
+      f
+      printf '%s\n' "$x"
 
   #
   # `declare -g` names a global, but a shell resolves a subscripted operand's kind against the

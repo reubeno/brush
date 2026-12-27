@@ -383,6 +383,21 @@ cases:
       a=(1 2)
       echo $(( a[ 1 ] )) $(( a[ a[0] ] ))
 
+  - name: "A # inside a legacy arithmetic expansion doesn't start a comment"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      echo $[ 1 # 2 ]
+      echo "after an error: $?"
+      echo $[ 16#ff + $#0 ]
+
+  - name: "A # inside an arithmetic expansion doesn't start a comment"
+    known_failure: true # TODO(tokenizer): brush drops the rest of the line, and prints 4
+    ignore_stderr: true # error wording differs
+    stdin: |
+      echo $((1 #2
+      + 3))
+      echo "after an error: $?"
+
   - name: "Double quotes inside legacy arithmetic expansion in double quotes"
     known_failure: true # TODO(tokenizer): in double quotes, bash doesn't nest quotes inside '$[...]', so the '$[' is left unclosed (a bad substitution); brush expands it
     ignore_stderr: true # error wording differs
@@ -517,3 +532,55 @@ cases:
     stdin: |
       (( 1 + )) || echo "or-ran"
       let "1 +"; echo "rc=$?"
+
+  - name: "Doubled signs before a number"
+    known_failure: true # TODO(arithmetic): with no variable to increment or decrement, bash takes these as two unary operators; brush reports an error
+    stdin: |
+      echo $((++0)) $((--5)) $((- ++3)) $((5 - --3))
+
+  - name: "Conditional expressions chained very deeply"
+    skip: true # TODO(arithmetic): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
+    ignore_stderr: true
+    stdin: |
+      printf -v chain '0?1:%.0s' {1..8000}
+      eval "echo \$((${chain}2))"
+      echo "status: $?"
+
+  - name: "A subscript with a side effect is evaluated once"
+    known_failure: true # TODO(arithmetic): brush evaluates the subscript to read the element, and again to write it
+    stdin: |
+      a=(1 2 3); i=0
+      echo $((a[i++]++)) $i "${a[@]}"
+      a=(1 2 3); i=0
+      echo $((a[i++] += 5)) $i "${a[@]}"
+
+  - name: "Associative array elements in arithmetic"
+    known_failure: true # TODO(arithmetic): brush evaluates the key as an arithmetic expression
+    stdin: |
+      declare -A m=([x]=1 [y]=2)
+      echo $((m[x] + m[y]))
+
+  - name: "An arithmetic error inside eval abandons the commands after it"
+    known_failure: true # TODO(arithmetic): brush goes on with the command after the eval
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ( eval 'echo $((1 +))'; echo "after the eval" )
+      echo "status: $?"
+
+  - name: "Array subscripts nested in one another"
+    stdin: |
+      a=(1 2 3 0)
+      echo $(( a[a[a[a[0]]]] ))
+      (( a[a[a[3]]]++ )); echo "${a[@]}"
+      echo $(( a[a[0]] += 5 )) $(( --a[a[3]] )); echo "${a[@]}"
+      # Deep enough never to finish if each level were parsed more than once.
+      z=(0)
+      echo $(( z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[0]]]]]]]]]]]]]]]]]]]] ))
+
+  - name: "Arithmetic expansions nested in one another"
+    stdin: |
+      echo "a$((1 + "$((2 + "$((3))"))"))"
+      echo "$(( ${u:-$(( ${v:-$((4))} ))} ))"
+      cat <<EOF
+      $(( 1 + $(( 2 + ${u:-$((3))} )) ))
+      EOF

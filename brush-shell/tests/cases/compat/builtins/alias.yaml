@@ -283,6 +283,60 @@ cases:
       alias a=(1 2); echo "rc=$?"
       alias a 2>/dev/null; echo "rc=$?"
 
+  - name: "alias rejects names with characters that are special to the shell"
+    ignore_stderr: true
+    stdin: |
+      for ((i = 1; i < 128; i++)); do
+        printf -v char "\\x$(printf %x "$i")"
+        [[ $char == "=" ]] && continue
+        alias -- "a${char}b=1" || echo "rejected: $i"
+      done
+
+      alias 'a b=1' c=2 'd;e=3'; echo "rc=$?"
+      alias c
+
+  - name: "alias checks every character of a name"
+    ignore_stderr: true
+    stdin: |
+      for name in ' a' 'a ' '$a' 'a$' '/a' 'a/' ' ' ';' "'" '`' '\\'; do
+        alias -- "$name=1" || echo "rejected: [$name]"
+      done
+      alias
+
+  - name: "alias accepts names with other special characters"
+    stdin: |
+      for name in g++ gs.x a-b a_b 1 .. '~' @ % : , '?' '*' '[' ']' '{' '}' '!' '#a' é; do
+        alias -- "$name=1" || echo "rejected: [$name]"
+        alias -- "$name"
+      done
+
+  - name: "alias with an invalid name changes nothing"
+    ignore_stderr: true
+    stdin: |
+      alias a=1
+      alias 'a b=2' && echo "defined"
+      alias 'a b'; echo "rc=$?"
+      unalias 'a b'; echo "rc=$?"
+      alias
+
+  - name: "alias rejects invalid names in POSIX mode"
+    ignore_stderr: true
+    stdin: |
+      set -o posix
+      alias 'a b=1'; echo "rc=$?"
+      alias
+
+  - name: "alias output restores the aliases"
+    ignore_stderr: true
+    stdin: |
+      alias 'x;echo expanded #=ls' 'y$(echo expanded)=ls'
+      alias q="echo 'a  b' \"\$c\"" -- g++='c d'
+      saved=$(alias -p)
+      unalias -a
+      eval "$saved"
+      [[ "$(alias -p)" == "$saved" ]] && echo "same"
+      alias
+
   - name: "alias and unalias take --"
     stdin: |
       alias -- a=b

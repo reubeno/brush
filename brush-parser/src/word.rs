@@ -1168,9 +1168,9 @@ peg::parser! {
             // N.B. A run of digits need not fit in a `usize`; decline the rule
             // when it does not, so the word falls through to being treated as a
             // (non-existent) user name instead of panicking the parser.
-            plus:("+"?) n:$(['0'..='9']*) &tilde_terminator() {? n.parse().map_or_else(|_| Err("dir stack index out of range"), |n| Ok(TildeExpr::NthDirFromTopOfDirStack { n, plus_used: plus.is_some() })) } /
+            plus:("+"?) n:$(['0'..='9']*) &tilde_terminator() {? n.parse().map_or(Err("dir stack index out of range"), |n| Ok(TildeExpr::NthDirFromTopOfDirStack { n, plus_used: plus.is_some() })) } /
             "-" &tilde_terminator() { TildeExpr::OldWorkingDir } /
-            "-" n:$(['0'..='9']*) &tilde_terminator() {? n.parse().map_or_else(|_| Err("dir stack index out of range"), |n| Ok(TildeExpr::NthDirFromBottomOfDirStack { n })) } /
+            "-" n:$(['0'..='9']*) &tilde_terminator() {? n.parse().map_or(Err("dir stack index out of range"), |n| Ok(TildeExpr::NthDirFromBottomOfDirStack { n })) } /
             user:$(portable_filename_char()*) &tilde_terminator() { TildeExpr::UserHome(user.to_owned()) }
 
         rule tilde_terminator() = ['/' | ':' | ';' | '}'] / ![_]
@@ -1268,7 +1268,7 @@ peg::parser! {
             indirect:parameter_indirection() parameter:parameter() "/%" pattern:parameter_search_pattern() replacement:parameter_replacement_str()? {
                 ParameterExpr::ReplaceSubstring { parameter, indirect, pattern, replacement, match_kind: SubstringMatchKind::Suffix }
             } /
-            indirect:parameter_indirection() parameter:parameter() "//" pattern:parameter_search_pattern() replacement:parameter_replacement_str()? {
+            indirect:parameter_indirection() parameter:parameter() "//" pattern:parameter_search_pattern_for_all() replacement:parameter_replacement_str()? {
                 ParameterExpr::ReplaceSubstring { parameter, indirect, pattern, replacement, match_kind: SubstringMatchKind::Anywhere }
             } /
             indirect:parameter_indirection() parameter:parameter() "/" pattern:parameter_search_pattern() replacement:parameter_replacement_str()? {
@@ -1370,7 +1370,16 @@ peg::parser! {
             "\\" s:$(['$' | '`' | '\\']) { s } /
             s:$([^'`']) { s }
 
+        // Cached: literal text ends where an expansion starts, so the expansion after it is parsed
+        // both to end the text and for its own sake. An unterminated one is also parsed again by
+        // whatever encloses it. Expansions nested in one another, with strings, `${...}` or
+        // subscripts between them, would otherwise take time exponential in their depth. (The check in
+        // front keeps the cache from being consulted at every character of ordinary text.)
         rule arithmetic_expansion() -> WordPiece =
+            &"$((" piece:cached_arithmetic_expansion() { piece }
+
+        #[cache]
+        rule cached_arithmetic_expansion() -> WordPiece =
             "$((" e:$(arithmetic_word(<"))">)) "))" { WordPiece::ArithmeticExpression(ast::UnexpandedArithmeticExpr { value: e.to_owned() } ) }
 
         rule legacy_arithmetic_expansion() -> WordPiece =
@@ -1387,16 +1396,28 @@ peg::parser! {
         }}
 
         rule substring_offset() -> ast::UnexpandedArithmeticExpr =
-            s:$(arithmetic_word(<[':' | '}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
+            s:$(substring_offset_text()) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
 
+        // As in bash, the offset ends at the first `:` that doesn't belong to a conditional
+        // expression (`cond ? a : b`) in it.
+        rule substring_offset_text() =
+            arithmetic_word(<['?' | ':' | '}']>) ("?" substring_offset_text() (":" substring_offset_text())?)?
+
+        // The length is all of the rest. (A `:` it holds can only be a conditional expression's, or
+        // an error for the arithmetic parser to report.)
         rule substring_length() -> ast::UnexpandedArithmeticExpr =
-            s:$(arithmetic_word(<[':' | '}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
+            s:$(arithmetic_word(<['}']>)) { ast::UnexpandedArithmeticExpr { value: s.to_owned() } }
 
         rule parameter_replacement_str() -> String =
             "/" s:$(word(<['}']>)) { s.to_owned() }
 
         rule parameter_search_pattern() -> String =
             s:$(word(<['}' | '/']>)) { s.to_owned() }
+
+        // As in bash, a `/` right after the `//` operator doesn't end the pattern; it's the
+        // pattern's first character. (After `/#` and `/%`, it does end it.)
+        rule parameter_search_pattern_for_all() -> String =
+            s:$("/"? word(<['}' | '/']>)) { s.to_owned() }
 
         rule parameter_expression_word() -> String =
             s:$(word(<['}']>)) { s.to_owned() }
@@ -1577,6 +1598,38 @@ mod tests {
     }
 
     #[test]
+    fn parse_replacement_pattern_starting_with_a_slash() -> Result<()> {
+        for (word, expected_pattern, expected_replacement) in [
+            ("${x////-}", "/", Some("-")),
+            ("${x///a/b}", "/a", Some("b")),
+            ("${x////}", "/", Some("")),
+            ("${x///}", "/", None),
+            // The pattern still ends at the next `/`, or at the first one where it doesn't start
+            // with one.
+            ("${x/////}", "/", Some("/")),
+            ("${x//a/b}", "a", Some("b")),
+            ("${x//\\//-}", "\\/", Some("-")),
+            ("${x//}", "", None),
+            // Only `//` is followed by such a pattern.
+            ("${x/#//b}", "", Some("/b")),
+            ("${x/%//b}", "", Some("/b")),
+        ] {
+            let parsed = super::parse(word, &ParserOptions::default())?;
+            assert_matches!(
+                parsed.as_slice(),
+                [WordPieceWithSource {
+                    piece: WordPiece::ParameterExpansion(ParameterExpr::ReplaceSubstring {
+                        pattern, replacement, ..
+                    }),
+                    ..
+                }] if pattern == expected_pattern && replacement.as_deref() == expected_replacement,
+                "for {word:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parse_command_substitution_with_embedded_quotes() -> Result<()> {
         super::expansion_parser::command_substitution(
             r#"$(echo "hi")"#,
@@ -1676,6 +1729,43 @@ mod tests {
     }
 
     #[test]
+    fn parse_substring_with_conditional_expressions() -> Result<()> {
+        for (word, expected_offset, expected_length) in [
+            ("${x:1:2}", "1", Some("2")),
+            ("${x:1?2:3}", "1?2:3", None),
+            ("${x:1?2:3:4}", "1?2:3", Some("4")),
+            ("${x: 1 ? 2 : 3 : 4 }", " 1 ? 2 : 3 ", Some(" 4 ")),
+            ("${x:1:2?3:4}", "1", Some("2?3:4")),
+            // Nested, in either branch.
+            ("${x:1?2?3:4:5:6}", "1?2?3:4:5", Some("6")),
+            ("${x:1?2:3?4:5:6}", "1?2:3?4:5", Some("6")),
+            // Hidden by what encloses them.
+            ("${x:(1?2:3):4}", "(1?2:3)", Some("4")),
+            ("${x:a[1?2:3]:4}", "a[1?2:3]", Some("4")),
+            ("${x:$?:4}", "$?", Some("4")),
+            ("${x:${#y}:4}", "${#y}", Some("4")),
+            ("${x:${y:1?2:3}:4}", "${y:1?2:3}", Some("4")),
+            // Malformed expressions are the arithmetic parser's to report.
+            ("${x:1?2}", "1?2", None),
+            ("${x:1:2:3}", "1", Some("2:3")),
+        ] {
+            let parsed = super::parse(word, &ParserOptions::default())?;
+            assert_matches!(
+                parsed.as_slice(),
+                [WordPieceWithSource {
+                    piece: WordPiece::ParameterExpansion(ParameterExpr::Substring {
+                        offset, length, ..
+                    }),
+                    ..
+                }] if offset.value == expected_offset
+                    && length.as_ref().map(|length| length.value.as_str()) == expected_length,
+                "for {word:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parse_arithmetic_expansion_with_parens() -> Result<()> {
         assert_ron_snapshot!(test_parse("$((((1+2)*3)))")?);
         Ok(())
@@ -1765,6 +1855,26 @@ mod tests {
         assert!(super::parse_heredoc(&nested("$(echo"), &options).is_err());
         assert!(super::parse_heredoc(&nested("$((1 +"), &options).is_err());
         assert!(super::parse(&std::format!("\"{}\"", nested("$[1").trim_end()), &options).is_err());
+    }
+
+    #[test]
+    fn parse_nested_arithmetic_expansions_quickly() -> Result<()> {
+        // Unless the parse of `$((...))` is memoized, each of these takes time exponential in the
+        // nesting depth.
+        let options = ParserOptions::default();
+        let word = std::format!("{}1{}", "\"a$((".repeat(30), "))\"".repeat(30));
+        assert_matches!(
+            super::parse(&word, &options)?[0].piece,
+            WordPiece::DoubleQuotedSequence(_)
+        );
+        for unterminated in ["$((\"${x:-", "$(($\"${x:-", "$((a[\"${x:-", "\"a[$(("] {
+            let text = unterminated.repeat(30);
+            assert!(
+                super::parse_heredoc(&text, &options).is_err(),
+                "for {unterminated:?} repeated"
+            );
+        }
+        Ok(())
     }
 
     #[test]

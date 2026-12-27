@@ -871,7 +871,7 @@ impl Execute for ast::ForClauseCommand {
                         .await;
                 } else {
                     shell
-                        .trace_command(params, std::format!("for {}", self.variable_name))
+                        .trace_command(params, std::format!("for {} in \"$@\"", self.variable_name))
                         .await;
                 }
             }
@@ -1574,16 +1574,11 @@ async fn apply_assignment(
 ) -> Result<(), error::Error> {
     // Figure out if we are trying to assign to a variable or assign to an element of an existing
     // array.
-    let mut array_index;
-    let variable_name = match &assignment.name {
-        ast::AssignmentName::VariableName(name) => {
-            array_index = None;
-            name
-        }
+    let (variable_name, expanded_subscript) = match &assignment.name {
+        ast::AssignmentName::VariableName(name) => (name, None),
         ast::AssignmentName::ArrayElementName(name, index) => {
             let expanded = expansion::basic_expand_word(shell, params, index).await?;
-            array_index = Some(expanded);
-            name
+            (name, Some(expanded))
         }
     };
 
@@ -1632,7 +1627,7 @@ async fn apply_assignment(
     }
 
     // See if we need to eval an array index.
-    if let Some(idx) = &array_index {
+    let array_index = if let Some(subscript) = expanded_subscript {
         // An array subscript is arithmetically evaluated unless the target is an
         // associative array (in which case the subscript is used as a literal key).
         // A scalar or unset/untyped variable becomes an indexed array, so its
@@ -1649,13 +1644,13 @@ async fn apply_assignment(
             };
 
         if will_be_indexed_array {
-            array_index = Some(
-                arithmetic::expand_and_eval(shell, params, idx.as_str(), false)
-                    .await?
-                    .to_string(),
-            );
+            Some(arithmetic::eval_expanded(shell, &subscript)?.to_string())
+        } else {
+            Some(subscript)
         }
-    }
+    } else {
+        None
+    };
 
     // Read option before taking mutable borrow on env.
     let export_variables_on_modification = shell.options().export_variables_on_modification;

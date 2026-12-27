@@ -1,0 +1,72 @@
+# Environment for Copilot code review. Copilot runs this job's steps on the
+# runner before its review agent starts, so the brush-code-review skill can
+# compare small snippets in bash and brush with the binary built here.
+#
+# - This file takes precedence over copilot-setup-steps.yml for code review,
+#   and code review runs only on Ubuntu x64:
+#   https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-runners
+# - The job must be named `copilot-setup-steps`, and Copilot honours only some
+#   of its keys (such as runs-on, permissions, timeout-minutes and steps):
+#   https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-environment
+# - In observed runs, setup and review share a budget of about 20 minutes
+#   (not documented). Keep this to preparing tools: CI runs the tests.
+name: "Copilot code review setup"
+
+on:
+  # Lets a maintainer run the setup by hand to check it.
+  workflow_dispatch:
+  # Checks the setup in pull requests that could break it.
+  pull_request:
+    paths:
+      - .github/workflows/copilot-code-review.yml
+      - rust-toolchain.toml
+      - Cargo.lock
+  # Saves a build cache on the default branch, which reviews can restore.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/copilot-code-review.yml
+      - rust-toolchain.toml
+      - Cargo.lock
+
+env:
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+
+permissions: {}
+
+# Applies to the runs triggered above, not to Copilot's own review runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  copilot-setup-steps:
+    # The same image as CI's Linux jobs, so bash matches CI's compat oracle.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up rust toolchain
+        # The toolchain pinned in rust-toolchain.toml.
+        run: rustup toolchain install --profile minimal
+
+      - name: Enable cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: copilot-code-review
+
+      - name: Build brush
+        run: cargo build --package brush-shell --bin brush
+
+      - name: Show shell versions
+        run: |
+          bash --version | head -n 1
+          ./target/debug/brush --version

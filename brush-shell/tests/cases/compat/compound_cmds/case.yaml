@@ -148,6 +148,34 @@ cases:
       esac
       echo "After case"
 
+  - name: "Case at the end of a subshell"
+    stdin: |
+      ( case x in x) echo "matched";; esac )
+      ( case x in (x) echo "matched";; esac)
+      ( case x in x) ;; esac ); echo "status: $?"
+      ( case x in esac ); echo "status: $?"
+      f() ( case x in x) echo "matched in f";; esac )
+      f
+
+  - name: "The word esac as a case pattern"
+    stdin: |
+      case esac in (esac) echo "after a paren";; esac
+      case esac in x|esac) echo "after a pipe";; esac
+
+  - name: "The word esac as a case pattern without a paren is an error"
+    ignore_stderr: true
+    stdin: |
+      case esac in esac) echo "not reached";; esac
+
+  - name: "Case items without a terminator"
+    stdin: |
+      case a in a) case b in b) case c in c) echo "nested"; esac; esac; esac
+      case x in y) echo "not reached";; x) esac; echo "status: $?"
+      case a in a) echo 1;& b) echo 2;;& *) echo 3
+      esac
+      f() { case a in a) echo x; esac; }
+      declare -f f
+
   - name: "Case with break in loop"
     stdin: |
       for i in 1 2 3; do
