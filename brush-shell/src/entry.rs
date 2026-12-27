@@ -677,8 +677,9 @@ const fn is_input_backend_available(backend: InputBackendType) -> bool {
 }
 
 fn get_default_input_backend_type(args: &CommandLineArgs) -> InputBackendType {
+    // With --noediting, prefer the same simple backends as for redirected input.
     default_input_backend_type(
-        std::io::stdin().is_terminal() && args.will_read_commands_from_stdin(),
+        !args.no_editing && std::io::stdin().is_terminal() && args.will_read_commands_from_stdin(),
     )
 }
 
@@ -687,7 +688,7 @@ fn get_default_input_backend_type(args: &CommandLineArgs) -> InputBackendType {
 ///
 /// # Arguments
 ///
-/// * `at_terminal` - Whether commands are typed at a terminal.
+/// * `at_terminal` - Whether to prefer backends designed for terminal editing.
 fn default_input_backend_type(at_terminal: bool) -> InputBackendType {
     use InputBackendType as B;
 

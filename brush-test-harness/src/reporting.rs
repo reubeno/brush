@@ -50,7 +50,7 @@ impl TestCaseResult {
             "Test case".bright_yellow(),
             self.name
                 .as_ref()
-                .map_or_else(|| "(unnamed)", |n| n.as_str())
+                .map_or("(unnamed)", |n| n.as_str())
                 .italic()
         )?;
 
@@ -409,7 +409,7 @@ impl TestCaseSetResults {
                 "Running test case set".blue(),
                 self.name
                     .as_ref()
-                    .map_or_else(|| "(unnamed)", |n| n.as_str())
+                    .map_or("(unnamed)", |n| n.as_str())
                     .italic(),
                 self.config_name.magenta(),
             )?;

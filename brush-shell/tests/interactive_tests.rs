@@ -503,7 +503,7 @@ fn suspend_program_while_background_jobs_wait() -> anyhow::Result<()> {
     // varies, so more background jobs make for a likelier failure without the fix.)
     session.send_line("for i in {1..16}; do { sleep 5; } & done")?;
     session.expect_prompt()?;
-    session.send_line("sh -c 'echo ready-$((1 + 1)); exec sleep 1061'")?;
+    session.send_line("sh -c 'echo ready-$((1 + 1)); sleep 1061; :'")?;
     session.expect("ready-2")?;
     session.suspend()?;
     session

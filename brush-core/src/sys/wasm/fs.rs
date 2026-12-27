@@ -2,14 +2,15 @@
 
 pub use crate::sys::stubs::fs::*;
 
-// WASI has no permissions to check, but a path must at least exist.
+// WASI has no permission bits, so a path need only exist to be executable.
+// Whether it's readable or writable is up to the host: see `access`.
 impl crate::sys::fs::PathExt for std::path::Path {
     fn readable(&self) -> bool {
-        self.exists()
+        access(self, Access::Read)
     }
 
     fn writable(&self) -> bool {
-        self.exists()
+        access(self, Access::Write)
     }
 
     fn executable(&self) -> bool {
@@ -47,6 +48,30 @@ impl crate::sys::fs::PathExt for std::path::Path {
     fn get_device_and_inode(&self) -> Result<(u64, u64), crate::error::Error> {
         Ok((0, 0))
     }
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+}
+
+/// Returns whether `path` can be read or written. wasi-libc's `access` answers
+/// from the rights of the preopened directory the path is under, so a file on a
+/// read-only preopen isn't writable.
+#[cfg(target_os = "wasi")]
+fn access(path: &std::path::Path, access: Access) -> bool {
+    let mode = match access {
+        Access::Read => rustix::fs::Access::READ_OK,
+        Access::Write => rustix::fs::Access::WRITE_OK,
+    };
+    rustix::fs::access(path, mode).is_ok()
+}
+
+/// Without WASI there's nothing to ask, so a path need only exist.
+#[cfg(not(target_os = "wasi"))]
+fn access(path: &std::path::Path, _access: Access) -> bool {
+    path.exists()
 }
 
 /// Splits a PATH-like value into individual paths.

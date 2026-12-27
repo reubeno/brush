@@ -376,10 +376,19 @@ cases:
       printf
       echo "Result: $?"
 
+  # The messages differ (uucore's, not bash's); output and status match.
   - name: "printf string to number conversion with invalid input"
-    known_failure: true # Need to investigate
+    ignore_stderr: true
     stdin: |
       printf "%d\n" "abc"
+      echo "Result: $?"
+      printf "%d\n" ""
+      echo "Result: $?"
+      printf "%d\n" 3.5
+      echo "Result: $?"
+      printf "%.2f\n" abc
+      echo "Result: $?"
+      printf "%d %d\n" 1 x 2 3
       echo "Result: $?"
 
   - name: "printf %q with empty string"

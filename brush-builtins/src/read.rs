@@ -308,13 +308,8 @@ struct InputReader {
     input: std::io::BufReader<PolledInput>,
     /// Bytes from a malformed UTF-8 sequence, still owed to the caller one at a time.
     pending: VecDeque<char>,
-    /// Terminal mode guard - kept alive for RAII cleanup on drop.
-    /// The guard restores original terminal settings when dropped, even though
-    /// we don't access the field directly after construction.
-    ///
-    /// The leading underscore suppresses the "unused field" warning while making
-    /// it explicit this field exists solely for its `Drop` implementation.
-    _term_mode: Option<brush_core::terminal::AutoModeGuard>,
+    /// Restores the terminal settings on drop. Present when input uses shell terminal editing.
+    term_mode: Option<brush_core::terminal::AutoModeGuard>,
 }
 
 /// Events that can occur when reading input.
@@ -352,7 +347,7 @@ impl InputReader {
                 },
             ),
             pending: VecDeque::new(),
-            _term_mode: term_mode,
+            term_mode,
         }
     }
 
@@ -397,10 +392,11 @@ impl InputReader {
             }
         };
 
-        // Map control characters to events.
+        // Only raw terminal input uses these bytes as keystrokes. Redirected input
+        // has no terminal line discipline, so they are ordinary data there.
         Ok(match ch {
-            CTRL_C => InputEvent::CtrlC,
-            CTRL_D => InputEvent::CtrlD,
+            CTRL_C if self.term_mode.is_some() => InputEvent::CtrlC,
+            CTRL_D if self.term_mode.is_some() => InputEvent::CtrlD,
             _ => InputEvent::Char(ch),
         })
     }
@@ -511,6 +507,11 @@ async fn read_line_with_reader(
             }
 
             InputEvent::Char(ch) => {
+                if ch == NUL_DELIMITER && config.delimiter != Some(NUL_DELIMITER) {
+                    // A discarded NUL still consumes a preceding escape.
+                    pending_backslash = false;
+                    continue;
+                }
                 // Handle backslash escape processing (when enabled).
                 if config.process_escapes {
                     if pending_backslash {
@@ -547,11 +548,6 @@ async fn read_line_with_reader(
                     && ch == delim
                 {
                     return Ok(ReadResult::Line(line));
-                }
-
-                // Ignore non-whitespace control characters.
-                if ch.is_ascii_control() && !ch.is_ascii_whitespace() {
-                    continue;
                 }
 
                 line.push(ch);
@@ -634,6 +630,11 @@ impl ReadCommand {
         &self,
         file: &brush_core::openfiles::OpenFile,
     ) -> Result<Option<brush_core::terminal::AutoModeGuard>, brush_core::Error> {
+        // The terminal settings stubs can create a guard for any file.
+        if !file.is_terminal() {
+            return Ok(None);
+        }
+
         let mode = brush_core::terminal::AutoModeGuard::new(file.to_owned()).ok();
         if let Some(mode) = &mode {
             let config = brush_core::terminal::Settings::builder()

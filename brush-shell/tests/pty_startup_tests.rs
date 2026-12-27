@@ -59,6 +59,19 @@ fn default_backend_interactive_flag_starts_promptly() -> anyhow::Result<()> {
     expect_responsive_shell(session, /* expect_prompt */ true)
 }
 
+#[cfg(feature = "minimal")]
+#[test]
+fn noediting_reads_commands_without_starting_the_terminal_editor() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brush_command(&["--noediting", "-i"]))?;
+    // Answering a cursor-position query would let the editor reach the prompt
+    // and hide a regression in backend selection.
+    let startup = session
+        .expect(expectrl::Any([DEFAULT_PROMPT, "\x1b[6n"]))
+        .context("waiting for the unedited prompt")?;
+    assert_eq!(startup.get(0), Some(DEFAULT_PROMPT.as_bytes()));
+    expect_responsive_shell(session, /* expect_prompt */ false)
+}
+
 /// The shell invoked with an explicit `-l`, as terminal emulators configured to start
 /// login shells do. This is a distinct code path from argv0-based login detection, which
 /// `login_shell_via_argv0_shows_prompt` in `interactive_tests.rs` covers.

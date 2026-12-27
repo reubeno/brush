@@ -30,10 +30,10 @@ cached = "2.0.2"
 cfg-if = "1.0.4"
 jiff = "1.0.1"
 color-print = "0.3.7"
-fancy-regex = "0.20.0"
+fancy-regex = "0.21.0"
 futures = "0.3.32"
 inherent = "1.0.13"
-itertools = "0.15.0"
+itertools = "0.16.0"
 normalize-path = "0.2.1"
 rand = "0.10.0"
 rpds = "1.2.0"
@@ -45,6 +45,9 @@ tracing = "0.1.44"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 tokio = { version = "1.52.3", features = ["io-util", "macros", "rt", "sync"] }
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 hostname = "0.4.2"

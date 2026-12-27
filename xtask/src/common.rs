@@ -75,6 +75,15 @@ fn cargo_metadata() -> Result<Metadata> {
     serde_json::from_str(&json).context("Failed to parse cargo metadata")
 }
 
+/// List the workspace packages returned by `cargo metadata --no-deps`.
+pub fn workspace_package_names() -> Result<Vec<String>> {
+    Ok(cargo_metadata()?
+        .packages
+        .into_iter()
+        .map(|p| p.name)
+        .collect())
+}
+
 /// Find the directory cargo builds into, wherever `CARGO_TARGET_DIR`,
 /// `build.target-dir` or the default puts it.
 pub fn find_target_dir() -> Result<PathBuf> {

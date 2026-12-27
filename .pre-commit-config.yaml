@@ -102,7 +102,7 @@ repos:
   # network.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: a76b92851fc9eede9f9bc4073eb55202f34eb0df # frozen: 0.39.0
+    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
     hooks:
       - id: check-jsonschema
         name: Validate release-plz.toml
@@ -136,7 +136,7 @@ repos:
   # .github/workflows/workflow-checks.yaml and is not redundant with it.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: 06a39750ec31860bb44f2acf67182c40016cd1e7 # frozen: v1.32.0
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # frozen: v1.33.1
     hooks:
       - id: zizmor
         alias: workflows
@@ -168,7 +168,7 @@ repos:
   # Cargo.toml or Cargo.lock is among the files.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/EmbarkStudios/cargo-deny
-    rev: 6d512893fcfea934e8e69c5df44132a4970c42d0 # frozen: 0.22.0
+    rev: ad2e4bfa0993badcdc05f40041a967f181494886 # frozen: 0.22.3
     hooks:
       - id: cargo-deny
         alias: deps
@@ -183,7 +183,7 @@ repos:
   # hook would avoid it, but Dependabot skips those.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/boidolr/ast-grep-pre-commit
-    rev: c0d74f483c613beb32e530be5623c8608526ceb3 # frozen: 0.51.3
+    rev: a484f0d3e7bff9fa7e8d0f57c40955648a49728e # frozen: 0.51.4
     hooks:
       - id: ast-grep
         alias: structure
