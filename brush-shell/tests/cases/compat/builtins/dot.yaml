@@ -246,8 +246,8 @@ cases:
         contents: |
           echo "from cwd"
     stdin: |
-      PATH="$PWD/dir1:$PWD/dir2"
       chmod 000 dir1/lib.sh
+      PATH="$PWD/dir1:$PWD/dir2"
       source lib.sh
       PATH="$PWD/dir1"
       cd cwd
