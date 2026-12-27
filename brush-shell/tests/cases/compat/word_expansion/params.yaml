@@ -853,6 +853,11 @@ cases:
       arr=(a b c d e)
       echo "[${arr[*]:1?2:3}] [${arr[*]:1?2:3:0?1:2}]"
 
+  - name: "Substring with assignments and commas in its offset"
+    stdin: |
+      var="Hello, world!"
+      echo "[${var:y=3:2}] $y [${var:y==3?1:2:1}] [${var:1,2:2}] [${var:1?1,2:3:2}]"
+
   - name: "Substring with expansions in its offset"
     stdin: |
       var="Hello, world!"
