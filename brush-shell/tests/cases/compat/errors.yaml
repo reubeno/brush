@@ -100,7 +100,6 @@ cases:
 
   # The shell goes on to the next line, instead of waiting for more of this one.
   - name: "Unexpected word after a parenthesis (interactive)"
-    known_failure: true # TODO(parser): any word before a parenthesis is taken for the name of an array, whose elements could go on on the next line
     ignore_stderr: true
     args: ["-i"]
     stdin: |

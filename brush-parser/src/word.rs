@@ -750,6 +750,24 @@ pub(crate) fn parse_compound_assignment_value(
     parse_array_elements(elements.iter(), options).ok()
 }
 
+/// Parses the part of an array assignment before its `(`, i.e. a name and equals sign (e.g., `a=`,
+/// `a+=` or `a[1]=`). Returns the name and whether the assignment appends, or `None` if the word
+/// can't start an array assignment.
+///
+/// # Arguments
+///
+/// * `word` - The word to parse.
+/// * `options` - The parser options to use.
+pub(crate) fn parse_array_assignment_name(
+    word: &str,
+    options: &ParserOptions,
+) -> Option<(ast::AssignmentName, bool)> {
+    // Most words can be told apart by their end, without parsing them.
+    word.ends_with('=')
+        .then(|| expansion_parser::name_equals(word, options).ok())
+        .flatten()
+}
+
 /// Parses an array assignment from a given word and its array elements.
 ///
 /// # Arguments
@@ -763,7 +781,7 @@ pub(crate) fn parse_array_assignment(
     options: &ParserOptions,
 ) -> Result<ast::Assignment, &'static str> {
     let (assignment_name, append) =
-        expansion_parser::name_equals(word, options).map_err(|_| "not array assignment word")?;
+        parse_array_assignment_name(word, options).ok_or("not array assignment word")?;
 
     Ok(ast::Assignment {
         name: assignment_name,

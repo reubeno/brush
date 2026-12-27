@@ -217,6 +217,15 @@ mod tests {
             // The newline is what's invalid.
             "echo >\n",
             "cat <<\n",
+            // A reserved word where a command should start, even without a newline.
+            "fi\n",
+            "fi",
+            // A word before a parenthesis that isn't the start of an array assignment.
+            "echo (hi\n",
+            "a=b (hi\n",
+            "echo --f=(hi\n",
+            "if ( fi\n",
+            "[[ ( a\n",
         ] {
             assert_eq!(incomplete(input), Some(false), "for {input:?}");
         }
