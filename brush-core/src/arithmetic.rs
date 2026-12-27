@@ -92,17 +92,8 @@ pub(crate) async fn expand_and_eval(
     expr: &str,
     trace_if_needed: bool,
 ) -> Result<i64, EvalError> {
-    // Per documentation, first shell-expand it.
-    let options = expansion::ExpanderOptions {
-        kind: expansion::WordKind::ArithmeticExpression,
-        ..Default::default()
-    };
-    let expanded_self = expansion::basic_expand_word_with_options(shell, params, expr, &options)
-        .await
-        .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
-
-    // Now parse.
-    let expr = parse_expanded(&expanded_self)?;
+    let options = expansion::ExpanderOptions::default();
+    let expr = expand_and_parse(shell, params, expr, &options).await?;
 
     // Trace if applicable.
     if trace_if_needed && shell.options().print_commands_and_arguments {
@@ -113,6 +104,45 @@ pub(crate) async fn expand_and_eval(
 
     // Now evaluate.
     expr.eval(shell)
+}
+
+/// Like [`expand_and_eval`], but expands the expression with the given options, and never traces
+/// the evaluation. For an expression nested in a word, which is expanded as the word is.
+///
+/// # Arguments
+///
+/// * `shell` - The shell to use for evaluation.
+/// * `params` - The execution parameters to use during expansion.
+/// * `expr` - The unexpanded arithmetic expression to evaluate.
+/// * `options` - Options for expanding the expression. The kind of word is ignored.
+pub(crate) async fn expand_and_eval_with_options(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    expr: &str,
+    options: &expansion::ExpanderOptions,
+) -> Result<i64, EvalError> {
+    expand_and_parse(shell, params, expr, options)
+        .await?
+        .eval(shell)
+}
+
+async fn expand_and_parse(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    expr: &str,
+    options: &expansion::ExpanderOptions,
+) -> Result<ast::ArithmeticExpr, EvalError> {
+    // Per documentation, first shell-expand it.
+    let options = expansion::ExpanderOptions {
+        kind: expansion::WordKind::ArithmeticExpression,
+        ..*options
+    };
+    let expanded = expansion::basic_expand_word_with_options(shell, params, expr, &options)
+        .await
+        .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
+
+    // Now parse.
+    parse_expanded(&expanded)
 }
 
 /// Evaluate an arithmetic expression that has been expanded already, returning the resulting

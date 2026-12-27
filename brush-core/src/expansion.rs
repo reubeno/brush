@@ -9,7 +9,6 @@ use itertools::Itertools;
 
 use crate::ExecutionParameters;
 use crate::arithmetic;
-use crate::arithmetic::ExpandAndEvaluate;
 use crate::braceexpansion;
 use crate::commands;
 use crate::env;
@@ -643,6 +642,7 @@ pub(crate) async fn basic_expand_heredoc_word(
         params,
         word_str.as_ref(),
         brush_parser::word::DoubleQuotedTextKind::HereDoc,
+        &ExpanderOptions::default(),
     )
     .await
 }
@@ -658,16 +658,19 @@ pub(crate) async fn basic_expand_heredoc_word(
 /// * `shell` - The shell in which to perform expansion.
 /// * `params` - The execution parameters to use during expansion.
 /// * `word_str` - The prompt text to expand, as a string.
+/// * `options` - Options to customize the behavior of the expander. The kind of word is ignored.
 pub(crate) async fn basic_expand_prompt_word(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     word_str: impl AsRef<str>,
+    options: &ExpanderOptions,
 ) -> Result<String, error::Error> {
     expand_double_quoted_body(
         shell,
         params,
         word_str.as_ref(),
         brush_parser::word::DoubleQuotedTextKind::Prompt,
+        options,
     )
     .await
 }
@@ -679,10 +682,15 @@ async fn expand_double_quoted_body(
     params: &ExecutionParameters,
     body: &str,
     kind: brush_parser::word::DoubleQuotedTextKind,
+    options: &ExpanderOptions,
 ) -> Result<String, error::Error> {
     // A body is a scalar word: braces aren't expanded anywhere within double quotes,
     // words nested in the body included.
-    let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
+    let options = ExpanderOptions {
+        kind: WordKind::Scalar,
+        ..*options
+    };
+    let mut expander = WordExpander::new_from_options(shell, params, &options);
     expander.expand_double_quoted_body(body, kind).await
 }
 
@@ -835,6 +843,23 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             disable_command_substitutions: !options.execute_command_substitutions,
             disable_pathname_expansion: !options.pathname_expand,
         }
+    }
+
+    /// The options this expander was created with. Whatever is expanded on its behalf outside of
+    /// it, such as arithmetic or a prompt string, must be given these.
+    const fn options(&self) -> ExpanderOptions {
+        ExpanderOptions {
+            kind: self.kind,
+            execute_command_substitutions: !self.disable_command_substitutions,
+            pathname_expand: !self.disable_pathname_expansion,
+        }
+    }
+
+    /// Expands and evaluates an arithmetic expression nested in the word, with the options of
+    /// this expander.
+    async fn eval_arithmetic(&mut self, expr: &str) -> Result<i64, arithmetic::EvalError> {
+        let options = self.options();
+        arithmetic::expand_and_eval_with_options(self.shell, self.params, expr, &options).await
     }
 
     /// The context of the word this expander was asked to expand.
@@ -1691,7 +1716,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 // A negative offset counts back from the end of the offset space: -1
                 // addresses the last character or position, or -- for an indexed array --
                 // the highest subscript.
-                let mut expanded_offset = offset.eval(self.shell, self.params, false).await?;
+                let mut expanded_offset = self.eval_arithmetic(&offset.value).await?;
                 if expanded_offset < 0 {
                     expanded_offset += expanded_parameter.kind.offset_space(expanded_parameter_len);
                 }
@@ -1711,7 +1736,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 let expanded_offset = expanded_parameter.kind.offset_to_position(expanded_offset);
 
                 let end_offset = if let Some(length) = length {
-                    let expanded_length = length.eval(self.shell, self.params, false).await?;
+                    let expanded_length = self.eval_arithmetic(&length.value).await?;
 
                     if expanded_length < 0 {
                         // For a string, a negative length says where the slice *ends*,
@@ -2272,9 +2297,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         let index_to_use = if for_set_associative_array {
             self.expand_own_word_to_str(index, context).await?
         } else {
-            arithmetic::expand_and_eval(self.shell, self.params, index, false)
-                .await?
-                .to_string()
+            self.eval_arithmetic(index).await?.to_string()
         };
 
         Ok(index_to_use)
@@ -2325,7 +2348,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         &mut self,
         expr: brush_parser::ast::UnexpandedArithmeticExpr,
     ) -> Result<String, error::Error> {
-        let value = expr.eval(self.shell, self.params, false).await?;
+        let value = self.eval_arithmetic(&expr.value).await?;
         Ok(value.to_string())
     }
 
@@ -2413,7 +2436,8 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     ) -> Result<String, error::Error> {
         match op {
             brush_parser::word::ParameterTransformOp::PromptExpand => {
-                prompt::expand_prompt(self.shell, self.params, s).await
+                let options = self.options();
+                prompt::expand_prompt(self.shell, self.params, s, &options).await
             }
             brush_parser::word::ParameterTransformOp::CapitalizeInitial => {
                 Ok(to_initial_capitals(s))

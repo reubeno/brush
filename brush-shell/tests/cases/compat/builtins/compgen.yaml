@@ -232,7 +232,6 @@ cases:
       done
 
   - name: "compgen -f with a nested command substitution in arithmetic"
-    known_failure: true # TODO(completion): the expansion options don't reach nested arithmetic
     stdin: |
       touch 0file
       complete_word() {
@@ -246,7 +245,6 @@ cases:
       complete_word '${unset:-$(( $(echo 0 >>ran) ))}'
 
   - name: "compgen -f with a nested command substitution in a subscript or an offset"
-    known_failure: true # TODO(completion): the expansion options don't reach nested arithmetic
     stdin: |
       touch vfile
       a=(v) s=vfile ref='a[$(echo 0 >>ran)]'
@@ -263,7 +261,6 @@ cases:
       complete_word '${!ref}'
 
   - name: "compgen -f with a nested command substitution in a prompt string"
-    known_failure: true # TODO(completion): the expansion options don't reach prompt strings
     stdin: |
       touch file
       p='$(echo 0 >>ran)' q='$(( $(echo 0 >>ran) ))'
@@ -278,7 +275,6 @@ cases:
       complete_word '${q@P}'
 
   - name: "compgen file and directory options with a nested command substitution"
-    known_failure: true # TODO(completion): the expansion options don't reach nested arithmetic
     stdin: |
       touch 0file
       mkdir 0dir

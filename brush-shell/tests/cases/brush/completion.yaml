@@ -18,7 +18,6 @@ cases:
     expected_stdout: "PIDk\n"
 
   - name: "compgen -f with a nested command substitution before a slash"
-    known_failure: true # TODO(completion): the expansion options don't reach nested arithmetic
     # Deliberately unlike bash, which performs a substitution nested in the directory part of the
     # word. Brush performs none in the word to complete.
     test_files:
