@@ -418,13 +418,7 @@ impl ShellEnvironment {
             updater(var)
         } else {
             let mut var = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
-            var.assign(
-                variables::ShellValueLiteral::Array(variables::ArrayLiteral(vec![(
-                    Some(index),
-                    value,
-                )])),
-                false,
-            )?;
+            var.assign_at_index(index, value, false)?;
             updater(&mut var)?;
 
             self.add(name, var, scope_if_creating)
@@ -567,5 +561,28 @@ mod tests {
         assert!(valid_variable_name("A"));
         assert!(valid_variable_name("a1"));
         assert!(valid_variable_name("A1"));
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn add_array_element_with_bracket_in_index() -> Result<(), error::Error> {
+        let mut env = ShellEnvironment::new();
+        env.update_or_add_array_element(
+            "a",
+            "x]".into(),
+            "v".into(),
+            |_| Ok(()),
+            EnvironmentLookup::Anywhere,
+            EnvironmentScope::Global,
+        )?;
+
+        // The index isn't split again, as that of an element in a compound assignment is.
+        let value = env.get("a").map(|(_, var)| var.value());
+        assert!(
+            matches!(value, Some(ShellValue::IndexedArray(values))
+                if values.iter().eq([(&0, &"v".to_owned())])),
+            "{value:?}"
+        );
+        Ok(())
     }
 }

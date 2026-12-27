@@ -586,6 +586,69 @@ cases:
       m=([]=1) f; echo "$?"; declare -p m
       a=([]=1) export e=2; echo "$? $e"
 
+  - name: "Compound assignment of a list that starts with an unkeyed bracket clears an associative array"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m=([old]=0)
+      m=([k])
+      declare -p m; m=([old]=0)
+      m+=([k])
+      declare -p m
+
+  - name: "Compound assignment that fails keeps the elements before the error"
+    known_failure: true # TODO(arrays): the array keeps what it held before the assignment
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # The old ones are gone, unless it appends.
+      declare -A m=([old]=0)
+      m=([a]=1 []=2 [b]=3)
+      declare -p m; m=([a]=1)
+      m+=([a]=2 v [b]=3)
+      declare -p m; a=(old)
+      a=([0]=new []=2 [2]=tail)
+      declare -p a
+      a+=(x []=2 y)
+      declare -p a
+
+  - name: "Compound assignment that fails creates a variable with the elements before the error"
+    known_failure: true # TODO(arrays): the variable isn't created
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(new []=2 y)
+      declare -p a
+      declare b=(new []=2 y)
+      declare -p b
+      declare -A m=([a]=1 []=2 [b]=3)
+      declare -p m
+      export c=(new []=2 y)
+      echo "${c[@]}"
+      readonly d=(new []=2 y)
+      echo "${d[@]}"
+
+  - name: "Declaring an element of an array"
+    stdin: |
+      declare -a a=(1 2 3)
+      declare a[1]+=v a[-1]=w
+      declare -p a
+      declare -A m=([k]=1)
+      declare m[k]+=v m["a b"]=w
+      echo "${m[k]} ${m[a b]}"
+      declare -u b[2]=v
+      declare -p b
+      declare DIRSTACK[0]=x && echo ok
+
+  - name: "Elements taken as text are converted as a whole"
+    stdin: |
+      declare -Au m
+      m=(k [x]=v); declare -p m
+      declare -Au n=(k [x]=v); declare -p n
+      declare -au a
+      a=(["x]"]=v q); declare -p a
+      declare -l b
+      b=(["X]"]=V q); declare -p b
+      # A key isn't text.
+      m=([x]=v); declare -p m
+
   - name: "Compound assignment to an indexed array with a bracket in an element's subscript"
     stdin: |
       a=(q ["x]"]=v ['y[']=w)

@@ -1718,6 +1718,10 @@ async fn apply_assignment(
                 && let Some((None, first)) = elements.first()
                 && first.value.starts_with('[')
             {
+                // By then, bash has cleared the array.
+                if !assignment.append {
+                    existing_value.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
+                }
                 return Err(error::ErrorKind::MissingArraySubscript(first.value.clone()).into());
             }
 

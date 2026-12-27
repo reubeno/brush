@@ -326,7 +326,7 @@ impl DeclareCommand {
                 self.apply_attributes_before_update(&mut var)?;
 
                 if let Some(initial_value) = initial_value {
-                    var.assign(initial_value, append || assigned_index.is_some())?;
+                    assign(&mut var, assigned_index, initial_value, append)?;
                 }
 
                 if context.shell.options().export_variables_on_modification
@@ -364,9 +364,7 @@ impl DeclareCommand {
             self.apply_attributes_before_update(var)?;
 
             if let Some(initial_value) = initial_value {
-                // We append for `name+=value`, or if the declaration included
-                // an explicit index.
-                var.assign(initial_value, append || assigned_index.is_some())?;
+                assign(var, assigned_index, initial_value, append)?;
             }
 
             self.apply_attributes_after_update(var, verb)?;
@@ -386,7 +384,7 @@ impl DeclareCommand {
             self.apply_attributes_before_update(&mut var)?;
 
             if let Some(initial_value) = initial_value {
-                var.assign(initial_value, append)?;
+                assign(&mut var, assigned_index, initial_value, append)?;
             }
 
             if context.shell.options().export_variables_on_modification && !var.value().is_array() {
@@ -478,15 +476,8 @@ impl DeclareCommand {
 
                 match &assignment.value {
                     ast::AssignmentValue::Scalar(s) => {
-                        if let Some(index) = &assigned_index {
-                            initial_value = Some(ShellValueLiteral::Array(ArrayLiteral::new(
-                                vec![(Some(index.to_owned()), s.value.clone())],
-                            )));
-                            name_is_array = true;
-                        } else {
-                            initial_value = Some(ShellValueLiteral::Scalar(s.value.clone()));
-                            name_is_array = false;
-                        }
+                        initial_value = Some(ShellValueLiteral::Scalar(s.value.clone()));
+                        name_is_array = assigned_index.is_some();
                     }
                     ast::AssignmentValue::Array(a) => {
                         initial_value = Some(ShellValueLiteral::Array(ArrayLiteral::new(
@@ -722,5 +713,25 @@ impl DeclareCommand {
         }
 
         Ok(())
+    }
+}
+
+/// Assigns a value to a variable that's being declared, or to its element at the given index.
+fn assign(
+    var: &mut ShellVariable,
+    index: Option<String>,
+    value: ShellValueLiteral,
+    append: bool,
+) -> Result<(), brush_core::Error> {
+    match (index, value) {
+        // TODO(dynamic): for now, updates to dynamic variables are dropped, as `assign` does.
+        (Some(_), _) if matches!(var.value(), ShellValue::Dynamic { .. }) => Ok(()),
+        (Some(index), ShellValueLiteral::Scalar(value)) => {
+            if index.is_empty() {
+                return Err(ErrorKind::BadArraySubscript("[]".into()).into());
+            }
+            var.assign_at_index(index, value, append)
+        }
+        (_, value) => var.assign(value, append),
     }
 }
