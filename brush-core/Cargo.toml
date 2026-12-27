@@ -26,7 +26,7 @@ async-recursion = "1.1.1"
 async-trait = "0.1.89"
 brush-parser = { version = "^0.5.0", path = "../brush-parser" }
 bon = "3.9.1"
-cached = "2.0.2"
+cached = { version = "2.0.2", default-features = false, features = ["ahash"] }
 cfg-if = "1.0.4"
 jiff = "1.0.1"
 color-print = "0.3.7"
