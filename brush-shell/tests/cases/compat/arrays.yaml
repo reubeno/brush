@@ -433,6 +433,43 @@ cases:
       x[(a b)]
       echo "status: $?"
 
+  - name: "Compound assignment with a bracket in an element's key"
+    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted, escaped or nested one
+    ignore_stderr: true
+    stdin: |
+      # One element at a time, since the order in which they're listed can differ.
+      declare -A m
+      m=(["x]"]=1); declare -p m
+      m=(['a]=b']=1); declare -p m
+      m=([y\]]=1); declare -p m
+      m=([a[1]]=1); declare -p m
+
+  - name: "Associative array with a bracket in a key is read back from declare -p"
+    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted one
+    stdin: |
+      declare -A m
+      m["x]"]=1
+      saved=$(declare -p m)
+      unset m
+      eval "$saved"
+      echo "${m["x]"]}"
+
+  - name: "Compound assignment with an unquoted blank in an element's key"
+    known_failure: true # TODO(tokenizer): the blank ends the word, so brush stores the key `[a` with the value `b]=1`
+    stdin: |
+      declare -A m
+      m=([a b]=1)
+      declare -p m
+
+  - name: "An unclosed bracket after a name that starts a command"
+    known_failure: true # TODO(tokenizer): bash looks for the subscript's `]` and reports a syntax error; brush runs `x[[]*y` as a command
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # Elsewhere, or not after a name, the bracket is ordinary text.
+      echo x[[]*y
+      x[[]*y
+      echo "not reached"
+
   - name: "Compound assignment appends to an element with [key]+="
     known_failure: true # TODO(parser): an element's += isn't parsed, so the word is taken as a value
     stdin: |
