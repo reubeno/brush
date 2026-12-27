@@ -32,6 +32,34 @@ the Bash version and the output. If you can't run Bash, ask instead:
 `question: Does Bash accept 'fc -l 2x' as entry 2? A compat case would settle it.`
 Don't present a recollection or a manual reading as observed behavior.
 
+## Running commands
+
+If a brush binary is already built (in Copilot code review, setup steps
+build `target/debug/brush`; locally, use your own build), you may compare
+small snippets in both shells:
+
+```bash
+repo=$(git rev-parse --show-toplevel)
+d=$(mktemp -d) && cd "$d"
+timeout 10 bash --norc --noprofile -c 'SNIPPET'; echo "status=$?"
+timeout 10 "$repo/target/debug/brush" --norc --noprofile -c 'SNIPPET'; echo "status=$?"
+```
+
+(`timeout` comes with GNU coreutils; on macOS it may be `gtimeout`.)
+
+- Run snippets from a scratch directory, never inside the checkout, and don't
+  modify the repository.
+- When reviewing someone else's pull request, keep each command under 10
+  seconds and the whole session to a few minutes. Don't build, and don't run
+  `cargo test`, the compat suite or other test suites: CI runs those. When
+  checking your own change, you still run the checks AGENTS.md requires
+  before finishing.
+- Quote the snippet, `bash --version`, and both outputs and statuses in the
+  finding. Where it fits, write the snippet as a YAML compat case the author
+  can paste.
+- If there's no binary, or a command fails for reasons unrelated to the
+  change, fall back to asking (see above).
+
 ## 1. Design: overreach and layering
 
 Each part of brush has one job. The parser turns text into syntax and knows
