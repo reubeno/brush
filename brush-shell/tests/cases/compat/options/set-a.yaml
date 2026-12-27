@@ -18,3 +18,10 @@ cases:
       declare -a v10=(new)
 
       declare -p v1 v2 v3 v4 v5 v6 v7 v8 v9 v10
+
+  - name: "set -a exports an array that declare creates from a list"
+    known_failure: true # TODO(declare): brush exports no array; bash exports one that's declared without -a
+    stdin: |
+      set -a
+      declare c=(1)
+      declare -p c

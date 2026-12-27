@@ -181,6 +181,13 @@ cases:
       declare -a w+=(a b)
       declare -p w
 
+  - name: "declare refuses an element of a readonly dynamic variable"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare BASHOPTS[0]=x; echo "status: $?"
+      declare SHELLOPTS[0]=x; echo "status: $?"
+      f() { declare -g BASHOPTS[0]=x; echo "status: $?"; }; f
+
   - name: "declare -a refuses readonly and associative variables"
     ignore_stderr: true
     stdin: |

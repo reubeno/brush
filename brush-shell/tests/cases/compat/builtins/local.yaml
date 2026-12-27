@@ -35,3 +35,21 @@ cases:
     stdin: |
       local -Z
       echo "local: $?"
+
+  - name: "local -I +r for a readonly variable fails and creates no local"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      x=1; readonly x
+      readonly y=(1 2)
+      f() {
+        local -I +r x; echo "$?"
+        local -I +r y; echo "$?"
+        local -p
+      }
+      f
+
+  - name: "local -I with a value for a readonly variable leaves it alone"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly x=1
+      f() { local -I -x x=2; echo "$?"; declare -p x; }; f
