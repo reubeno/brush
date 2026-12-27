@@ -14,6 +14,33 @@ cases:
     stdin: |
       for f in; do echo $f; done
 
+  - name: "Empty for loop ignores positional parameters"
+    stdin: |
+      set -- a b
+      f=unchanged
+      for f in; do echo "do: [$f]"; done
+      for f in
+      do echo "newline: [$f]"; done
+      for f in; { echo "braces: [$f]"; }
+      false
+      for f in; do :; done
+      echo "status: $? f: $f"
+
+  - name: "for loops without in and with an empty list are listed differently"
+    stdin: |
+      no_in() { for f; do echo "[$f]"; done; }
+      empty() { for f in; do echo "[$f]"; done; }
+      declare -f no_in empty
+      eval "$(declare -f no_in empty)"
+      no_in a "b c"
+      empty a "b c"
+
+  - name: "for loop without in is traced"
+    stdin: |
+      set -- a "b c"
+      set -x
+      for f; do :; done
+
   - name: "for loop without in"
     stdin: |
       set -- a b c
@@ -23,6 +50,44 @@ cases:
 
       echo "Loop 2: no semicolon"
       for f do echo $f; done
+
+  - name: "for loop with its body in braces"
+    stdin: |
+      for f in 1 2 3; { echo $f; }
+      for f in 1 2 3
+      {
+        [ $f = 2 ] && continue
+        echo $f
+      } | cat
+      for f in; { echo "not reached"; }
+
+      set -- a b c
+      for f; { echo $f; } > out.txt
+      cat out.txt
+      for f
+      { echo $f; break; }
+
+  - name: "for loop with its body in braces is listed with do and done"
+    stdin: |
+      f() { for f in 1 2 3; { echo $f; }; }
+      declare -f f
+
+  - name: "for loops with their bodies in braces nested in one another"
+    stdin: |
+      for f in 1 2; { for g in a b; { [ $g = b ] && continue 2; echo $f$g; }; }
+      if for f in 1; { false; }; then echo yes; else echo no; fi
+
+  - name: "for loop over words that expand to nothing"
+    stdin: |
+      set -- a b
+      for f in $unset; do echo "do: [$f]"; done
+      for f in $unset; { echo "braces: [$f]"; }
+      echo "status: $?"
+
+  - name: "for loop with its body in braces needs a separator"
+    ignore_stderr: true
+    stdin: |
+      for f { echo $f; }
 
   - name: "for loop without in but spaces"
     stdin: |
@@ -292,3 +357,6 @@ cases:
       for i in 1; do continue -1 2>err.txt; done; echo "continue -1: $?"
       [[ -s err.txt ]] && echo "continue reported"
       rm err.txt
+
+  - name: "for loop with its body in braces in posix mode"
+    args: ["--posix", "-c", "for f in 1 2; { echo $f; }"]

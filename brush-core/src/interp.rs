@@ -871,7 +871,7 @@ impl Execute for ast::ForClauseCommand {
                         .await;
                 } else {
                     shell
-                        .trace_command(params, std::format!("for {}", self.variable_name))
+                        .trace_command(params, std::format!("for {} in \"$@\"", self.variable_name))
                         .await;
                 }
             }

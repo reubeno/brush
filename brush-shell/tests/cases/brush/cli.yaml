@@ -285,6 +285,11 @@ cases:
     args: ["--sh", "-c", 'case :$SHELLOPTS: in *:posix:*) exit 0;; esac; exit 1']
     expected_exit_code: 0
 
+  - name: "--sh rejects a for loop's body in braces"
+    args: ["--sh", "-c", "for f in 1; { exit 0; }"]
+    ignore_stderr: true
+    expected_exit_code: 2
+
   - name: "--inherit-fd hands the shell a descriptor"
     stdin: |
       "$BASH" --inherit-fd 3 -c 'echo via3 >&3' 3>&1

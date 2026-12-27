@@ -1175,6 +1175,8 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
         // Directly inside `${...}`, text is a word, not a command: bash recognizes no
         // here-documents, comments or extglobs there.
         let in_parameter_expansion = expansion == Some(NestedExpansion::ParameterExpansion);
+        let in_legacy_arithmetic_expansion =
+            expansion == Some(NestedExpansion::LegacyArithmeticExpansion);
         let in_arithmetic_expansion = expansion.is_some_and(NestedExpansion::is_arithmetic);
 
         while result.is_none() {
@@ -1557,6 +1559,8 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             //
             // N.B. Inside a parameter expansion, everything left belongs to the word, even
             // where no token was started: a `#` there never starts a comment (e.g., `${#x}`).
+            // Nor does it in a `$[...]`. (It might in a `$((...))`, which can turn out to be a
+            // command substitution that starts with a subshell.)
             //
             // Elsewhere, the `!only_blanks_so_far` clause keeps a comment recognizable inside a
             // nested expansion. Blanks are kept in tokens there, so a `#` after them follows a
@@ -1565,6 +1569,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             //
             else if !state.token_is_operator
                 && (in_parameter_expansion
+                    || (c == '#' && in_legacy_arithmetic_expansion)
                     || (state.started_token() && !(c == '#' && state.only_blanks_so_far())))
             {
                 self.consume_char()?;
@@ -2521,6 +2526,17 @@ HERE2
             tokenize_str("$["),
             Err(TokenizerError::UnterminatedExpansion)
         );
+    }
+
+    #[test]
+    fn tokenize_hash_in_legacy_arithmetic_expansion() {
+        // A `#` there never starts a comment.
+        for word in ["$[#]", "$[1 #]", "$[ 1 # 2 ]", "$[ $x#1 ]", "$[a[#]]"] {
+            let tokens = tokenize_str(&std::format!("{word} b")).unwrap();
+            assert_matches!(&tokens[..], [Token::Word(first, _), Token::Word(second, _)]
+                if first == word && second == "b",
+                "for {word:?}");
+        }
     }
 
     #[test]

@@ -562,7 +562,8 @@ impl Display for SubshellCommand {
 pub struct ForClauseCommand {
     /// The name of the iterator variable.
     pub variable_name: String,
-    /// The values being iterated over.
+    /// The values being iterated over: the words after `in`, of which there may be none. Without
+    /// an `in`, this is `None`, and the loop is over the positional parameters.
     pub values: Option<Vec<Word>>,
     /// The command to run for each iteration of the loop.
     pub body: DoGroupCommand,
@@ -590,6 +591,8 @@ impl Display for ForClauseCommand {
 
                 write!(f, "{value}")?;
             }
+        } else {
+            write!(f, "\"$@\"")?;
         }
 
         writeln!(f, ";")?;
@@ -943,6 +946,10 @@ impl SourceLocation for CaseItem {
 impl Display for CaseItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f)?;
+        // An `esac` here would end the `case` command, were it not for a parenthesis before it.
+        if self.patterns.first().is_some_and(|p| p.value == "esac") {
+            write!(f, "(")?;
+        }
         for (i, pattern) in self.patterns.iter().enumerate() {
             if i > 0 {
                 // Note the spaces, which the shell puts around the pattern separator.

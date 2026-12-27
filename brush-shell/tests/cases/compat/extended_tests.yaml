@@ -703,3 +703,8 @@ cases:
     ignore_stderr: true
     stdin: |
       [[ -z ]] ]] && echo should-not-print
+
+  - name: "Nested groups in a regex"
+    stdin: |
+      [[ aab =~ ^((a(a))(b))$ ]] && echo "${BASH_REMATCH[@]}"
+      [[ ab =~ ( (a) ) ]] || echo "blanks count"
