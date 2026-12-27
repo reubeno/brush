@@ -215,6 +215,7 @@ cases:
       kill -0 -l 15; echo "a=$?"
       kill -0 -L 9; echo "b=$?"
       kill -0 -l -- 15 9; echo "c=$?"
+      kill -0 -l -n 0 -- 15 9; echo "d=$?"
 
   - name: "kill takes -- after a signal"
     ignore_stderr: true
