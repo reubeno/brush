@@ -70,6 +70,52 @@ fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Enter ends the line, which decides whether it's complete, and is part of what runs. Reedline
+/// leaves it out of the line that it hands over.
+#[test]
+fn enter_counts_as_part_of_the_line() -> anyhow::Result<()> {
+    let mut session = start_reedline_session()?;
+    expect_next_prompt(&mut session, 0)?;
+
+    // The file name can't come on the next line, so there's no waiting for it.
+    session.send_line("echo >")?;
+    session
+        .expect("syntax error")
+        .context("waited for more of an invalid line")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    // An empty line ends this here-document: one is enough, and the command gets it.
+    session.send_line("cat <<'' && echo DO\"\"NE")?;
+    session.send_line("body")?;
+    session.send_line("")?;
+    session
+        .expect("DONE")
+        .context("the here-document wasn't ended")?;
+
+    Ok(())
+}
+
+/// Empty lines at the end of pasted text count as lines, though they're not part of the command.
+#[test]
+fn pasted_empty_lines_count_in_lineno() -> anyhow::Result<()> {
+    let mut session = start_reedline_session()?;
+    expect_next_prompt(&mut session, 0)?;
+
+    // Enter comes once the pasted text shows, or it might be taken for part of it.
+    session.send("\x1b[200~: pasted\n\n\x1b[201~")?;
+    session.expect("pasted")?;
+    session.send_line("")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    // The paste took up lines 1 to 3.
+    session.send_line("echo \"LINE\"_$LINENO")?;
+    session
+        .expect("LINE_4")
+        .context("the empty lines weren't counted")?;
+
+    Ok(())
+}
+
 /// Like readline, completion sees the whole line, not just the text before the cursor:
 /// e.g. `COMP_WORDS` includes words after it.
 #[test]
@@ -142,6 +188,15 @@ fn osc_command_markers_stay_paired_for_a_bound_command() -> anyhow::Result<()> {
         // OSC 633 is emitted only for terminals known to understand it.
         cmd.env("TERM_PROGRAM", "vscode");
     })?;
+    expect_next_prompt(&mut session, 0)?;
+
+    // A typed command is reported without the newline that ended it, but with those within it.
+    session.send_line("cat <<E")?;
+    session.send_line("body")?;
+    session.send_line("E")?;
+    session
+        .expect("\x1b]633;E;cat <<E\\x0abody\\x0aE\x1b\\")
+        .context("typed command not reported as typed")?;
     expect_next_prompt(&mut session, 0)?;
 
     session.send_line(r#"bind -x '"\C-t": echo BOUND_""FIRED'"#)?;
