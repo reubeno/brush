@@ -534,9 +534,33 @@ cases:
       let "1 +"; echo "rc=$?"
 
   - name: "Doubled signs before a number"
-    known_failure: true # TODO(arithmetic): with no variable to increment or decrement, bash takes these as two unary operators; brush reports an error
     stdin: |
       echo $((++0)) $((--5)) $((- ++3)) $((5 - --3))
+      echo $((+++5)) $((---5)) $((----5)) $((++ 5)) $((-- 5))
+      echo $((--5*2)) $((2**--2)) $((--2**2)) $((1 ? ++5 : 2))
+
+  - name: "Doubled signs before an operand that is not a variable"
+    stdin: |
+      x=5
+      echo $((--(x))) $((++-x)) $((--+x)) $((++!x)) $((--~x))
+      echo "x is now $x"
+
+  - name: "More than two signs before a variable"
+    stdin: |
+      x=5
+      echo $((+++x)) $x
+      echo $((---x)) $x
+      echo $((++++x)) $x
+      echo $((----x)) $x
+      echo $((- --x)) $x
+
+  - name: "Doubled signs between a number and a variable"
+    known_failure: true # TODO(arithmetic): bash takes these as an increment or decrement and reports an error; brush takes the second sign as a unary operator
+    ignore_stderr: true # error wording differs
+    stdin: |
+      x=5
+      (echo $((1++x)))
+      (echo $((1--x)))
 
   - name: "Conditional expressions chained very deeply"
     skip: true # TODO(arithmetic): brush overflows its stack, which aborts the shell; how deep that takes depends on the build
