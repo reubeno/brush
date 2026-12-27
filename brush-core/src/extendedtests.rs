@@ -225,9 +225,7 @@ async fn variable_or_element_is_set(
         return Ok(false);
     };
     let associative = match var.value() {
-        variables::ShellValue::Dynamic { .. } => {
-            var.resolve_value(shell).is_associative_array()
-        }
+        variables::ShellValue::Dynamic { .. } => var.resolve_value(shell).is_associative_array(),
         value => value.is_associative_array(),
     };
 
