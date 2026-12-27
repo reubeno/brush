@@ -388,11 +388,11 @@ fn backslash_escape<'a>(s: &'a str, options: &QuoteOptions) -> Cow<'a, str> {
     }
 }
 
-/// Plain single-quoting, as bash's `sh_single_quote` does it.
+/// Plain single-quoting, as bash prints the values of aliases and the handlers of traps.
 ///
 /// Unlike [`force_quote`] and [`quote_if_needed`], this never upgrades to ANSI-C quoting;
 /// control characters are emitted literally. Use it where bash prints values verbatim,
-/// such as `alias` output.
+/// such as the output of `alias` and `trap`.
 ///
 /// # Arguments
 ///
