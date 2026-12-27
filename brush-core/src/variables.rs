@@ -248,7 +248,12 @@ impl ShellVariable {
             return Err(error::ErrorKind::ReadonlyVariable.into());
         }
 
-        let value = self.convert_value_literal_for_assignment(value);
+        let convert = self.value_converter();
+        let value = match value {
+            ShellValueLiteral::Scalar(s) => ShellValueLiteral::Scalar(convert(s)),
+            // What's to be converted depends on how the elements are taken; see below.
+            ShellValueLiteral::Array(_) => value,
+        };
 
         if append {
             match (&self.value, &value) {
@@ -306,8 +311,11 @@ impl ShellVariable {
                         self.assign_at_index(String::from("0"), new_value, append)
                     }
                     ShellValueLiteral::Array(new_values) => {
-                        ShellValue::update_indexed_array_from_literals(existing_values, new_values);
-                        Ok(())
+                        ShellValue::update_indexed_array_from_literals(
+                            existing_values,
+                            new_values,
+                            convert,
+                        )
                     }
                 },
                 ShellValue::AssociativeArray(existing_values) => match value {
@@ -318,6 +326,7 @@ impl ShellVariable {
                         ShellValue::update_associative_array_from_literals(
                             existing_values,
                             new_values,
+                            convert,
                         )
                     }
                 },
@@ -350,7 +359,13 @@ impl ShellVariable {
                     | ShellValue::Dynamic { .. },
                     ShellValueLiteral::Array(literal_values),
                 ) => {
-                    self.value = ShellValue::indexed_array_from_literals(literal_values);
+                    let mut values = BTreeMap::new();
+                    ShellValue::update_indexed_array_from_literals(
+                        &mut values,
+                        literal_values,
+                        convert,
+                    )?;
+                    self.value = ShellValue::IndexedArray(values);
                     Ok(())
                 }
 
@@ -361,7 +376,13 @@ impl ShellVariable {
                     | ShellValue::Unset(ShellValueUnsetType::AssociativeArray),
                     ShellValueLiteral::Array(literal_values),
                 ) => {
-                    self.value = ShellValue::associative_array_from_literals(literal_values)?;
+                    let mut values = BTreeMap::new();
+                    ShellValue::update_associative_array_from_literals(
+                        &mut values,
+                        literal_values,
+                        convert,
+                    )?;
+                    self.value = ShellValue::AssociativeArray(values);
                     Ok(())
                 }
 
@@ -468,29 +489,19 @@ impl ShellVariable {
         }
     }
 
-    fn convert_value_literal_for_assignment(&self, value: ShellValueLiteral) -> ShellValueLiteral {
-        match value {
-            ShellValueLiteral::Scalar(s) => {
-                ShellValueLiteral::Scalar(self.convert_value_str_for_assignment(s))
-            }
-            ShellValueLiteral::Array(literals) => ShellValueLiteral::Array(ArrayLiteral(
-                literals
-                    .0
-                    .into_iter()
-                    .map(|(k, v)| (k, self.convert_value_str_for_assignment(v)))
-                    .collect(),
-            )),
-        }
+    fn convert_value_str_for_assignment(&self, s: String) -> String {
+        self.value_converter()(s)
     }
 
-    fn convert_value_str_for_assignment(&self, mut s: String) -> String {
-        Self::apply_value_transforms(
-            &mut s,
-            self.is_treated_as_integer(),
-            self.get_update_transform(),
-        );
+    /// Returns a function that converts the text of a value as the variable's attributes say.
+    fn value_converter(&self) -> impl Fn(String) -> String + use<> {
+        let treat_as_int = self.is_treated_as_integer();
+        let update_transform = self.get_update_transform();
 
-        s
+        move |mut s| {
+            Self::apply_value_transforms(&mut s, treat_as_int, update_transform);
+            s
+        }
     }
 
     fn apply_value_transforms(
@@ -761,6 +772,24 @@ impl ArrayLiteral {
     pub const fn new(elements: Vec<(Option<String>, String)>) -> Self {
         Self(elements)
     }
+
+    /// Returns the elements for an indexed array with any empty subscript, which would otherwise
+    /// be an error when they're assigned, replaced by 0.
+    pub(crate) fn with_empty_subscripts_as_zero(self) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .map(|(key, value)| match key {
+                    Some(key) => split_indexed_array_element(key, value),
+                    None => (None, value),
+                })
+                .map(|(key, value)| {
+                    let key = key.map(|key| if key.is_empty() { "0".into() } else { key });
+                    (key, value)
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Style for formatting a shell variable's value.
@@ -833,20 +862,31 @@ impl ShellValue {
 
     /// Returns a new indexed array value constructed from the given literals.
     ///
+    /// A key that isn't a number is taken as 0, even an empty one, which
+    /// [`ShellVariable::assign`] reports as an error.
+    ///
     /// # Arguments
     ///
     /// * `literals` - The literals to construct the indexed array from.
     pub fn indexed_array_from_literals(literals: ArrayLiteral) -> Self {
         let mut values = BTreeMap::new();
-        Self::update_indexed_array_from_literals(&mut values, literals);
+        let mut next_key: u64 = 0;
+        for (key, value) in literals.0 {
+            let key = key.map_or(next_key, |key| key.parse().unwrap_or(0));
+            values.insert(key, value);
+            next_key = key + 1;
+        }
 
         Self::IndexedArray(values)
     }
 
+    /// Adds the elements of a compound assignment to an indexed array in order, up to the first
+    /// that's in error (if any). Their values are converted with the given function.
     fn update_indexed_array_from_literals(
         existing_values: &mut BTreeMap<u64, String>,
         literal_values: ArrayLiteral,
-    ) {
+        convert: impl Fn(String) -> String,
+    ) -> Result<(), error::Error> {
         let mut new_key = if let Some((largest_index, _)) = existing_values.last_key_value() {
             largest_index + 1
         } else {
@@ -854,13 +894,24 @@ impl ShellValue {
         };
 
         for (key, value) in literal_values.0 {
+            let (key, value) = match key {
+                Some(key) => split_indexed_array_element(key, value),
+                None => (None, value),
+            };
+
             if let Some(key) = key {
+                if key.is_empty() {
+                    return Err(empty_subscript_error(&value));
+                }
+
                 new_key = key.parse().unwrap_or(0);
             }
 
-            existing_values.insert(new_key, value);
+            existing_values.insert(new_key, convert(value));
             new_key += 1;
         }
+
+        Ok(())
     }
 
     /// Returns a new associative array value constructed from the given literals.
@@ -870,32 +921,43 @@ impl ShellValue {
     /// * `literals` - The literals to construct the associative array from.
     pub fn associative_array_from_literals(literals: ArrayLiteral) -> Result<Self, error::Error> {
         let mut values = BTreeMap::new();
-        Self::update_associative_array_from_literals(&mut values, literals)?;
+        Self::update_associative_array_from_literals(&mut values, literals, |value| value)?;
 
         Ok(Self::AssociativeArray(values))
     }
 
+    /// Adds elements to an associative array in order, up to the first that's in error (if any).
+    /// Their values, but not their keys, are converted with the given function.
+    ///
+    /// The first element says how to take them all: if it has a subscript, then all must have
+    /// one. Otherwise they're keys and values in turn, and a subscript is just text.
     fn update_associative_array_from_literals(
         existing_values: &mut BTreeMap<String, String>,
         literal_values: ArrayLiteral,
+        convert: impl Fn(String) -> String,
     ) -> Result<(), error::Error> {
-        let mut current_key = None;
-        for (key, value) in literal_values.0 {
-            if let Some(current_key) = current_key.take() {
-                if key.is_some() {
-                    return error::unimp("misaligned keys/values in associative array literal");
-                } else {
-                    existing_values.insert(current_key, value);
-                }
-            } else if let Some(key) = key {
-                existing_values.insert(key, value);
-            } else {
-                current_key = Some(value);
-            }
-        }
+        let mut elements = literal_values.0.into_iter();
 
-        if let Some(current_key) = current_key {
-            existing_values.insert(current_key, String::new());
+        if matches!(elements.as_slice().first(), Some((Some(_), _))) {
+            for (key, value) in elements {
+                let Some(key) = key else {
+                    return Err(error::ErrorKind::MissingArraySubscript(value).into());
+                };
+                if key.is_empty() {
+                    return Err(empty_subscript_error(&value));
+                }
+
+                existing_values.insert(key, convert(value));
+            }
+        } else {
+            let to_text = |(key, value): (Option<String>, String)| match key {
+                Some(key) => array_element_text(&key, &value),
+                None => value,
+            };
+            while let Some(key) = elements.next().map(to_text) {
+                let value = elements.next().map(to_text).unwrap_or_default();
+                existing_values.insert(key, convert(value));
+            }
         }
 
         Ok(())
@@ -1094,6 +1156,48 @@ impl ShellValue {
     }
 }
 
+/// Splits an element of a compound assignment to an indexed array into its subscript (if any) and
+/// its value, given those it had before they were expanded.
+///
+/// For an indexed array, bash finds where the subscript ends in the expanded text, not in what was
+/// written. That only differs if the expanded subscript has brackets that aren't paired: the
+/// element `["x]"]=v` is then a value, `[x]]=v`.
+fn split_indexed_array_element(subscript: String, value: String) -> (Option<String>, String) {
+    if !subscript.contains(['[', ']']) {
+        return (Some(subscript), value);
+    }
+
+    let text = array_element_text(&subscript, &value);
+    let mut depth = 0;
+    let end = text.find(|c| {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => (),
+        }
+        depth == 0
+    });
+
+    let split = end
+        .and_then(|end| text.split_at_checked(end))
+        .and_then(|(start, rest)| Some((start.strip_prefix('[')?, rest.strip_prefix("]=")?)))
+        .map(|(subscript, value)| (subscript.to_owned(), value.to_owned()));
+    match split {
+        Some((subscript, value)) => (Some(subscript), value),
+        None => (None, text),
+    }
+}
+
+/// Returns an element of a compound assignment as text.
+fn array_element_text(subscript: &str, value: &str) -> String {
+    std::format!("[{subscript}]={value}")
+}
+
+/// Returns the error for an element of a compound assignment that has an empty subscript.
+fn empty_subscript_error(value: &str) -> error::Error {
+    error::ErrorKind::BadArraySubscript(array_element_text("", value)).into()
+}
+
 fn get_key_for_indexed_array(
     values: &BTreeMap<u64, String>,
     index_str: &str,
@@ -1153,5 +1257,30 @@ impl From<Vec<String>> for ShellValue {
 impl From<Vec<&str>> for ShellValue {
     fn from(values: Vec<&str>) -> Self {
         Self::indexed_array_from_strs(values.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_array_from_literals_keeps_all_elements() {
+        let element = |key: Option<&str>, value: &str| (key.map(str::to_owned), value.to_owned());
+        let value = ShellValue::indexed_array_from_literals(ArrayLiteral::new(vec![
+            element(None, "a"),
+            element(Some(""), "b"),
+            element(None, "c"),
+            element(Some("5"), "d"),
+            element(None, "e"),
+            element(Some("x]"), "f"),
+        ]));
+
+        let expected = [(0, "f"), (1, "c"), (5, "d"), (6, "e")];
+        assert!(
+            matches!(&value, ShellValue::IndexedArray(values)
+                if values.iter().map(|(k, v)| (*k, v.as_str())).eq(expected)),
+            "{value:?}"
+        );
     }
 }
