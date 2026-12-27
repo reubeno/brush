@@ -853,6 +853,20 @@ cases:
       arr=(a b c d e)
       echo "[${arr[*]:1?2:3}] [${arr[*]:1?2:3:0?1:2}]"
 
+  - name: "Substring with expansions in its offset"
+    stdin: |
+      var="Hello, world!"
+      y=ab
+      echo "[${var:${#y}}] [${var:${u:-1}:2}] [${var:${#y}?3:4:2}]"
+
+  - name: "Substring with $? as its offset"
+    known_failure: true # bash pairs the `?` of `$?` with the `:` and reports an error; brush reads `$?` as the offset
+    ignore_stderr: true
+    stdin: |
+      var="Hello, world!"
+      true
+      echo "${var:$?:3}"
+
   - name: "Substring with too many colons"
     ignore_stderr: true # error wording differs
     stdin: |

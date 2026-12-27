@@ -524,3 +524,21 @@ cases:
     stdin: |
       (( 1 + )) || echo "or-ran"
       let "1 +"; echo "rc=$?"
+
+  - name: "Array subscripts nested in one another"
+    stdin: |
+      a=(1 2 3 0)
+      echo $(( a[a[a[a[0]]]] ))
+      (( a[a[a[3]]]++ )); echo "${a[@]}"
+      echo $(( a[a[0]] += 5 )) $(( --a[a[3]] )); echo "${a[@]}"
+      # Deep enough never to finish if each level were parsed more than once.
+      z=(0)
+      echo $(( z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[z[0]]]]]]]]]]]]]]]]]]]] ))
+
+  - name: "Arithmetic expansions nested in one another"
+    stdin: |
+      echo "a$((1 + "$((2 + "$((3))"))"))"
+      echo "$(( ${u:-$(( ${v:-$((4))} ))} ))"
+      cat <<EOF
+      $(( 1 + $(( 2 + ${u:-$((3))} )) ))
+      EOF

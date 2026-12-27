@@ -230,3 +230,14 @@ cases:
         [[ "$s" == [--/] ]] && echo "2. matched: $s"
       done
       echo "done"
+
+  - name: "Unterminated extended globs are ordinary text"
+    stdin: |
+      shopt -s extglob
+      p='@(@(@('
+      [[ '@(@(@(' == $p ]] && echo "1. matched"
+      [[ x == $p ]] || echo "2. not matched"
+      p='+(a|@(b'
+      [[ '+(a|@(b' == $p ]] && echo "3. matched"
+      p='@(@(a))'
+      [[ a == $p ]] && echo "4. matched"

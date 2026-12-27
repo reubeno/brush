@@ -1742,6 +1742,9 @@ mod tests {
             // Hidden by what encloses them.
             ("${x:(1?2:3):4}", "(1?2:3)", Some("4")),
             ("${x:a[1?2:3]:4}", "a[1?2:3]", Some("4")),
+            ("${x:$?:4}", "$?", Some("4")),
+            ("${x:${#y}:4}", "${#y}", Some("4")),
+            ("${x:${y:1?2:3}:4}", "${y:1?2:3}", Some("4")),
             // Malformed expressions are the arithmetic parser's to report.
             ("${x:1?2}", "1?2", None),
             ("${x:1:2:3}", "1", Some("2:3")),

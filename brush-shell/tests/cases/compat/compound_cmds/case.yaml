@@ -167,6 +167,15 @@ cases:
     stdin: |
       case esac in esac) echo "not reached";; esac
 
+  - name: "Case items without a terminator"
+    stdin: |
+      case a in a) case b in b) case c in c) echo "nested"; esac; esac; esac
+      case x in y) echo "not reached";; x) esac; echo "status: $?"
+      case a in a) echo 1;& b) echo 2;;& *) echo 3
+      esac
+      f() { case a in a) echo x; esac; }
+      declare -f f
+
   - name: "Case with break in loop"
     stdin: |
       for i in 1 2 3; do

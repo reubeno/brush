@@ -355,6 +355,38 @@ fn parse_case_items_without_terminator() {
 }
 
 #[test]
+fn parse_case_item_locations() {
+    use crate::ast::{Command, CompoundCommand};
+
+    // An item runs from its `(` or first pattern to its terminator or, without one, to the end of
+    // its commands or to its `)`.
+    for (item, expected) in [
+        ("a) b;;", "a) b;;"),
+        ("(a) b;;", "(a) b;;"),
+        ("a) ;;", "a) ;;"),
+        ("(a|b) ;&", "(a|b) ;&"),
+        ("a) b\n", "a) b"),
+        ("(a) b\n", "(a) b"),
+        ("a)", "a)"),
+        ("(a)\n\n", "(a)"),
+    ] {
+        let input = std::format!("case x in {item} esac");
+        let program = super::parse_with_config(&input, &super::parser_configs()[0]).unwrap();
+        let Command::Compound(CompoundCommand::CaseClause(case), _) =
+            &program.complete_commands[0].0[0].0.first.seq[0]
+        else {
+            unreachable!("not a case command");
+        };
+        let loc = case.cases[0].loc.as_ref().unwrap();
+        assert_eq!(
+            input.get(loc.start.byte_offset..loc.end.byte_offset),
+            Some(expected),
+            "for {input:?}"
+        );
+    }
+}
+
+#[test]
 fn parse_nested_case_without_terminators_quickly() {
     // If the last item were parsed once with and once without a terminator, each of these would take
     // time exponential in the nesting depth.

@@ -318,3 +318,6 @@ cases:
       for i in 1; do continue -1 2>err.txt; done; echo "continue -1: $?"
       [[ -s err.txt ]] && echo "continue reported"
       rm err.txt
+
+  - name: "for loop with its body in braces in posix mode"
+    args: ["--posix", "-c", "for f in 1 2; { echo $f; }"]

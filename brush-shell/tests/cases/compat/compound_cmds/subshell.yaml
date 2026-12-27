@@ -52,3 +52,14 @@ cases:
         (continue 2; echo "continued $i: $?")
       done
       echo done
+
+  - name: "Subshells and arithmetic nested in parentheses"
+    stdin: |
+      ( ( ( (echo "deep") ) ) )
+      ((((1 + 2) * (3)) == 9)) && echo "arithmetic"
+      ((echo "one"); echo "two")
+
+  - name: "A syntax error in nested subshells"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ( (echo ;;
