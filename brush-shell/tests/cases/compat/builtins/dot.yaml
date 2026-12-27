@@ -256,6 +256,9 @@ cases:
       cd dir2
       PATH="$PWD/../dir1"
       source lib.sh
+      cd ..
+      PATH="$PATH:/usr/bin:/bin"
+      chmod 644 dir1/lib.sh
 
   - name: "Source honors an empty PATH entry and relative PATH entries"
     test_files:
