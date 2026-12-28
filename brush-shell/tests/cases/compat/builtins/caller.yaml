@@ -78,9 +78,28 @@ cases:
       caller
 
   - name: "caller outside a function fails with status 1 whatever its operand"
-    known_failure: true # TODO(caller): brush checks the operand first and fails a bad one with status 2
     ignore_stderr: true
     stdin: |
       caller notanumber; echo "caller notanumber: $?"
       caller 18446744073709551615; echo "caller 2^64-1: $?"
       caller -1; echo "caller -1: $?"
+      caller 1 2; echo "caller 1 2: $?"
+      caller -x; echo "caller -x: $?"
+      caller -- -1; echo "caller -- -1: $?"
+
+  - name: "caller ignores extra operands in a function"
+    ignore_stderr: true
+    stdin: |
+      f() {
+        caller 0 extra; echo "rc=$?"
+      }
+      f
+
+  - name: "caller rejects invalid options and out-of-range operands in a function"
+    ignore_stderr: true
+    stdin: |
+      f() {
+        caller -x; echo "invalid option: $?"
+        caller -- -1; echo "negative frame: $?"
+      }
+      f
