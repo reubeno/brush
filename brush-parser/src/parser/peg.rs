@@ -529,8 +529,10 @@ peg::parser! {
         rule cmd_name() -> &'input Token =
             non_reserved_word()
 
+        // N.B. Reserved words aren't recognized after an assignment or redirection prefix, so the
+        // command name can be any word there (e.g. bash runs a command named `}` for `y=1 }`).
         rule cmd_word() -> &'input Token =
-            !assignment_word() w:non_reserved_word() { w }
+            !assignment_word() w:word() { w }
 
         rule cmd_prefix() -> ast::CommandPrefix =
             p:(
