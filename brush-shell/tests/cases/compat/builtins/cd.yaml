@@ -273,3 +273,20 @@ cases:
       CDPATH="$top/base"
       try link/../target
       try -P link/../target
+
+  - name: "cd skips a CDPATH entry with .. after something that is not a directory"
+    stdin: |
+      top=$(pwd -P)
+      mkdir -p base/target other/target
+      touch base/file
+      try() {
+        cd "$top"
+        CDPATH="$top/$1:$top/other"
+        cd target >/dev/null 2>&1
+        echo "$1: status=$? pwd=${PWD#"$top"}"
+      }
+
+      try base/missing/..
+      try base/file/..
+      try base/missing/../../base
+      try base/target/..

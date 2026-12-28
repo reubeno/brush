@@ -124,8 +124,10 @@ fn find_in_cdpath(
         // In logical mode, `..` is resolved before the directory is looked for.
         let candidate = if physical {
             shell.absolute_path(path)
-        } else {
+        } else if parents_exist(&shell.absolute_path(&path)) {
             shell.logical_absolute_path(path)
+        } else {
+            continue;
         };
         if candidate.is_dir() {
             // An empty entry stands for the current directory.
@@ -134,4 +136,22 @@ fn find_in_cdpath(
     }
 
     None
+}
+
+/// Whether every `..` in `path` steps out of a directory that exists. Bash rejects a path
+/// otherwise, rather than dropping the name along with the `..`.
+fn parents_exist(path: &Path) -> bool {
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            if !prefix.is_dir() {
+                return false;
+            }
+            prefix.pop();
+        } else {
+            prefix.push(component);
+        }
+    }
+
+    true
 }
