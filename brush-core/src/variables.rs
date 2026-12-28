@@ -238,6 +238,10 @@ impl ShellVariable {
 
     /// Assign the given value to the variable, conditionally appending to the preexisting value.
     ///
+    /// The subscripts of an array literal are taken as they are: keys, or for an indexed array,
+    /// numbers. To have them evaluated, as in an assignment in a script, use
+    /// [`Shell::assign_env_var`].
+    ///
     /// # Arguments
     ///
     /// * `value` - The value to assign to the variable.
@@ -378,6 +382,19 @@ impl ShellVariable {
         }
     }
 
+    /// Returns the index that follows the largest one in use, if the variable is an indexed array;
+    /// 0 for any other. There's none if the largest index possible is in use.
+    pub(crate) fn next_index(&self) -> Option<i64> {
+        match &self.value {
+            ShellValue::IndexedArray(values) => {
+                values.last_key_value().map_or(Some(0), |(largest, _)| {
+                    i64::try_from(*largest).ok()?.checked_add(1)
+                })
+            }
+            _ => Some(0),
+        }
+    }
+
     /// Assign the given value to the variable at the given index, conditionally appending to the
     /// preexisting value present at that element within the value.
     ///
@@ -461,6 +478,9 @@ impl ShellVariable {
                 }
                 Ok(())
             }
+            // Handle updates to dynamic values; for now we just drop them, as `assign` does.
+            // TODO(dynamic): Allow updates to dynamic values
+            ShellValue::Dynamic { .. } => Ok(()),
             _ => {
                 tracing::error!("assigning to index {array_index} of {:?}", self.value);
                 error::unimp("assigning to index of non-array variable")
@@ -746,7 +766,8 @@ impl From<Vec<String>> for ShellValueLiteral {
     }
 }
 
-/// An array literal.
+/// An array literal: the elements of a list that's assigned to an array. Any subscripts are text
+/// that hasn't been evaluated.
 #[derive(Clone, Debug)]
 pub struct ArrayLiteral(pub(crate) Vec<(Option<String>, String)>);
 
@@ -848,7 +869,7 @@ impl ShellValue {
         literal_values: ArrayLiteral,
     ) {
         let mut new_key = if let Some((largest_index, _)) = existing_values.last_key_value() {
-            largest_index + 1
+            largest_index.wrapping_add(1)
         } else {
             0
         };
@@ -859,7 +880,7 @@ impl ShellValue {
             }
 
             existing_values.insert(new_key, value);
-            new_key += 1;
+            new_key = new_key.wrapping_add(1);
         }
     }
 

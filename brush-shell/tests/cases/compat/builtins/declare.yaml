@@ -188,6 +188,12 @@ cases:
       declare SHELLOPTS[0]=x; echo "status: $?"
       f() { declare -g BASHOPTS[0]=x; echo "status: $?"; }; f
 
+  - name: "declare ignores an element of a writable dynamic variable"
+    stdin: |
+      i=0
+      declare RANDOM[i++]=x; echo "status: $? i=$i"
+      declare -i SECONDS[0]+=1; echo "status: $?"
+
   - name: "declare -a refuses readonly and associative variables"
     ignore_stderr: true
     stdin: |
@@ -1183,7 +1189,7 @@ cases:
   # deliberately expands to command-substitution syntax, so a second expansion is visible in the
   # result and the two cases cannot be collapsed without failing.
   - name: "Subscript of a parsed element assignment is expanded a second time"
-    known_failure: true # TODO: declare improvements required
+    known_failure: true # Not expanded again, on purpose: see cases/brush/arrays.yaml
     stdin: |
       key='$(echo SECOND)'
       declare -A m
@@ -1205,7 +1211,6 @@ cases:
       declare -p m
 
   - name: "Parsed indexed subscript is arithmetically evaluated"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       index=3
       declare arr[index+1]=v
@@ -1218,7 +1223,6 @@ cases:
       declare -p m
 
   - name: "Compound indexed key is arithmetically evaluated"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a a=([2+2]=v)
       declare -p a

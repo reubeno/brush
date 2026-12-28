@@ -5,18 +5,16 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::arithmetic::{self, ExpandAndEvaluate};
+use crate::arithmetic::ExpandAndEvaluate;
 use crate::commands::{self, CommandArg};
-use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
+use crate::env::{AssignmentOptions, EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
 use crate::openfiles::{OpenFile, OpenFiles};
 use crate::results::{
     ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
 };
 use crate::shell::Shell;
-use crate::variables::{
-    ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
-};
+use crate::variables::{ArrayLiteral, ShellValue, ShellValueLiteral, ShellVariable};
 use crate::{
     ShellFd, builtins, error, expansion, extendedtests, extensions, ioutils, jobs, openfiles, sys,
     tasks, timing,
@@ -1538,9 +1536,8 @@ async fn expand_assignment_value(
             let mut expanded_values = vec![];
             for (key, value) in arr {
                 if let Some(k) = key {
-                    let expanded_key = expansion::basic_expand_assignment_word(shell, params, k)
-                        .await?
-                        .into();
+                    // TODO(arrays): expand no tilde in the subscript of an indexed array.
+                    let expanded_key = expansion::basic_expand_word(shell, params, k).await?.into();
                     let expanded_value =
                         expansion::basic_expand_assignment_word(shell, params, value)
                             .await?
@@ -1563,6 +1560,26 @@ async fn expand_assignment_value(
     Ok(expanded)
 }
 
+/// Expands the subscript of an element that's assigned to, alone or in a list.
+async fn expand_element_subscript(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    subscript: &str,
+    is_associative: bool,
+) -> Result<String, error::Error> {
+    // No tilde is expanded in arithmetic, where it's an operator.
+    let kind = if is_associative {
+        expansion::WordKind::Scalar
+    } else {
+        expansion::WordKind::ArithmeticExpression
+    };
+    let options = expansion::ExpanderOptions {
+        kind,
+        ..Default::default()
+    };
+    expansion::basic_expand_word_with_options(shell, params, subscript, &options).await
+}
+
 #[expect(clippy::too_many_lines)]
 async fn apply_assignment(
     assignment: &ast::Assignment,
@@ -1572,12 +1589,38 @@ async fn apply_assignment(
     required_scope: Option<EnvironmentScope>,
     creation_scope: EnvironmentScope,
 ) -> Result<(), error::Error> {
+    // What can't be assigned is refused before anything is expanded, as in bash.
+    if matches!(assignment.name, ast::AssignmentName::ArrayElementName(..)) {
+        // An element can't be a variable for one command, but the command still runs.
+        if required_scope.is_some() {
+            let _ = writeln!(
+                params.stderr(shell),
+                "`{}': not a valid identifier",
+                assignment.name
+            );
+            return Ok(());
+        }
+        if matches!(assignment.value, ast::AssignmentValue::Array(_)) {
+            if shell.options().print_commands_and_arguments {
+                shell.trace_command(params, assignment.to_string()).await;
+            }
+            return Err(error::ErrorKind::AssigningListToArrayMember.into());
+        }
+    }
+
+    // An array subscript is arithmetically evaluated unless the target is an associative array (in
+    // which case the subscript is used as a literal key). A scalar or unset/untyped variable
+    // becomes an indexed array, so its subscript still needs to be evaluated.
+    let is_associative = shell
+        .env_var(assignment.name.base_name())
+        .is_some_and(|var| var.value().is_associative_array());
+
     // Figure out if we are trying to assign to a variable or assign to an element of an existing
     // array.
     let (variable_name, expanded_subscript) = match &assignment.name {
         ast::AssignmentName::VariableName(name) => (name, None),
         ast::AssignmentName::ArrayElementName(name, index) => {
-            let expanded = expansion::basic_expand_word(shell, params, index).await?;
+            let expanded = expand_element_subscript(shell, params, index, is_associative).await?;
             (name, Some(expanded))
         }
     };
@@ -1594,8 +1637,13 @@ async fn apply_assignment(
             for (unexpanded_key, unexpanded_value) in unexpanded_values {
                 let key = match unexpanded_key {
                     Some(unexpanded_key) => Some(
-                        expansion::basic_expand_assignment_word(shell, params, unexpanded_key)
-                            .await?,
+                        expand_element_subscript(
+                            shell,
+                            params,
+                            &unexpanded_key.value,
+                            is_associative,
+                        )
+                        .await?,
                     ),
                     None => None,
                 };
@@ -1626,78 +1674,54 @@ async fn apply_assignment(
             .await;
     }
 
-    // See if we need to eval an array index.
-    let array_index = if let Some(subscript) = expanded_subscript {
-        // An array subscript is arithmetically evaluated unless the target is an
-        // associative array (in which case the subscript is used as a literal key).
-        // A scalar or unset/untyped variable becomes an indexed array, so its
-        // subscript still needs to be evaluated.
-        let will_be_indexed_array =
-            if let Some((_, existing_value)) = shell.env().get(variable_name) {
-                !matches!(
-                    existing_value.value(),
-                    ShellValue::AssociativeArray(_)
-                        | ShellValue::Unset(ShellValueUnsetType::AssociativeArray)
-                )
-            } else {
-                true
-            };
-
-        if will_be_indexed_array {
-            Some(arithmetic::eval_expanded(shell, &subscript)?.to_string())
-        } else {
-            Some(subscript)
-        }
-    } else {
-        None
-    };
-
     // Read option before taking mutable borrow on env.
     let export_variables_on_modification = shell.options().export_variables_on_modification;
 
-    // Like bash, a variable for one command can't override a readonly one: report that and
-    // skip this assignment. The command still runs.
-    if required_scope.is_some()
-        && shell
-            .env()
-            .get(variable_name.as_str())
-            .is_some_and(|(_, var)| var.is_readonly())
+    // A plain assignment.
+    let Some(required_scope) = required_scope else {
+        let is_scalar =
+            expanded_subscript.is_none() && matches!(new_value, ShellValueLiteral::Scalar(_));
+        shell.assign_env_var(
+            variable_name,
+            expanded_subscript.as_deref(),
+            new_value,
+            AssignmentOptions::builder()
+                .append(assignment.append)
+                .build(),
+        )?;
+
+        if (export || (export_variables_on_modification && is_scalar))
+            && let Some((_, var)) = shell.env_mut().get_mut(variable_name.as_str())
+        {
+            var.export();
+        }
+        return Ok(());
+    };
+
+    // What's left is a variable for one command (e.g. `FOO=1 cmd`). Like bash, that can't override
+    // a readonly variable: report that and skip this assignment. The command still runs.
+    if shell
+        .env()
+        .get(variable_name.as_str())
+        .is_some_and(|(_, var)| var.is_readonly())
     {
         let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
         let _ = shell.display_error(&mut params.stderr(shell), &err);
         return Ok(());
     }
 
-    // See if we can find an existing value associated with the variable. A variable for one
-    // command (e.g. `FOO=1 cmd`) can only be one already set for that same command, in its
-    // own scope -- not one set for a command it was called from.
-    let lookup = required_scope.map_or(
-        EnvironmentLookup::Anywhere,
-        EnvironmentLookup::OnlyInCurrent,
-    );
-    let existing_value = shell
-        .env_mut()
-        .get_mut_using_policy(variable_name.as_str(), lookup);
-    if let Some(existing_value) = existing_value {
-        if let Some(array_index) = array_index {
-            match new_value {
-                ShellValueLiteral::Scalar(s) => {
-                    existing_value.assign_at_index(array_index, s, assignment.append)?;
-                }
-                ShellValueLiteral::Array(_) => {
-                    return Err(error::ErrorKind::AssigningListToArrayMember.into());
-                }
-            }
-        } else {
-            if !export
-                && export_variables_on_modification
-                && !matches!(new_value, ShellValueLiteral::Array(_))
-            {
-                export = true;
-            }
-
-            existing_value.assign(new_value, assignment.append)?;
+    // See if we can find an existing value associated with the variable. It can only be one already
+    // set for that same command, in its own scope -- not one set for a command it was called from.
+    // (A list isn't an array here in bash, and its subscripts aren't evaluated.)
+    if let Some(existing_value) = shell.env_mut().get_mut_using_policy(
+        variable_name.as_str(),
+        EnvironmentLookup::OnlyInCurrent(required_scope),
+    ) {
+        if export_variables_on_modification && matches!(new_value, ShellValueLiteral::Scalar(_)) {
+            export = true;
         }
+
+        existing_value.assign(new_value, assignment.append)?;
 
         if export {
             existing_value.export();
@@ -1708,35 +1732,24 @@ async fn apply_assignment(
     }
 
     // If we fell down here, then we need to add it.
-    let new_value = if let Some(array_index) = array_index {
-        match new_value {
-            ShellValueLiteral::Scalar(s) => {
-                ShellValue::indexed_array_from_literals(ArrayLiteral(vec![(Some(array_index), s)]))
-            }
-            ShellValueLiteral::Array(_) => {
-                return Err(error::ErrorKind::AssigningListToArrayMember.into());
-            }
-        }
-    } else {
-        match new_value {
-            ShellValueLiteral::Scalar(s) => {
-                export = export || shell.options().export_variables_on_modification;
+    let new_value = match new_value {
+        ShellValueLiteral::Scalar(s) => {
+            export = export || export_variables_on_modification;
 
-                // A new variable for a command (e.g. `FOO+=x cmd`) appends to the value the
-                // variable has where it's visible, as that variable would (e.g. adding, for
-                // an integer); the result is a plain string.
-                let s = match shell.env().get(variable_name.as_str()) {
-                    Some((_, visible)) if assignment.append => {
-                        let mut appended = visible.clone();
-                        appended.assign(ShellValueLiteral::Scalar(s), true)?;
-                        appended.value().to_cow_str(shell).into_owned()
-                    }
-                    _ => s,
-                };
-                ShellValue::String(s)
-            }
-            ShellValueLiteral::Array(values) => ShellValue::indexed_array_from_literals(values),
+            // A new variable for a command (e.g. `FOO+=x cmd`) appends to the value the
+            // variable has where it's visible, as that variable would (e.g. adding, for
+            // an integer); the result is a plain string.
+            let s = match shell.env().get(variable_name.as_str()) {
+                Some((_, visible)) if assignment.append => {
+                    let mut appended = visible.clone();
+                    appended.assign(ShellValueLiteral::Scalar(s), true)?;
+                    appended.value().to_cow_str(shell).into_owned()
+                }
+                _ => s,
+            };
+            ShellValue::String(s)
         }
+        ShellValueLiteral::Array(values) => ShellValue::indexed_array_from_literals(values),
     };
 
     let mut new_var = ShellVariable::new(new_value);

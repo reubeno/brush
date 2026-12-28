@@ -1,9 +1,8 @@
 name: "Arrays"
-# In a list, `a=([sub]=x)`, and in a declaration, `declare a[sub]=x`, bash expands the subscript of an
-# indexed array twice. brush expands it once, on purpose, as both do for `a[sub]=x`.
+# Bash expands some subscripts twice: an indexed array's in a list, `a=([sub]=x)`, and any array's in a
+# declaration, `declare a[sub]=x`. brush expands them once, on purpose, as both do for `a[sub]=x`.
 cases:
   - name: "The value of a list's subscript isn't expanded again"
-    known_failure: true # TODO(arrays): an element's subscript isn't evaluated as arithmetic, so there's no error
     ignore_stderr: true
     stdin: |
       k='$(touch ran; echo 1)'
@@ -28,7 +27,6 @@ cases:
       done
 
   - name: "Text in a list's subscript isn't expanded a second time"
-    known_failure: true # TODO(arrays): an element's subscript isn't evaluated as arithmetic, so there's no error
     ignore_stderr: true
     stdin: |
       i=3

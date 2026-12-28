@@ -26,7 +26,7 @@ pub enum EnvironmentLookup {
 impl EnvironmentLookup {
     /// Returns a filter that, given the environment's scopes' types from the innermost
     /// out, says whether this policy looks in each.
-    fn scope_filter(self) -> impl FnMut(EnvironmentScope) -> bool {
+    pub(crate) fn scope_filter(self) -> impl FnMut(EnvironmentScope) -> bool {
         let mut found_current = false;
         move |scope_type| match self {
             Self::Anywhere => true,
@@ -51,6 +51,27 @@ pub enum EnvironmentScope {
     Global,
     /// Transient overrides for a command invocation
     Command,
+}
+
+/// Options for assigning to a variable, with [`Shell::assign_env_var`](crate::Shell::assign_env_var).
+///
+/// Build them with [`AssignmentOptions::builder`]. By default, an assignment replaces the variable's
+/// value wherever the variable is, and creates a global one if there's none.
+#[derive(Clone, Copy, bon::Builder)]
+pub struct AssignmentOptions {
+    /// Whether to add to the present value, instead of replacing it.
+    #[builder(default)]
+    pub(crate) append: bool,
+    /// The policy to use when looking up the variable. If it finds none, a global variable is created,
+    /// or it's an error if the policy doesn't look there.
+    #[builder(default = EnvironmentLookup::Anywhere)]
+    pub(crate) lookup_policy: EnvironmentLookup,
+}
+
+impl Default for AssignmentOptions {
+    fn default() -> Self {
+        Self::builder().build()
+    }
 }
 
 impl std::fmt::Display for EnvironmentScope {

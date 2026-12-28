@@ -3,7 +3,7 @@ use std::{io::Write, sync::LazyLock};
 
 use brush_core::{
     ErrorKind, ExecutionResult, builtins,
-    env::{self, EnvironmentLookup, EnvironmentScope},
+    env::{self, AssignmentOptions, EnvironmentLookup, EnvironmentScope},
     parser::ast,
     variables::{
         self, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
@@ -315,42 +315,31 @@ impl DeclareCommand {
         // enclosing scope instead of starting unset; `+=` appends to the
         // inherited value. With no same-name variable anywhere, fall through
         // to ordinary creation.
-        if self.locals_inherit_from_prev_scope && create_var_local {
-            let inherited = context
-                .shell
-                .env()
-                .get_using_policy(name.as_str(), EnvironmentLookup::Anywhere)
-                .cloned();
+        let inherited = if self.locals_inherit_from_prev_scope && create_var_local {
+            context.shell.env_var(&name).cloned()
+        } else {
+            None
+        };
 
-            if let Some(mut var) = inherited {
-                self.apply_attributes_before_update(&mut var)?;
-
-                if let Some(initial_value) = initial_value {
-                    var.assign(initial_value, append || assigned_index.is_some())?;
-                }
-
-                if context.shell.options().export_variables_on_modification
-                    && !var.value().is_array()
-                {
-                    var.export();
-                }
-
-                self.apply_attributes_after_update(&mut var, verb)?;
-
-                context
-                    .shell
-                    .env_mut()
-                    .add(name, var, EnvironmentScope::Local)?;
-                return Ok(true);
+        // The variable has to be in place before anything is assigned to it, since the subscripts
+        // of an array's elements can refer to it.
+        let scope = if create_var_local {
+            EnvironmentScope::Local
+        } else {
+            EnvironmentScope::Global
+        };
+        let mut is_new = true;
+        if let Some(var) = inherited {
+            // Refuse what a readonly variable doesn't allow before there's a local variable.
+            if var.is_readonly()
+                && (initial_value.is_some() || change(&self.make_readonly) == Some(false))
+            {
+                return Err(ErrorKind::ReadonlyVariable.into());
             }
-        }
+            context.shell.env_mut().add(&name, var, scope)?;
+        } else if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
+            is_new = false;
 
-        // Look up the variable.
-        if let Some(var) = context
-            .shell
-            .env_mut()
-            .get_mut_using_policy(name.as_str(), lookup)
-        {
             // A bare `readonly -a name` doesn't retype an existing variable.
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
                 if change(&self.make_associative_array).is_some() {
@@ -360,16 +349,6 @@ impl DeclareCommand {
                     var.convert_to_indexed_array()?;
                 }
             }
-
-            self.apply_attributes_before_update(var)?;
-
-            if let Some(initial_value) = initial_value {
-                // We append for `name+=value`, or if the declaration included
-                // an explicit index.
-                var.assign(initial_value, append || assigned_index.is_some())?;
-            }
-
-            self.apply_attributes_after_update(var, verb)?;
         } else {
             let unset_type = if change(&self.make_indexed_array).is_some() {
                 ShellValueUnsetType::IndexedArray
@@ -381,27 +360,39 @@ impl DeclareCommand {
                 ShellValueUnsetType::Untyped
             };
 
-            let mut var = ShellVariable::new(ShellValue::Unset(unset_type));
+            let var = ShellVariable::new(ShellValue::Unset(unset_type));
+            context.shell.env_mut().add(&name, var, scope)?;
+        }
 
-            self.apply_attributes_before_update(&mut var)?;
+        let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) else {
+            return Ok(true);
+        };
+        self.apply_attributes_before_update(var)?;
 
-            if let Some(initial_value) = initial_value {
-                var.assign(initial_value, append)?;
-            }
+        // For an element, a readonly variable is refused before the subscript is evaluated.
+        if assigned_index.is_some() && initial_value.is_some() && var.is_readonly() {
+            return Err(ErrorKind::ReadonlyVariable.into());
+        }
 
-            if context.shell.options().export_variables_on_modification && !var.value().is_array() {
+        if let Some(value) = initial_value {
+            context.shell.assign_env_var(
+                &name,
+                assigned_index.as_deref(),
+                value,
+                AssignmentOptions::builder()
+                    .append(append)
+                    .lookup_policy(lookup)
+                    .build(),
+            )?;
+        }
+
+        let auto_export = is_new && context.shell.options().export_variables_on_modification;
+        if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
+            if auto_export && !var.value().is_array() {
                 var.export();
             }
 
-            self.apply_attributes_after_update(&mut var, verb)?;
-
-            let scope = if create_var_local {
-                EnvironmentScope::Local
-            } else {
-                EnvironmentScope::Global
-            };
-
-            context.shell.env_mut().add(name, var, scope)?;
+            self.apply_attributes_after_update(var, verb)?;
         }
 
         Ok(true)
@@ -478,15 +469,8 @@ impl DeclareCommand {
 
                 match &assignment.value {
                     ast::AssignmentValue::Scalar(s) => {
-                        if let Some(index) = &assigned_index {
-                            initial_value = Some(ShellValueLiteral::Array(ArrayLiteral::new(
-                                vec![(Some(index.to_owned()), s.value.clone())],
-                            )));
-                            name_is_array = true;
-                        } else {
-                            initial_value = Some(ShellValueLiteral::Scalar(s.value.clone()));
-                            name_is_array = false;
-                        }
+                        initial_value = Some(ShellValueLiteral::Scalar(s.value.clone()));
+                        name_is_array = assigned_index.is_some();
                     }
                     ast::AssignmentValue::Array(a) => {
                         initial_value = Some(ShellValueLiteral::Array(ArrayLiteral::new(
