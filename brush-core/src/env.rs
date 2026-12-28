@@ -413,45 +413,6 @@ impl ShellEnvironment {
         }
     }
 
-    /// Update an array element in the environment, or add it if it doesn't already exist.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The name of the variable to update or add.
-    /// * `index` - The index of the element to update or add.
-    /// * `value` - The value to assign to the variable.
-    /// * `updater` - A function to call to update the variable after assigning the value.
-    /// * `lookup_policy` - The policy to use when looking up the variable.
-    /// * `scope_if_creating` - The scope to create the variable in if it doesn't already exist.
-    pub fn update_or_add_array_element<N: Into<String>>(
-        &mut self,
-        name: N,
-        index: String,
-        value: String,
-        updater: impl Fn(&mut ShellVariable) -> Result<(), error::Error>,
-        lookup_policy: EnvironmentLookup,
-        scope_if_creating: EnvironmentScope,
-    ) -> Result<(), error::Error> {
-        let name = name.into();
-
-        if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
-            var.assign_at_index(index, value, false)?;
-            updater(var)
-        } else {
-            let mut var = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
-            var.assign(
-                variables::ShellValueLiteral::Array(variables::ArrayLiteral(vec![(
-                    Some(index),
-                    value,
-                )])),
-                false,
-            )?;
-            updater(&mut var)?;
-
-            self.add(name, var, scope_if_creating)
-        }
-    }
-
     /// Adds a variable to the environment.
     ///
     /// # Arguments

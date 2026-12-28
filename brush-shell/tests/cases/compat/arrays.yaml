@@ -929,3 +929,32 @@ cases:
       read -r "m[k]" <<< 1
       read -r "m[{c,d}]" <<< 2
       for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done | sort
+
+  - name: "Negative subscript of a new array in an expansion"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      (: "${a[-1]:=x}"; echo "not reached") || echo "failed"
+      printf -v 'b[-1]' %s x; echo "rc=$?"
+      echo "${#a[@]} ${#b[@]}"
+
+  - name: "Negative subscript of a new array in arithmetic"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ((a[-1] = 5))
+      echo "${#a[@]}"
+
+  - name: "The line continues after arithmetic can't assign to an element"
+    known_failure: true # TODO(arithmetic): the error ends the line
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ((a[-1] = 5)); echo "status: $?"
+      echo "${#a[@]}"
+
+  - name: "Subscripts in an assigning expansion"
+    stdin: |
+      i=1 k='x y'
+      : "${a[i + 1]:=p}" "${a[$i]:=q}" "${a[-1]:=unused}"
+      declare -p a
+      declare -A m
+      : "${m[$k]:=p}" "${m[i + 1]:=q}"
+      echo "${m[x y]} ${m[i + 1]} ${#m[@]}"

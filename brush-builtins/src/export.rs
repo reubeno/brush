@@ -206,6 +206,12 @@ impl ExportCommand {
         });
 
         let Err(error) = result else {
+            // With `set -a`, the assignment has just exported it.
+            if self.unexport
+                && let Some((_, var)) = context.shell.env_mut().get_mut(name)
+            {
+                var.unexport();
+            }
             return Ok(ExecutionResult::success());
         };
         let message = match error.kind() {

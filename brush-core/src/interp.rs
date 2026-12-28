@@ -875,12 +875,11 @@ impl Execute for ast::ForClauseCommand {
             }
 
             // Update the variable.
-            shell.env_mut().update_or_add(
+            shell.assign_env_var(
                 &self.variable_name,
+                None,
                 ShellValueLiteral::Scalar(value),
-                |_| Ok(()),
-                EnvironmentLookup::Anywhere,
-                EnvironmentScope::Global,
+                AssignmentOptions::default(),
             )?;
 
             result = self.body.list.execute(shell, params).await?;
@@ -1360,15 +1359,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
             for assignment in assignments {
                 // Apply the assignment. Don't mark as fatal - let errors be handled
                 // at the program level so multiple complete_commands can execute independently.
-                apply_assignment(
-                    assignment,
-                    &mut context.shell,
-                    &params,
-                    false,
-                    None,
-                    EnvironmentScope::Global,
-                )
-                .await?;
+                apply_assignment(assignment, &mut context.shell, &params, false).await?;
             }
 
             // Assignment-only statements clear $_ (set to empty string).
@@ -1416,15 +1407,7 @@ async fn execute_command(
 
     for assignment in assignments {
         // Ensure it's tagged as exported and created in the command scope.
-        apply_assignment(
-            assignment,
-            &mut shell,
-            &params,
-            true,
-            Some(EnvironmentScope::Command),
-            EnvironmentScope::Command,
-        )
-        .await?;
+        apply_assignment(assignment, &mut shell, &params, true).await?;
     }
 
     if shell.options().print_commands_and_arguments {
@@ -1580,19 +1563,19 @@ async fn expand_element_subscript(
     expansion::basic_expand_word_with_options(shell, params, subscript, &options).await
 }
 
+/// Applies an assignment, either on its own or for a single command (e.g. `FOO=1 cmd`), whose scope
+/// must be in place.
 #[expect(clippy::too_many_lines)]
 async fn apply_assignment(
     assignment: &ast::Assignment,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
-    mut export: bool,
-    required_scope: Option<EnvironmentScope>,
-    creation_scope: EnvironmentScope,
+    for_command: bool,
 ) -> Result<(), error::Error> {
     // What can't be assigned is refused before anything is expanded, as in bash.
     if matches!(assignment.name, ast::AssignmentName::ArrayElementName(..)) {
         // An element can't be a variable for one command, but the command still runs.
-        if required_scope.is_some() {
+        if for_command {
             let _ = writeln!(
                 params.stderr(shell),
                 "`{}': not a valid identifier",
@@ -1674,29 +1657,17 @@ async fn apply_assignment(
             .await;
     }
 
-    // Read option before taking mutable borrow on env.
-    let export_variables_on_modification = shell.options().export_variables_on_modification;
-
     // A plain assignment.
-    let Some(required_scope) = required_scope else {
-        let is_scalar =
-            expanded_subscript.is_none() && matches!(new_value, ShellValueLiteral::Scalar(_));
-        shell.assign_env_var(
+    if !for_command {
+        return shell.assign_env_var(
             variable_name,
             expanded_subscript.as_deref(),
             new_value,
             AssignmentOptions::builder()
                 .append(assignment.append)
                 .build(),
-        )?;
-
-        if (export || (export_variables_on_modification && is_scalar))
-            && let Some((_, var)) = shell.env_mut().get_mut(variable_name.as_str())
-        {
-            var.export();
-        }
-        return Ok(());
-    };
+        );
+    }
 
     // What's left is a variable for one command (e.g. `FOO=1 cmd`). Like bash, that can't override
     // a readonly variable: report that and skip this assignment. The command still runs.
@@ -1715,17 +1686,10 @@ async fn apply_assignment(
     // (A list isn't an array here in bash, and its subscripts aren't evaluated.)
     if let Some(existing_value) = shell.env_mut().get_mut_using_policy(
         variable_name.as_str(),
-        EnvironmentLookup::OnlyInCurrent(required_scope),
+        EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Command),
     ) {
-        if export_variables_on_modification && matches!(new_value, ShellValueLiteral::Scalar(_)) {
-            export = true;
-        }
-
         existing_value.assign(new_value, assignment.append)?;
-
-        if export {
-            existing_value.export();
-        }
+        existing_value.export();
 
         // That's it!
         return Ok(());
@@ -1734,8 +1698,6 @@ async fn apply_assignment(
     // If we fell down here, then we need to add it.
     let new_value = match new_value {
         ShellValueLiteral::Scalar(s) => {
-            export = export || export_variables_on_modification;
-
             // A new variable for a command (e.g. `FOO+=x cmd`) appends to the value the
             // variable has where it's visible, as that variable would (e.g. adding, for
             // an integer); the result is a plain string.
@@ -1753,12 +1715,11 @@ async fn apply_assignment(
     };
 
     let mut new_var = ShellVariable::new(new_value);
+    new_var.export();
 
-    if export {
-        new_var.export();
-    }
-
-    shell.env_mut().add(variable_name, new_var, creation_scope)
+    shell
+        .env_mut()
+        .add(variable_name, new_var, EnvironmentScope::Command)
 }
 
 #[expect(clippy::too_many_lines)]

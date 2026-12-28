@@ -328,7 +328,6 @@ impl DeclareCommand {
         } else {
             EnvironmentScope::Global
         };
-        let mut is_new = true;
         if let Some(var) = inherited {
             // Refuse what a readonly variable doesn't allow before there's a local variable.
             if var.is_readonly()
@@ -338,8 +337,6 @@ impl DeclareCommand {
             }
             context.shell.env_mut().add(&name, var, scope)?;
         } else if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
-            is_new = false;
-
             // A bare `readonly -a name` doesn't retype an existing variable.
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
                 if change(&self.make_associative_array).is_some() {
@@ -350,17 +347,16 @@ impl DeclareCommand {
                 }
             }
         } else {
-            let unset_type = if change(&self.make_indexed_array).is_some() {
-                ShellValueUnsetType::IndexedArray
-            } else if change(&self.make_associative_array).is_some() {
-                ShellValueUnsetType::AssociativeArray
-            } else if name_is_array {
-                ShellValueUnsetType::IndexedArray
-            } else {
-                ShellValueUnsetType::Untyped
-            };
-
-            let var = ShellVariable::new(ShellValue::Unset(unset_type));
+            let unset_type = self.unset_type_of_new_variable(name_is_array);
+            let mut var = ShellVariable::new(ShellValue::Unset(unset_type));
+            // With `set -a`, bash exports a global variable when it's created, even without a value,
+            // unless it's declared as an array.
+            if context.shell.options().export_variables_on_modification
+                && !create_var_local
+                && !self.declares_array(assigned_index.is_some())
+            {
+                var.export();
+            }
             context.shell.env_mut().add(&name, var, scope)?;
         }
 
@@ -374,10 +370,18 @@ impl DeclareCommand {
             return Err(ErrorKind::ReadonlyVariable.into());
         }
 
+        // As in bash, text for an array goes to its first element, except with readonly.
+        let is_for_first_element = var.value().is_array()
+            && matches!(initial_value, Some(ShellValueLiteral::Scalar(_)))
+            && !matches!(verb, DeclareVerb::Readonly);
+        let subscript = assigned_index
+            .as_deref()
+            .or_else(|| is_for_first_element.then_some("0"));
+
         if let Some(value) = initial_value {
             context.shell.assign_env_var(
                 &name,
-                assigned_index.as_deref(),
+                subscript,
                 value,
                 AssignmentOptions::builder()
                     .append(append)
@@ -386,16 +390,31 @@ impl DeclareCommand {
             )?;
         }
 
-        let auto_export = is_new && context.shell.options().export_variables_on_modification;
         if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
-            if auto_export && !var.value().is_array() {
-                var.export();
-            }
-
             self.apply_attributes_after_update(var, verb)?;
         }
 
         Ok(true)
+    }
+
+    /// Returns whether an array is asked for by an option or a subscript, and not only by a value.
+    fn declares_array(&self, has_subscript: bool) -> bool {
+        has_subscript
+            || change(&self.make_indexed_array).is_some()
+            || change(&self.make_associative_array).is_some()
+    }
+
+    /// Returns the type of a new variable, before anything is assigned to it.
+    fn unset_type_of_new_variable(&self, name_is_array: bool) -> ShellValueUnsetType {
+        if change(&self.make_indexed_array).is_some() {
+            ShellValueUnsetType::IndexedArray
+        } else if change(&self.make_associative_array).is_some() {
+            ShellValueUnsetType::AssociativeArray
+        } else if name_is_array {
+            ShellValueUnsetType::IndexedArray
+        } else {
+            ShellValueUnsetType::Untyped
+        }
     }
 
     #[expect(clippy::type_complexity)]

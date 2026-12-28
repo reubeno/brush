@@ -47,6 +47,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Everything must have been expanded already, and nothing is expanded again. That's on
     /// purpose, although bash expands some subscripts of an indexed array once more.
     ///
+    /// Text assigned to a variable, and not to an element of it, also marks the variable exported if
+    /// the shell's option to do so (`set -a`) is on, unless it's a dynamic variable.
+    ///
     /// The name isn't validated. For now, the subscripts in a list for a dynamic variable (e.g.
     /// `GROUPS`) aren't evaluated, but passed to [`ShellVariable::assign`] as they are.
     ///
@@ -90,9 +93,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             subscript => subscript.map(str::to_owned),
         };
-        let assign = |var: &mut ShellVariable| match key {
-            Some(key) => var.assign_at_index(key, value, append),
-            None => var.assign(ShellValueLiteral::Scalar(value), append),
+        let auto_export = self.options.export_variables_on_modification;
+        let assign = |var: &mut ShellVariable| {
+            if let Some(key) = key {
+                return var.assign_at_index(key, value, append);
+            }
+            var.assign(ShellValueLiteral::Scalar(value), append)?;
+            if auto_export && !matches!(var.value(), ShellValue::Dynamic { .. }) {
+                var.export();
+            }
+            Ok(())
         };
 
         // Evaluating the subscript may have created the variable, so look for it only now.

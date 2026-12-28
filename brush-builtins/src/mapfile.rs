@@ -67,7 +67,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
         }
 
         // Every -O and -u given is checked before reading, and the last one is used.
-        if let Some(origin) = self.origin.iter().find(|origin| **origin < 0) {
+        // As in bash, an origin has to fit in 32 bits.
+        let is_invalid = |origin: &&i64| u32::try_from(**origin).is_err();
+        if let Some(origin) = self.origin.iter().find(is_invalid) {
             writeln!(
                 context.stderr(),
                 "{}: {origin}: invalid array origin",
@@ -103,31 +105,21 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
         // Read!
         let lines = self.read_lines(input_file).await?;
 
-        if let Some(origin) = origin {
-            // -O: preserve existing array, assign at offset.
-            for (elem_idx, value) in lines.into_iter().enumerate() {
-                // If the user is getting to wraparounds in *bash*, they got bigger problems.
-                #[allow(clippy::cast_possible_wrap)]
-                let elem_idx = elem_idx as i64;
-                context.shell.env_mut().update_or_add_array_element(
-                    &self.array_var_name,
-                    (elem_idx + origin).to_string(),
-                    value,
-                    |_| Ok(()),
-                    env::EnvironmentLookup::Anywhere,
-                    env::EnvironmentScope::Global,
-                )?;
-            }
-        } else {
-            // No -O: replace the entire variable (clears existing).
-            context.shell.env_mut().update_or_add(
-                &self.array_var_name,
-                variables::ShellValueLiteral::from(lines),
-                |_| Ok(()),
-                env::EnvironmentLookup::Anywhere,
-                env::EnvironmentScope::Global,
-            )?;
-        }
+        // With -O, keep the array's elements, and store the first line at the origin; the others
+        // follow it. Without, replace the whole variable.
+        let mut subscript = origin.map(|origin| origin.to_string());
+        let elements = lines
+            .into_iter()
+            .map(|line| (subscript.take(), line))
+            .collect();
+        context.shell.assign_env_var(
+            &self.array_var_name,
+            None,
+            variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(elements)),
+            env::AssignmentOptions::builder()
+                .append(origin.is_some())
+                .build(),
+        )?;
 
         Ok(ExecutionResult::success())
     }
