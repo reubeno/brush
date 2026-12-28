@@ -89,6 +89,21 @@ cases:
 
       declare -p calls
 
+  - name: "autocd runs a directory command as cd in an interactive shell"
+    args: ["-i"]
+    ignore_stderr: true
+    stdin: |
+      mkdir -p autocd-dir
+      touch autocd-dir/marker
+      shopt -s autocd
+      autocd-dir extra 2>/dev/null || echo too-many-args
+      test -f marker || echo still-outside
+      autocd-dir
+      test -f marker && echo inside
+      cd "$OLDPWD"
+      shopt -u autocd
+      autocd-dir 2>/dev/null || echo disabled
+
   # Reading commands from a pipe doesn't make a shell interactive, so no prompt is
   # displayed and PROMPT_COMMAND never runs.
   - name: "PROMPT_COMMAND in a non-interactive shell reading stdin"

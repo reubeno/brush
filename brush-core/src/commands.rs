@@ -452,6 +452,26 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             }
         }
 
+        // With autocd enabled in an interactive shell, a command that names a
+        // directory runs the cd builtin with that name and its arguments.
+        if self.shell.options().interactive
+            && self.shell.options().auto_cd
+            && !self.command_name.is_empty()
+            && self
+                .shell
+                .absolute_path(Path::new(&self.command_name))
+                .is_dir()
+            && let Some(cd_builtin) = self.shell.builtins().get("cd").cloned()
+            && cd_builtin.is_enabled()
+        {
+            let mut args = Vec::with_capacity(self.args.len() + 1);
+            args.push(CommandArg::String("cd".to_owned()));
+            args.extend(self.args);
+            "cd".clone_into(&mut self.command_name);
+            self.args = args;
+            return self.execute_via_builtin(cd_builtin).await;
+        }
+
         // We still haven't found a command to invoke. We'll need to look for an external command.
         // If we were given path directories to search, look through them for a match.
         // Otherwise, use our default search logic.
