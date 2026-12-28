@@ -94,6 +94,24 @@ cases:
       declare -p v o OPTARG
       env | grep -E '^(v|o|OPTARG|OPTIND)=' | sort
 
+  - name: "set -a exports the variables that cd assigns to"
+    stdin: |
+      cd /
+      export -n PWD OLDPWD
+      cd /usr
+      declare -p PWD OLDPWD
+      set -a
+      cd /
+      declare -p PWD OLDPWD
+
+  - name: "set -a doesn't export what the shell itself keeps in variables"
+    stdin: |
+      set -a
+      [[ ab =~ (a) ]]
+      declare -p BASH_REMATCH BASH_COMMAND
+      env | grep -E '^BASH_(REMATCH|COMMAND)='
+      echo "status: $?"
+
   - name: "set -a exports no dynamic variable that's assigned to"
     stdin: |
       set -a

@@ -7,7 +7,7 @@ use std::collections::hash_map;
 use crate::Shell;
 use crate::error;
 use crate::extensions;
-use crate::variables::{self, ShellValue, ShellValueUnsetType, ShellVariable};
+use crate::variables::{ShellValue, ShellValueUnsetType, ShellVariable};
 
 /// Represents the policy for looking up variables in a shell environment.
 #[derive(Clone, Copy)]
@@ -66,6 +66,10 @@ pub struct AssignmentOptions {
     /// or it's an error if the policy doesn't look there.
     #[builder(default = EnvironmentLookup::Anywhere)]
     pub(crate) lookup_policy: EnvironmentLookup,
+    /// Whether to leave the variable's export attribute as it is, even if the shell's `allexport`
+    /// option (`set -a`) is on.
+    #[builder(default)]
+    pub(crate) ignore_allexport: bool,
 }
 
 impl Default for AssignmentOptions {
@@ -90,8 +94,6 @@ impl std::fmt::Display for EnvironmentScope {
 pub struct ShellEnvironment {
     /// Stack of scopes, with the top of the stack being the current scope.
     scopes: Vec<(EnvironmentScope, ShellVariableMap)>,
-    /// Whether or not to auto-export variables on creation or modification.
-    export_variables_on_modification: bool,
     /// Count of total entries (may include duplicates with shadowed variables).
     entry_count: usize,
 }
@@ -107,7 +109,6 @@ impl ShellEnvironment {
     pub fn new() -> Self {
         Self {
             scopes: vec![(EnvironmentScope::Global, ShellVariableMap::default())],
-            export_variables_on_modification: false,
             entry_count: 0,
         }
     }
@@ -375,44 +376,6 @@ impl ShellEnvironment {
             .find_map(|(_, var_map)| var_map.get_mut(name.as_ref()))
     }
 
-    /// Update a variable in the environment, or add it if it doesn't already exist.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The name of the variable to update or add.
-    /// * `value` - The value to assign to the variable.
-    /// * `updater` - A function to call to update the variable after assigning the value.
-    /// * `lookup_policy` - The policy to use when looking up the variable.
-    /// * `scope_if_creating` - The scope to create the variable in if it doesn't already exist.
-    pub fn update_or_add<N: Into<String>>(
-        &mut self,
-        name: N,
-        value: variables::ShellValueLiteral,
-        updater: impl Fn(&mut ShellVariable) -> Result<(), error::Error>,
-        lookup_policy: EnvironmentLookup,
-        scope_if_creating: EnvironmentScope,
-    ) -> Result<(), error::Error> {
-        let name = name.into();
-
-        let auto_export = self.export_variables_on_modification;
-        if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
-            var.assign(value, false)?;
-            if auto_export {
-                var.export();
-            }
-            updater(var)
-        } else {
-            let mut var = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
-            var.assign(value, false)?;
-            if auto_export {
-                var.export();
-            }
-            updater(&mut var)?;
-
-            self.add(name, var, scope_if_creating)
-        }
-    }
-
     /// Adds a variable to the environment.
     ///
     /// # Arguments
@@ -423,13 +386,9 @@ impl ShellEnvironment {
     pub fn add<N: Into<String>>(
         &mut self,
         name: N,
-        mut var: ShellVariable,
+        var: ShellVariable,
         target_scope: EnvironmentScope,
     ) -> Result<(), error::Error> {
-        if self.export_variables_on_modification {
-            var.export();
-        }
-
         for (scope_type, map) in self.scopes.iter_mut().rev() {
             if *scope_type == target_scope {
                 let prev_var = map.set(name, var);

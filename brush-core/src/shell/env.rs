@@ -48,7 +48,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// purpose, although bash expands some subscripts of an indexed array once more.
     ///
     /// Text assigned to a variable, and not to an element of it, also marks the variable exported if
-    /// the shell's option to do so (`set -a`) is on, unless it's a dynamic variable.
+    /// the shell's `allexport` option (`set -a`) is on, unless it's a dynamic variable or `options`
+    /// say to ignore that.
     ///
     /// The name isn't validated. For now, the subscripts in a list for a dynamic variable (e.g.
     /// `GROUPS`) aren't evaluated, but passed to [`ShellVariable::assign`] as they are.
@@ -59,7 +60,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `subscript` - The subscript of the element to assign to, if it's to be one: expanded, but
     ///   not evaluated. An element can't be assigned a list.
     /// * `value` - The value, expanded, but with any subscripts in it not evaluated.
-    /// * `options` - Whether to append, and where to look for the variable.
+    /// * `options` - Whether to append, where to look for the variable, and whether to ignore `set -a`.
     pub fn assign_env_var(
         &mut self,
         name: &str,
@@ -70,6 +71,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let AssignmentOptions {
             append,
             lookup_policy,
+            ignore_allexport,
         } = options;
         let value = match value {
             ShellValueLiteral::Scalar(value) => value,
@@ -93,13 +95,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             subscript => subscript.map(str::to_owned),
         };
-        let auto_export = self.options.export_variables_on_modification;
+        let export = self.options.export_variables_on_modification && !ignore_allexport;
         let assign = |var: &mut ShellVariable| {
             if let Some(key) = key {
                 return var.assign_at_index(key, value, append);
             }
             var.assign(ShellValueLiteral::Scalar(value), append)?;
-            if auto_export && !matches!(var.value(), ShellValue::Dynamic { .. }) {
+            if export && !matches!(var.value(), ShellValue::Dynamic { .. }) {
                 var.export();
             }
             Ok(())
@@ -127,6 +129,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let AssignmentOptions {
             append,
             lookup_policy,
+            ignore_allexport: _, // A list never exports the variable.
         } = options;
         let not_found = || error::Error::from(error::ErrorKind::MissingScopeForNewVariable);
 

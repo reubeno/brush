@@ -201,17 +201,14 @@ impl ExportCommand {
             Ok(())
         };
         let result = converted.and_then(|()| {
-            let options = AssignmentOptions::builder().append(append).build();
+            let options = AssignmentOptions::builder()
+                .append(append)
+                .ignore_allexport(self.unexport)
+                .build();
             context.shell.assign_env_var(name, None, value, options)
         });
 
         let Err(error) = result else {
-            // With `set -a`, the assignment has just exported it.
-            if self.unexport
-                && let Some((_, var)) = context.shell.env_mut().get_mut(name)
-            {
-                var.unexport();
-            }
             return Ok(ExecutionResult::success());
         };
         let message = match error.kind() {
