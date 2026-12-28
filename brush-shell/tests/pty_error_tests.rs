@@ -77,3 +77,109 @@ fn disable_color_leaves_an_error_on_a_terminal_unpainted() -> anyhow::Result<()>
     assert!(!output.contains('\x1b'), "{output:?}");
     Ok(())
 }
+
+#[test]
+fn command_scoped_redirection_leaves_errors_in_files_and_pipes_unpainted() -> anyhow::Result<()> {
+    for script in [
+        format!("{FAILING_SCRIPT} 2>err.txt; read -r line <err.txt; printf '%s\\n' \"$line\""),
+        format!("{FAILING_SCRIPT} 2>&1 | {{ read -r line; printf '%s\\n' \"$line\"; }}"),
+        format!("out=$({FAILING_SCRIPT} 2>&1); printf '%s\\n' \"$out\""),
+        "missing_brush_command 2>err.txt; read -r line <err.txt; printf '%s\\n' \"$line\"".into(),
+    ] {
+        let output = run_in_terminal(&[], &[], &script)?;
+        assert!(output.contains("error:"), "{output:?}");
+        assert!(!output.contains('\x1b'), "{output:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn command_can_redirect_errors_back_to_the_terminal() -> anyhow::Result<()> {
+    let script = format!("exec 3>&2 2>err.txt; {FAILING_SCRIPT} 2>&3; {FAILING_SCRIPT}");
+    let output = run_in_terminal(&[], &[], &script)?;
+    assert_eq!(output.matches(RED).count(), 1, "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn color_policy_observes_shell_variable_changes() -> anyhow::Result<()> {
+    let script = format!(
+        "NO_COLOR=0; {FAILING_SCRIPT}; unset NO_COLOR; {FAILING_SCRIPT}; TERM=dumb; {FAILING_SCRIPT}"
+    );
+    let output = run_in_terminal(&[], &[], &script)?;
+    let lines: Vec<_> = output
+        .lines()
+        .filter(|line| line.contains("error:"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{output:?}");
+    assert!(!lines[0].contains('\x1b'), "{output:?}");
+    assert!(lines[1].contains(RED), "{output:?}");
+    assert!(!lines[2].contains('\x1b'), "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn command_environment_controls_error_color_without_leaking() -> anyhow::Result<()> {
+    let script = format!(
+        "NO_COLOR=1 {FAILING_SCRIPT}; {FAILING_SCRIPT}; TERM=dumb missing_brush_command; \
+         NO_COLOR=1; NO_COLOR= {FAILING_SCRIPT}; {FAILING_SCRIPT}"
+    );
+    let output = run_in_terminal(&[], &[], &script)?;
+    let colors: Vec<_> = output
+        .lines()
+        .filter(|line| line.contains("error:"))
+        .map(|line| line.contains(RED))
+        .collect();
+    assert_eq!(colors, [false, true, false, true, false], "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn subshell_errors_use_child_color_settings() -> anyhow::Result<()> {
+    let output = run_in_terminal(
+        &[],
+        &[],
+        r#"(NO_COLOR=1; : "${missing:?required variable}"); cd /nonexistent-dir"#,
+    )?;
+    let colors: Vec<_> = output
+        .lines()
+        .filter(|line| line.contains("error:"))
+        .map(|line| line.contains(RED))
+        .collect();
+    assert_eq!(colors, [false, true], "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn errors_respect_scoped_settings_in_pipelines_and_functions() -> anyhow::Result<()> {
+    let script = format!(
+        "NO_COLOR=1 missing_brush_command | :; missing_brush_command | :; \
+         NO_COLOR=1 {FAILING_SCRIPT} | :; {FAILING_SCRIPT} | :; \
+         fail() {{ {FAILING_SCRIPT}; }}; NO_COLOR=1 fail; fail"
+    );
+    let output = run_in_terminal(&[], &[], &script)?;
+    let colors: Vec<_> = output
+        .lines()
+        .filter(|line| line.contains("error:"))
+        .map(|line| line.contains(RED))
+        .collect();
+    assert_eq!(
+        colors,
+        [false, true, false, true, false, true],
+        "{output:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn subshell_errors_follow_persistent_redirection_in_the_child() -> anyhow::Result<()> {
+    let script = r#"(exec 2>err.txt; : "${missing:?required variable}"); read -r line <err.txt; printf '%s\n' "$line"; cd /nonexistent-dir"#;
+    let output = run_in_terminal(&[], &[], script)?;
+    let colors: Vec<_> = output
+        .lines()
+        .filter(|line| line.contains("error:"))
+        .map(|line| line.contains(RED))
+        .collect();
+    assert_eq!(colors, [false, true], "{output:?}");
+    Ok(())
+}

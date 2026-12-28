@@ -285,7 +285,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         match result {
             Ok(result) => Ok(result),
             Err(err) => {
-                let _ = self.display_error(&mut params.stderr(self), &err);
+                let _ = self.display_error_with_params(params, &err);
 
                 let result = err.into_result(self);
                 self.set_last_exit_status(result.exit_code.into());

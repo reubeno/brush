@@ -65,9 +65,10 @@ User interface settings.
 Syntax highlighting is supported by the `reedline` and `vt` input backends.
 The `--disable-color` flag also disables syntax highlighting.
 
-The shell paints the `error:` prefix of its error messages red only when its
-standard error is a terminal. The `--disable-color` flag, or a `NO_COLOR`
-variable that is not empty, turns this color off.
+The shell paints the `error:` prefix of its error messages red only when the
+actual output destination, including command-level redirections, is a terminal.
+The `--disable-color` flag, a non-empty `NO_COLOR` variable, or `TERM=dumb`
+turns this color off.
 
 ### `[experimental]` Section
 

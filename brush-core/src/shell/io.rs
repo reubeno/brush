@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::{error, extensions, ioutils};
+use crate::{ExecutionParameters, error, extensions, ioutils, openfiles::OpenFile};
 
 impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns a value that can be used to write to the shell's currently configured
@@ -70,21 +70,51 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
-    /// Displays the given error to the user, using the shell's error display mechanisms.
-    ///
-    /// # Arguments
-    ///
-    /// * `file_table` - The open file table to use for any file descriptor references.
-    /// * `err` - The error to display.
+    /// Displays an error to an arbitrary writer.
+    /// Use [`Self::display_error_to_file`] when the destination is an open shell file.
     pub fn display_error(
         &self,
         file: &mut impl std::io::Write,
         err: &error::Error,
     ) -> Result<(), error::Error> {
-        use crate::extensions::ErrorFormatter as _;
-        let str = self.error_formatter.format_error(err, self);
-        write!(file, "{str}")?;
+        self.display_error_impl(file, err, None)
+    }
 
+    /// Displays an error using the actual output destination's terminal status.
+    pub fn display_error_to_file(
+        &self,
+        file: &mut OpenFile,
+        err: &error::Error,
+    ) -> Result<(), error::Error> {
+        let is_terminal = file.is_terminal();
+        self.display_error_impl(file, err, Some(is_terminal))
+    }
+
+    /// Displays an error to standard error after applying the execution
+    /// parameters' file descriptor mappings.
+    pub fn display_error_with_params(
+        &self,
+        params: &ExecutionParameters,
+        err: &error::Error,
+    ) -> Result<(), error::Error> {
+        self.display_error_to_file(&mut params.stderr_file(self), err)
+    }
+
+    fn display_error_impl(
+        &self,
+        file: &mut impl std::io::Write,
+        err: &error::Error,
+        is_terminal: Option<bool>,
+    ) -> Result<(), error::Error> {
+        use crate::extensions::ErrorFormatter as _;
+        let message = match is_terminal {
+            Some(is_terminal) => {
+                self.error_formatter
+                    .format_error_for_output(err, self, is_terminal)
+            }
+            None => self.error_formatter.format_error(err, self),
+        };
+        write!(file, "{message}")?;
         Ok(())
     }
 
@@ -94,20 +124,65 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// standard error `stderr` returns, if it's open, and its exit code is the
     /// status. Whatever else the result would do to a shell (exit it, return
     /// from a function, break a loop) ends the subshell alone.
-    pub(crate) fn end_subshell<W: std::io::Write>(
+    pub(crate) fn end_subshell(
         &self,
         result: Result<crate::ExecutionResult, error::Error>,
-        stderr: impl FnOnce() -> Option<W>,
+        stderr: impl FnOnce() -> Option<OpenFile>,
     ) -> crate::ExecutionResult {
         let exit_code = match result {
             Ok(result) => result.exit_code,
             Err(error) => {
                 if let Some(mut stderr) = stderr() {
-                    let _ = self.display_error(&mut stderr, &error);
+                    let _ = self.display_error_to_file(&mut stderr, &error);
                 }
                 crate::ExecutionExitCode::from(&error)
             }
         };
         crate::ExecutionResult::from(exit_code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Seek as _};
+
+    #[derive(Clone, Default)]
+    struct LegacyFormatter;
+
+    impl extensions::ErrorFormatter for LegacyFormatter {
+        fn format_error(
+            &self,
+            _error: &error::Error,
+            _shell: &crate::Shell<impl extensions::ShellExtensions>,
+        ) -> String {
+            "custom diagnostic\n".to_owned()
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    async fn existing_formatters_work_for_known_and_arbitrary_outputs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        type Extensions = extensions::ShellExtensionsImpl<LegacyFormatter>;
+        let shell = crate::Shell::builder_with_extensions::<Extensions>()
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let err = error::ErrorKind::Unimplemented("example").into();
+
+        let mut buffer = Vec::new();
+        shell.display_error(&mut buffer, &err)?;
+        assert_eq!(buffer, b"custom diagnostic\n");
+
+        let mut file = tempfile::tempfile()?;
+        let mut destination = OpenFile::from(file.try_clone()?);
+        shell.display_error_to_file(&mut destination, &err)?;
+        file.rewind()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        assert_eq!(text, "custom diagnostic\n");
+        Ok(())
     }
 }

@@ -141,8 +141,10 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 InteractiveExecutionResult::Failed(err) => {
                     // Report the error, but continue to execute.
                     let shell = self.shell.lock().await;
-                    let mut stderr = shell.stderr();
-                    let _ = shell.display_error(&mut stderr, &err);
+                    let _ = shell.display_error_with_params(
+                        &brush_core::ExecutionParameters::default(),
+                        &err,
+                    );
 
                     drop(shell);
                 }
