@@ -239,14 +239,12 @@ cases:
       declare -p o p
 
   - name: "declare -A keeps an unset variable unset"
-    known_failure: true # TODO(declare): the associative-array conversion gives an unset value an empty element zero
     stdin: |
       declare v
       declare -A v
       declare -p v
 
   - name: "declare -A refuses readonly and indexed variables"
-    known_failure: true # TODO(declare): the associative-array conversion converts a readonly or unset indexed variable and returns 0
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -1753,3 +1751,9 @@ cases:
       v=outer
       f() { local +I v; echo "status: $? $v"; }
       f
+
+  - name: "Operands that are assignments are expanded from left to right"
+    stdin: |
+      i=0
+      declare a[$((i++))]=$i b=([$((i++))]=$i)
+      declare -p a b

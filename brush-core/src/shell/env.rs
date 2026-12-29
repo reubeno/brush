@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 
 use crate::env::{AssignmentOptions, EnvironmentScope};
-use crate::variables::{ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType};
+use crate::variables::{
+    ArrayKind, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType,
+};
 use crate::{ShellVariable, arithmetic, error};
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
@@ -168,7 +170,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if var.value().is_set() {
             var.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), append)?;
         } else {
-            var.convert_to_indexed_array()?;
+            var.convert_to_array_kind(ArrayKind::Indexed)?;
         }
         let mut next_index = var.next_index();
         for (subscript, value) in elements.0 {

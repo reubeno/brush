@@ -196,7 +196,7 @@ impl ExportCommand {
         }
 
         let converted = if self.make_indexed_array {
-            var.convert_to_indexed_array()
+            var.convert_to_array_kind(variables::ArrayKind::Indexed)
         } else {
             Ok(())
         };

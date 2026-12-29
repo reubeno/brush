@@ -6,8 +6,8 @@ use brush_core::{
     env::{self, AssignmentOptions, EnvironmentLookup, EnvironmentScope},
     parser::ast,
     variables::{
-        self, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
-        ShellVariableUpdateTransform,
+        self, ArrayKind, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType,
+        ShellVariable, ShellVariableUpdateTransform,
     },
 };
 
@@ -340,10 +340,10 @@ impl DeclareCommand {
             // A bare `readonly -a name` doesn't retype an existing variable.
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
                 if change(&self.make_associative_array).is_some() {
-                    var.convert_to_associative_array()?;
+                    var.convert_to_array_kind(ArrayKind::Associative)?;
                 }
                 if change(&self.make_indexed_array).is_some() {
-                    var.convert_to_indexed_array()?;
+                    var.convert_to_array_kind(ArrayKind::Indexed)?;
                 }
             }
         } else {
