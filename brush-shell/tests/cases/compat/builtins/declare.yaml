@@ -1607,3 +1607,142 @@ cases:
       echo "status: $?"
       declare -pF f
       declare -p f
+
+  #
+  # A list that a declaration can't assign is an assignment error, which drops the rest of the line.
+  #
+  - name: "Declaring a readonly variable with a list drops the rest of the line"
+    known_failure: true # TODO(declare): runs the rest of the line
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      declare r=(1 2); echo "same line: $?"
+      echo "next line: $?"
+
+  - name: "Declaring an array with a list of the other kind drops the rest of the line"
+    known_failure: true # TODO(declare): runs the rest of the line
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m=([k]=v)
+      declare -a m=(1); echo "same line: $?"
+      echo "next line: $?"
+
+  - name: "Declaring an array element with a list drops the rest of the line"
+    known_failure: true # TODO(declare): runs the rest of the line
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare a[1]=(x y); echo "same line: $?"
+      echo "next line: $?"
+
+  - name: "Attributes aren't set when a readonly variable refuses the value"
+    known_failure: true # TODO(declare): the attributes are set before the value is refused
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      declare -x r=2
+      echo "status: $?"
+      declare -p r
+
+  - name: "A readonly variable refuses attributes that change values"
+    known_failure: true # TODO(declare): they're set and removed as for any other variable
+    min_oracle_version: "5.3" # bash 5.2 sets them
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly n=abc
+      for flag in -i +i -l +l -u +u -c +c -n; do
+        declare $flag n; echo "$flag: $?"
+      done
+      declare -p n
+
+  - name: "Declaring a local scalar as an array drops its value"
+    known_failure: true # TODO(declare): the value becomes element 0, as it does for a global
+    stdin: |
+      f() {
+        local s=x t=y
+        declare -a s; declare -p s
+        declare -A t; declare -p t
+      }
+      f
+
+  - name: "Declaring a local scalar with an appended list drops its value"
+    known_failure: true # TODO(declare): the value becomes element 0, as it does for a global
+    stdin: |
+      f() { local s=x; declare s+=(y); declare -p s; }
+      f
+
+  - name: "Declaring a subscripted name makes an existing variable an array"
+    known_failure: true # TODO(declare): the variable is left as it is
+    stdin: |
+      v=x
+      declare 'v[0]'
+      declare -p v
+      declare u
+      declare 'u[0]'
+      declare -p u
+
+  - name: "Declaring a name with text after its subscript fails"
+    known_failure: true # TODO(declare): the name before the first bracket is declared as an array
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare 'a[1][2]'; echo "status: $?"
+      declare 'b[1]x]'; echo "status: $?"
+      declare -p a b
+
+  - name: "Quoted declarations see what the ones before them assigned"
+    known_failure: true # TODO(declare): a quoted declaration with a subscript or a list isn't assigned
+    stdin: |
+      i=5
+      declare 'a[i]=x' i=9 'b[i]=y'
+      declare -p a b
+      declare -a 'c=(1 2)' 'd=(${c[@]} 3)'
+      declare -p d
+
+  - name: "Quoted declaration of a list splits expansions, but not literal text"
+    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
+    stdin: |
+      IFS=,
+      v=p,q
+      declare -a 'a=(x,y $v)'
+      declare -p a
+
+  - name: "Quoted declaration of an element takes a list as text without -a"
+    known_failure: true # TODO(declare): a quoted declaration with a subscript isn't assigned
+    stdin: |
+      a=(1 2)
+      declare 'a[0]=(x y)'
+      declare -p a
+
+  - name: "Quoted declaration of a list with an empty subscript succeeds"
+    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # Unlike in an unquoted list, that's only a warning.
+      declare -a 'a=([2]=x []=y)'; echo "same line: $?"
+      declare -p a
+
+  - name: "declare -f with an attribute and no names displays only matching functions"
+    known_failure: true # TODO(declare): displays every function, without attributes
+    stdin: |
+      f() { echo f; }
+      g() { echo g; }
+      declare -fx g
+      declare -fx
+
+  - name: "Listing by attribute without -p prints declarations"
+    known_failure: true # TODO(declare): prints NAME=VALUE
+    stdin: |
+      declare -x zz_x=1
+      declare -i zz_i=2
+      declare -a zz_a=(3)
+      declare -r zz_r=4
+      declare -x | grep zz_
+      declare -i | grep zz_
+      declare -a | grep zz_
+      declare -r | grep zz_
+
+  - name: "declare takes +I as -I"
+    known_failure: true # TODO(declare): +I is rejected as an unknown flag
+    stdin: |
+      v=outer
+      f() { local +I v; echo "status: $? $v"; }
+      f

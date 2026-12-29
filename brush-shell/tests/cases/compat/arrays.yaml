@@ -958,3 +958,30 @@ cases:
       declare -A m
       : "${m[$k]:=p}" "${m[i + 1]:=q}"
       echo "${m[x y]} ${m[i + 1]} ${#m[@]}"
+
+  - name: "The value of an element's assignment is expanded before its subscript"
+    known_failure: true # TODO(arrays): the subscript is expanded first
+    stdin: |
+      i=0
+      a[$((i++))]=$i
+      declare -p a
+
+  - name: "Assigning to an element with an empty subscript fails"
+    known_failure: true # TODO(arrays): an empty subscript is taken as element 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1)
+      a[]=x
+      echo "status: $?"
+      declare -p a
+
+  - name: "Assigning to an element with an empty key fails"
+    known_failure: true # TODO(arrays): the element is stored under an empty key
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m[$unset]=1
+      echo "status: $?"
+      m[""]=1
+      echo "status: $?"
+      declare -p m

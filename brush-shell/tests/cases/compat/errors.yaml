@@ -750,3 +750,11 @@ cases:
       . ./bad.sh
       echo "after: $?"
 
+  - name: "An assignment error in a redirected group goes where the group's stderr goes"
+    known_failure: true # TODO(errors): the error leaves the group before it's shown, so it's shown on the shell's stderr
+    ignore_stderr: true # what isn't redirected
+    stdin: |
+      readonly r=1
+      { r=2; } 2>errors.txt
+      [[ -s errors.txt ]] && echo "redirected"
+      rm errors.txt

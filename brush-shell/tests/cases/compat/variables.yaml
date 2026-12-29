@@ -167,3 +167,55 @@ cases:
       f
       declare -p bare
       echo "status=$?"
+
+  - name: "local -I with the other array kind fails"
+    known_failure: true # TODO(local): with -I, -a and -A are ignored for a variable that's inherited
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(one two)
+      declare -A m=([k]=v)
+      f() {
+          local -I -A a; echo "status: $?"; declare -p a
+          local -I -a m; echo "status: $?"; declare -p m
+      }
+      f
+
+  - name: "local -I with an array kind inherits a scalar's attributes but not its value"
+    known_failure: true # TODO(local): with -I, -a and -A are ignored for a variable that's inherited
+    stdin: |
+      declare -x s=hello
+      f() { local -I -a s; declare -p s; }
+      f
+      g() { local -I -A s; declare -p s; }
+      g
+
+  - name: "local -I with an array kind leaves an unset variable unset"
+    known_failure: true # TODO(local): with -I, -a and -A are ignored for a variable that's inherited
+    stdin: |
+      declare v
+      f() { local -I -a v; declare -p v; }
+      f
+      g() { local -I -A v; declare -p v; }
+      g
+
+  - name: "local -I appending a list doesn't inherit a scalar's value"
+    known_failure: true # TODO(local): the scalar becomes element 0
+    stdin: |
+      s=hello
+      f() { local -I s+=(a b); declare -p s; }
+      f
+
+  - name: "local -I assigning an element doesn't inherit a scalar's value"
+    known_failure: true # TODO(local): the scalar becomes element 0
+    stdin: |
+      s=hello
+      f() { local -I s[1]=v; declare -p s; }
+      f
+
+  - name: "local -I of a readonly variable fails"
+    known_failure: true # TODO(local): a readonly local is created, with status 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      f() { local -I r; echo "status: $?"; }
+      f
