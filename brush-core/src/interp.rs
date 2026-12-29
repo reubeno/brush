@@ -1249,7 +1249,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             // assignments (but which are processed by the builtin).
                             let expanded =
                                 expand_assignment(&mut context.shell, &params, assignment).await?;
-                            args.push(CommandArg::Assignment(expanded));
+                            let arg = CommandArg::Assignment(expanded);
+                            if context.shell.options().print_commands_and_arguments
+                                && let Some(list) = arg.list_for_tracing()
+                            {
+                                context.shell.trace_command(&params, list).await;
+                            }
+                            args.push(arg);
                         } else {
                             // This *looks* like an assignment, but it's really a string we should
                             // fully treat as a regular looking
@@ -1704,10 +1710,14 @@ async fn apply_assignment(
     };
 
     if shell.options().print_commands_and_arguments {
-        let op = if assignment.append { "+=" } else { "=" };
-        shell
-            .trace_command(params, std::format!("{}{op}{new_value}", assignment.name))
-            .await;
+        // A list is traced as it was written.
+        let traced = if matches!(new_value, ShellValueLiteral::Array(_)) {
+            assignment.to_string()
+        } else {
+            let op = if assignment.append { "+=" } else { "=" };
+            std::format!("{}{op}{new_value}", assignment.name)
+        };
+        shell.trace_command(params, traced).await;
     }
 
     // A plain assignment.

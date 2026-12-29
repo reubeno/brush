@@ -175,26 +175,43 @@ impl CommandArg {
         }
     }
 
+    /// Returns the argument as it's shown in the trace of its command: quoted as a whole if needed.
+    /// Of a list, that's only the name; see [`Self::list_for_tracing`].
     pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
-        match self {
-            Self::String(s) => escape::quote_if_needed(s, escape::QuoteMode::SingleQuote),
-            Self::Element { .. } => {
-                let text = self.to_string();
-                escape::quote_if_needed(&text, escape::QuoteMode::SingleQuote)
-                    .into_owned()
-                    .into()
-            }
-            Self::Assignment(a) => {
-                let mut s = a.name.to_string();
-                let op = if a.append { "+=" } else { "=" };
-                s.push_str(op);
-                s.push_str(&escape::quote_if_needed(
-                    a.value.to_string().as_str(),
-                    escape::QuoteMode::SingleQuote,
-                ));
-                s.into()
-            }
+        let word: Cow<'_, str> = match self {
+            Self::String(s) => s.into(),
+            Self::Element { .. } => self.to_string().into(),
+            Self::Assignment(assignment) => match &assignment.value {
+                ast::AssignmentValue::Scalar(_) => assignment.to_string().into(),
+                ast::AssignmentValue::Array(_) => return assignment.name.to_string().into(),
+            },
+        };
+        match escape::quote_if_needed(&word, escape::QuoteMode::SingleQuote) {
+            Cow::Owned(quoted) => quoted.into(),
+            Cow::Borrowed(_) => word,
         }
+    }
+
+    /// If the argument assigns a list, returns that assignment as it's traced, before the command.
+    pub(crate) fn list_for_tracing(&self) -> Option<String> {
+        let Self::Assignment(assignment) = self else {
+            return None;
+        };
+        let ast::AssignmentValue::Array(elements) = &assignment.value else {
+            return None;
+        };
+        let quote =
+            |word: &ast::Word| escape::force_quote(&word.value, escape::QuoteMode::SingleQuote);
+        let elements: Vec<_> = elements
+            .iter()
+            .map(|(subscript, value)| match subscript {
+                Some(subscript) => std::format!("[{}]={}", quote(subscript), quote(value)),
+                None => quote(value),
+            })
+            .collect();
+        let op = if assignment.append { "+=" } else { "=" };
+        let elements = elements.join(" ");
+        Some(std::format!("{}{op}({elements})", assignment.name))
     }
 }
 

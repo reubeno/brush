@@ -26,10 +26,13 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// failure should generally always be ignored to avoid interfering with execution
     /// flows.
     ///
+    /// It's up to the caller to check whether tracing is enabled.
+    ///
     /// # Arguments
     ///
+    /// * `params` - The execution parameters of the command.
     /// * `command` - The command to trace.
-    pub(crate) async fn trace_command<S: AsRef<str>>(
+    pub async fn trace_command<S: AsRef<str>>(
         &mut self,
         params: &crate::interp::ExecutionParameters,
         command: S,

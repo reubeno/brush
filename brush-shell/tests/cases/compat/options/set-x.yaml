@@ -64,7 +64,6 @@ cases:
       echo "After function call"
 
   - name: "declaration assignments show expanded values"
-    known_failure: true # TODO: xtrace improvements required
     stdin: |
       value=world
       set -x
@@ -134,7 +133,6 @@ cases:
       set +x
 
   - name: "wrappers trace the full invocation for declaration targets"
-    known_failure: true # TODO: xtrace improvements required
     stdin: |
       value=world
       set -x
@@ -146,7 +144,6 @@ cases:
       set +x
 
   - name: "export and readonly echo assignments but not bare names"
-    known_failure: true # TODO: xtrace improvements required
     stdin: |
       set -x
       export a=1 b=2
@@ -158,7 +155,6 @@ cases:
       set +x
 
   - name: "export and readonly echo assignments recognized from strings"
-    known_failure: true # TODO: xtrace improvements required
     stdin: |
       set -x
       readonly 'q=1'
@@ -166,7 +162,6 @@ cases:
       set +x
 
   - name: "assignment operands are traced as single quoted words"
-    known_failure: true # TODO: xtrace improvements required
     stdin: |
       v="a b"
       set -x
@@ -192,7 +187,6 @@ cases:
   - name: "compound assignment operands are traced as two lines"
     # A shell traces a compound assignment operand as a standalone assignment line followed by the
     # declaration command carrying only the variable name; brush emits a single combined line.
-    known_failure: true
     stdin: |
       set -x
       declare -a b=(1 2)
@@ -257,7 +251,6 @@ cases:
       [[ x == a,b ]]
 
   - name: "Declared lists are traced on their own lines with each element quoted"
-    known_failure: true # TODO(xtrace): traced as part of the declaration, with the list quoted as a whole
     stdin: |
       set -x
       declare a=(1) b=2 c=()
@@ -265,9 +258,19 @@ cases:
       declare -A m=(["it's"]="x y")
 
   - name: "A list assignment is traced as written"
-    known_failure: true # TODO(xtrace): traced after expansion
     stdin: |
       x="1 2"
       set -x
       a=($x "$x" [1+1]=z)
       a+=("$x")
+
+  - name: "export and readonly echo text that's assigned, even if it's refused, but not lists"
+    ignore_stderr: true
+    stdin: |
+      BASH_XTRACEFD=1
+      readonly r=1
+      set -x
+      export r=2 s+="a b" -x
+      export -n n='(1 2)'
+      export -a 'l=(1 2)' 't=x y'
+      readonly 'e[0]=1'

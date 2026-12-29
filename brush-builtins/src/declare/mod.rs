@@ -387,6 +387,9 @@ impl Request {
         };
 
         let names_builtin = !self.verb.implies_attribute() || self.kind_option(&operand).is_some();
+        if self.verb.implies_attribute() && context.shell.options().print_commands_and_arguments {
+            self.trace_assignment(context, &operand).await;
+        }
 
         let err = match self.declare(context, operand).await {
             Ok(()) => return Ok(true),
@@ -403,6 +406,25 @@ impl Request {
         }
         writeln!(context.stderr(), "{err}")?;
         Ok(false)
+    }
+
+    /// Traces an assignment as if it were a command of its own, as bash does for `readonly` and
+    /// `export`, if it's one of text without `-a` or `-A`. (The shell traces lists itself.)
+    async fn trace_assignment(
+        &self,
+        context: &mut ExecutionContext<'_, impl ShellExtensions>,
+        operand: &Operand,
+    ) {
+        if let Some(value @ ShellValueLiteral::Scalar(_)) = &operand.value
+            && self.kind_option(operand).is_none()
+        {
+            let op = if operand.append { "+=" } else { "=" };
+            let assignment = format!("{}{op}{value}", operand.name);
+            context
+                .shell
+                .trace_command(&context.params, assignment)
+                .await;
+        }
     }
 
     /// Declares what an operand says.
