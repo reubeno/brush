@@ -336,3 +336,47 @@ cases:
       trap 'echo "e=${zz_e-unset}"' EXIT
       unset zz_r zz_e
       echo "not reached"
+
+  - name: "unset expands a quoted subscript"
+    known_failure: true # TODO(unset): the subscript is used as written
+    stdin: |
+      i=2 k=key
+      a=(1 2 3)
+      unset 'a[$i]'; echo "status: $?"
+      declare -p a
+      declare -A m=([key]=v)
+      unset 'm[$k]'; echo "status: $?"
+      declare -p m
+
+  - name: "unset with an empty subscript does nothing"
+    known_failure: true # TODO(unset): removes element 0
+    stdin: |
+      a=(1 2)
+      unset 'a[]'; echo "status: $?"
+      declare -p a
+
+  - name: "unset with a star or at subscript empties an indexed array"
+    known_failure: true # TODO(unset): does nothing
+    min_oracle_version: "5.2" # bash 5.1 unsets the array
+    stdin: |
+      a=(1 2) b=(1 2)
+      unset 'a[*]'; echo "status: $?"
+      unset 'b[@]'; echo "status: $?"
+      declare -p a b
+
+  - name: "unset with a star or at subscript removes that key of an associative array"
+    known_failure: true # TODO(unset): does nothing
+    min_oracle_version: "5.2" # bash 5.1 unsets the array
+    stdin: |
+      declare -A m=(['*']=1 [k]=v) n=(['@']=1 [k]=v)
+      unset 'm[*]' 'n[@]'; echo "status: $?"
+      declare -p m n
+
+  - name: "unset with a star or at subscript refuses a readonly array"
+    known_failure: true # TODO(unset): does nothing, with status 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly a=(1 2)
+      unset 'a[*]'; echo "status: $?"
+      unset 'a[@]'; echo "status: $?"
+      declare -p a

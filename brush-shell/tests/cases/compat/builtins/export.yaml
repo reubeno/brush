@@ -568,3 +568,19 @@ cases:
       export +x zz_plus=1 2>/dev/null
       echo "status=$?"
       declare -p zz_plus
+
+  - name: "export with both -a and -A makes an indexed array"
+    known_failure: true # TODO(export): -A is rejected as an unknown flag
+    stdin: |
+      export -aA a=1
+      export -Aa b=2
+      export -aA c
+      declare -p a b c
+
+  - name: "Export -a doesn't export an associative array that refuses a list"
+    known_failure: true # TODO(export): the variable is exported
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m=([k]=v)
+      export -a m=(1)
+      declare -p m
