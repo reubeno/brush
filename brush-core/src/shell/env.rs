@@ -49,6 +49,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Arithmetic can itself assign to variables, as `n=5` does, and takes a number with a leading 0
     /// as octal.
     ///
+    /// A subscript in a list can't be empty, and neither can a key. (On its own, an empty subscript of
+    /// an indexed array is 0.)
+    ///
     /// Everything must have been expanded already, and nothing is expanded again. That's on
     /// purpose, although bash expands some subscripts of an indexed array once more.
     ///
@@ -116,6 +119,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             {
                 Some(arithmetic::eval_expanded(self, subscript)?.to_string())
             }
+            Some("") => {
+                let element = std::format!("{name}[]");
+                return Err(error::ErrorKind::BadArraySubscript(element).into());
+            }
             subscript => subscript.map(str::to_owned),
         };
         let export = self.options.export_variables_on_modification && !ignore_allexport;
@@ -168,6 +175,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .get_mut_using_policy(name, lookup_policy)
             .ok_or_else(not_found)?;
 
+        // A key can't be empty. As below, the elements before it are assigned.
+        if var.value().is_associative_array()
+            && let Some(i) = elements
+                .0
+                .iter()
+                .position(|(key, _)| key.as_ref().is_some_and(String::is_empty))
+        {
+            let mut elements = elements.0;
+            let (_, value) = elements.swap_remove(i);
+            elements.truncate(i);
+            var.assign(ShellValueLiteral::Array(ArrayLiteral(elements)), append)?;
+            return Err(error::ErrorKind::BadArraySubscript(std::format!("[]={value}")).into());
+        }
+
         // Without subscripts to evaluate, this is only a matter of storing data. (If the elements
         // could run past the largest index possible, then they're stored below, up to there.)
         // TODO(dynamic): evaluate them for those dynamic variables that can be assigned to.
@@ -192,6 +213,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut next_index = var.next_index();
         for (subscript, value) in elements.0 {
             let index = match subscript {
+                Some(subscript) if subscript.is_empty() => {
+                    let element = std::format!("[]={value}");
+                    return Err(error::ErrorKind::BadArraySubscript(element).into());
+                }
                 Some(subscript) => arithmetic::eval_expanded(self, &subscript)?,
                 None => next_index.ok_or_else(|| {
                     // It would be one more than the largest index possible.
@@ -301,6 +326,27 @@ mod tests {
                 if values.iter().eq([(&"1+1".to_owned(), &"x".to_owned())])),
             "{value:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn assign_array_refuses_empty_key() -> Result<(), error::Error> {
+        let mut shell = Shell::builder().build().await?;
+        shell.set_env_global(
+            "a",
+            ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::AssociativeArray)),
+        )?;
+        // (An empty subscript in `list` is none.)
+        let elements = [("k", "x"), ("", "y"), ("l", "z")]
+            .map(|(key, value)| (Some(key.to_owned()), value.to_owned()));
+        let result = shell.assign_env_var(
+            "a",
+            None,
+            ShellValueLiteral::Array(ArrayLiteral(elements.into())),
+            AssignmentOptions::default(),
+        );
+        assert!(result.is_err());
+        assert_eq!(shown(&shell)?.as_deref(), Some(r#"([k]="x" )"#));
         Ok(())
     }
 

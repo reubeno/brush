@@ -1561,7 +1561,7 @@ async fn apply_assignment(
         .unwrap_or(ArrayKind::Indexed);
 
     // What can't be assigned is refused before anything is expanded, as in bash.
-    if matches!(assignment.name, ast::AssignmentName::ArrayElementName(..)) {
+    if let ast::AssignmentName::ArrayElementName(_, subscript) = &assignment.name {
         // An element can't be a variable for one command, but the command still runs.
         if for_command {
             let _ = writeln!(
@@ -1577,6 +1577,10 @@ async fn apply_assignment(
             }
             let err = error::Error::from(error::ErrorKind::AssigningListToArrayMember);
             return Err(err.for_variable(&assignment.name.to_string()));
+        }
+        // Not so if it's only empty once it's expanded; then it's 0.
+        if subscript.is_empty() && kind == ArrayKind::Indexed {
+            return Err(error::ErrorKind::BadArraySubscript(assignment.name.to_string()).into());
         }
     }
 

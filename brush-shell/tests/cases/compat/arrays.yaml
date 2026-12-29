@@ -966,7 +966,6 @@ cases:
       declare -p a
 
   - name: "Assigning to an element with an empty subscript fails"
-    known_failure: true # TODO(arrays): an empty subscript is taken as element 0
     ignore_stderr: true # error wording differs
     stdin: |
       a=(1)
@@ -974,8 +973,17 @@ cases:
       echo "status: $?"
       declare -p a
 
+  - name: "A list with an empty key is assigned up to there"
+    ignore_stderr: true
+    stdin: |
+      declare -A m=([o]=1) n=([o]=1)
+      k=
+      m=([a]=1 [$k]=2 [b]=3)
+      echo "$?"; declare -p m
+      n+=([a]=1 [""]=2 [b]=3)
+      echo "$?"; echo "${#n[@]} ${n[o]} ${n[a]}"
+
   - name: "Assigning to an element with an empty key fails"
-    known_failure: true # TODO(arrays): the element is stored under an empty key
     ignore_stderr: true # error wording differs
     stdin: |
       declare -A m

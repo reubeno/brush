@@ -631,6 +631,46 @@ cases:
       f() { r=3; }; f; echo "same line after f: $?"
       echo "next line after f: $?"
 
+  - name: "An assignment error in a function drops the rest of the line"
+    known_failure: true # TODO(errors): the rest of the line isn't abandoned
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      declare -A m
+      f() { r=2; echo "not reached"; }
+      g() { f; echo "not reached"; }
+      if g; then echo "not reached"; else echo "not reached"; fi; echo "not reached"
+      echo "if: $?"
+      for i in 1 2; do g || echo "not reached"; done; echo "not reached"
+      echo "for: $?"
+      command eval 'g; echo "not reached"'; echo "eval: $?"
+      echo "$(g; echo "not reached")"; (g; echo "not reached"); echo "subshell: $?"
+      g | cat; echo "pipeline: ${PIPESTATUS[*]}"
+      f() { a[1+]=x; }; g; echo "not reached"
+      echo "arithmetic: $?"
+      f() { a[1]=(x); }; g; echo "not reached"
+      echo "list: $?"
+      f() { a[]=x; }; g; echo "not reached"
+      echo "no subscript: $?"
+      f() { m[$unset]=x; }; g; echo "not reached"
+      echo "empty key: $?"
+      declare -p a m
+
+  - name: "An assignment error in eval can be handled with set -e"
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      set -e
+      eval 'r=2' || echo "handled"
+      echo "next line: $?"
+
+  - name: "A bad subscript in an assignment doesn't end a shell with set -e"
+    ignore_stderr: true
+    stdin: |
+      set -e
+      a[1+]=x
+      echo "next line: $?"
+
   # An error that bash abandons the current line for stays that way when the command it happens
   # in is a compound command with redirections: the redirections only decide where the message
   # goes (the cases above and below check that), not what the error does to the enclosing list.

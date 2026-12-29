@@ -37,6 +37,10 @@ pub enum ErrorKind {
     #[error("cannot assign list to array member")]
     AssigningListToArrayMember,
 
+    /// An element that's assigned to an array has an empty subscript.
+    #[error("{0}: bad array subscript")]
+    BadArraySubscript(String),
+
     /// An attempt was made to convert an associative array to an indexed array.
     #[error("cannot convert associative to indexed array")]
     ConvertingAssociativeArrayToIndexedArray,
@@ -441,7 +445,7 @@ impl Error {
     pub(crate) fn for_variable(mut self, name: &str) -> Self {
         let names_one = matches!(
             *self.kind,
-            ErrorKind::BuiltinError(..) | ErrorKind::EvalError(_)
+            ErrorKind::BadArraySubscript(_) | ErrorKind::BuiltinError(..) | ErrorKind::EvalError(_)
         );
         if self.variable.is_none() && !names_one {
             self.variable = Some(name.into());
@@ -517,5 +521,8 @@ mod tests {
         let err = Error::from(ErrorKind::ReadonlyVariable).for_variable("a");
         assert_eq!(err.to_string(), "a: readonly variable");
         assert_eq!(err.for_variable("b").to_string(), "a: readonly variable");
+
+        let err = Error::from(ErrorKind::BadArraySubscript("a[]".into())).for_variable("a");
+        assert_eq!(err.to_string(), "a[]: bad array subscript");
     }
 }
