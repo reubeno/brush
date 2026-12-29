@@ -312,3 +312,22 @@ cases:
       a
       echo "debug count: $count"
 
+  - name: "declare -ft - a traced function inherits the DEBUG trap"
+    known_failure: true # TODO(declare): brush accepts -t on functions but doesn't track it
+    stdin: |
+      trap 'echo "[debug: $BASH_COMMAND]"' DEBUG
+      traced() { true; }
+      untraced() { true; }
+      declare -ft traced
+      untraced
+      traced
+
+  - name: "declare -ft - a traced function inherits the RETURN trap"
+    known_failure: true # TODO(declare): brush accepts -t on functions but doesn't track it
+    stdin: |
+      trap 'echo "[return from ${FUNCNAME[0]}]"' RETURN
+      traced() { true; }
+      untraced() { true; }
+      declare -ft traced
+      untraced
+      traced

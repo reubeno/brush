@@ -255,3 +255,19 @@ cases:
     stdin: |
       set -x
       [[ x == a,b ]]
+
+  - name: "Declared lists are traced on their own lines with each element quoted"
+    known_failure: true # TODO(xtrace): traced as part of the declaration, with the list quoted as a whole
+    stdin: |
+      set -x
+      declare a=(1) b=2 c=()
+      declare a+=(x "it's")
+      declare -A m=(["it's"]="x y")
+
+  - name: "A list assignment is traced as written"
+    known_failure: true # TODO(xtrace): traced after expansion
+    stdin: |
+      x="1 2"
+      set -x
+      a=($x "$x" [1+1]=z)
+      a+=("$x")
