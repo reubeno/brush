@@ -1274,7 +1274,6 @@ cases:
   - name: "Display filtered by several attributes lists any that match"
     # A shell combines attribute filters as a union: `declare -rt` lists variables that are
     # readonly or traced. brush intersects them, listing only variables that are both.
-    known_failure: true
     stdin: |
       declare -r zzro=1
       declare -t zztr=2
@@ -1321,7 +1320,6 @@ cases:
       echo "declare_status: $?"
 
   - name: "Display diagnostics name the builtin as invoked"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       check() {
         case $2 in
@@ -1342,7 +1340,6 @@ cases:
       declare -p zzat
 
   - name: "Display filtered by array attributes includes unassigned arrays"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a zzempty
       declare -A zzemptyA
@@ -1390,7 +1387,6 @@ cases:
       count_exported
 
   - name: "declare -F -x lists only exported functions"
-    known_failure: true # TODO(declare): brush lists every function
     stdin: |
       f() { :; }
       g() { :; }
@@ -1726,7 +1722,6 @@ cases:
       declare -p a
 
   - name: "declare -f with an attribute and no names displays only matching functions"
-    known_failure: true # TODO(declare): displays every function, without attributes
     stdin: |
       f() { echo f; }
       g() { echo g; }
@@ -1734,7 +1729,6 @@ cases:
       declare -fx
 
   - name: "Listing by attribute without -p prints declarations"
-    known_failure: true # TODO(declare): prints NAME=VALUE
     stdin: |
       declare -x zz_x=1
       declare -i zz_i=2
@@ -1746,7 +1740,6 @@ cases:
       declare -r | grep zz_
 
   - name: "declare takes +I as -I"
-    known_failure: true # TODO(declare): +I is rejected as an unknown flag
     stdin: |
       v=outer
       f() { local +I v; echo "status: $? $v"; }
@@ -1757,3 +1750,32 @@ cases:
       i=0
       declare a[$((i++))]=$i b=([$((i++))]=$i)
       declare -p a b
+
+  - name: "declare -a with -A is only refused if there's something to declare"
+    stdin: |
+      declare -a x=(1); declare -A m=([k]=1)
+      declare -aA; echo "$?"
+      declare -aA -p; echo "$?"
+      readonly -aA; echo "$?"
+      declare -aAp x; echo "$?"
+      declare -aA y 2>/dev/null; echo "$?"
+      f() { local -a l=(1); local -aA; echo "$?"; }; f
+
+  - name: "Listing by a kind of array and attributes takes the kind and any of the others"
+    stdin: |
+      declare -a zz_a=(1)
+      declare -ar zz_ar=(1)
+      declare -ai zz_ai=(1)
+      declare -ax zz_ax=(1)
+      declare -Ar zz_Ar=([k]=1)
+      declare -Ax zz_Ax=([k]=1)
+      declare -r zz_r=1
+      declare -x zz_x=1
+      for options in -a -A -ar -ai -ax -arx -Ar -rx '-p -ar' '-p -Ax' -aA -aAr '-aA +x' '-a +r'; do
+        echo "$options:"
+        declare $options | grep ' zz_'
+      done
+      for options in -a -A -p -pa -aA; do
+        echo "readonly $options:"
+        readonly $options | grep ' zz_'
+      done

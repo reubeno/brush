@@ -203,7 +203,6 @@ cases:
       declare -p a b
 
   - name: "readonly rejects declare's other options"
-    known_failure: true # TODO(readonly): takes the same options as declare
     ignore_stderr: true # error wording differs
     stdin: |
       for opt in -g -i -x -t -l -u -c -F -I; do
@@ -218,7 +217,6 @@ cases:
       declare -p r
 
   - name: "readonly takes a plus option as a name that isn't valid"
-    known_failure: true # TODO(readonly): takes the same options as declare
     ignore_stderr: true # error wording differs
     stdin: |
       readonly +a v
@@ -261,7 +259,6 @@ cases:
       readonly -f
 
   - name: "readonly without names prints declarations"
-    known_failure: true # TODO(readonly): prints NAME=VALUE
     stdin: |
       readonly zz_r=1
       readonly | grep zz_

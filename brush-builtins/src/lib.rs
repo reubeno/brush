@@ -73,6 +73,8 @@ mod jobs;
 mod kill;
 #[cfg(feature = "builtin.let")]
 mod let_;
+#[cfg(feature = "builtin.declare")]
+mod local;
 #[cfg(feature = "builtin.mapfile")]
 mod mapfile;
 #[cfg(feature = "builtin.popd")]
@@ -88,6 +90,8 @@ mod read;
 
 #[cfg(all(test, any(feature = "builtin.read", feature = "builtin.mapfile")))]
 mod not_ready;
+#[cfg(feature = "builtin.declare")]
+mod readonly;
 #[cfg(feature = "builtin.return")]
 mod return_;
 #[cfg(feature = "builtin.set")]

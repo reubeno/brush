@@ -53,3 +53,17 @@ cases:
     stdin: |
       readonly x=1
       f() { local -I -x x=2; echo "$?"; declare -p x; }; f
+
+  - name: "Options of local select nothing without operands"
+    min_oracle_version: "5.3"
+    stdin: |
+      f() {
+        local -a a=(1)
+        local -ir n=2
+        local s
+        for options in '' -p -a -A -aA -i -r -pr +x -f -g; do
+          echo "$options:"
+          local $options
+        done
+      }
+      f

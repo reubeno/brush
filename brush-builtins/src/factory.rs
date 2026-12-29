@@ -102,7 +102,7 @@ pub fn default_builtins<SE: brush_core::ShellExtensions>(
     #[cfg(feature = "builtin.declare")]
     m.insert(
         "readonly".into(),
-        builtins::Registration::of::<declare::DeclareCommand>().special(),
+        builtins::Registration::of::<readonly::ReadonlyCommand>().special(),
     );
     #[cfg(feature = "builtin.times")]
     m.insert(
@@ -163,7 +163,7 @@ pub fn default_builtins<SE: brush_core::ShellExtensions>(
     #[cfg(feature = "builtin.declare")]
     m.insert(
         "local".into(),
-        builtins::Registration::of::<declare::DeclareCommand>(),
+        builtins::Registration::of::<local::LocalCommand>(),
     );
     #[cfg(feature = "builtin.pwd")]
     m.insert(
