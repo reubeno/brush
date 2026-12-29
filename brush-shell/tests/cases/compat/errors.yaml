@@ -523,7 +523,6 @@ cases:
       echo "outside POSIX mode: $?"
 
   - name: "unset -v's invalid name is fatal in POSIX mode, and plain unset's isn't"
-    known_failure: true # TODO(unset): an invalid name is accepted silently, so it can't end the shell
     ignore_stderr: true
     stdin: |
       set -o posix

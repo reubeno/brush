@@ -96,6 +96,56 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         })
     }
 
+    /// Unsets one element of a variable, as `unset 'name[1]'` does. Returns whether there was one.
+    ///
+    /// The subscript means what it does to [`Self::assign_env_var`], but `*` and `@` stand for all
+    /// elements of an indexed array, which is empty then. A variable that isn't an array is its own
+    /// element 0.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of the variable.
+    /// * `subscript` - The subscript of the element: expanded, but not evaluated.
+    pub fn unset_env_element(&mut self, name: &str, subscript: &str) -> Result<bool, error::Error> {
+        let Some(var) = self.env_var(name) else {
+            return Ok(false);
+        };
+        if subscript.is_empty() {
+            return Ok(false);
+        }
+        // Refuse this before the subscript is evaluated: `unset 'a[i++]'` leaves `i` alone then.
+        if var.is_readonly() {
+            let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
+            return Err(err.for_variable(name));
+        }
+
+        let is_set = var.value().is_set();
+        let is_dynamic = matches!(var.value(), ShellValue::Dynamic { .. });
+        match var.value().array_kind() {
+            Some(ArrayKind::Associative) => return self.env.unset_index(name, subscript),
+            Some(ArrayKind::Indexed) if matches!(subscript, "*" | "@") => {
+                if is_set {
+                    let nothing = ShellValueLiteral::Array(ArrayLiteral(vec![]));
+                    self.assign_env_var(name, None, nothing, AssignmentOptions::default())?;
+                }
+                return Ok(is_set);
+            }
+            None if is_dynamic => return Ok(false),
+            None if matches!(subscript, "*" | "@") => {
+                let err = error::Error::from(error::ErrorKind::NotArray);
+                return Err(err.for_variable(name));
+            }
+            _ => (),
+        }
+
+        let is_array = var.value().array_kind().is_some();
+        let index = arithmetic::eval_expanded(self, subscript)?;
+        if !is_array && index == 0 {
+            return Ok(self.env.unset(name)?.is_some());
+        }
+        self.env.unset_index(name, &index.to_string())
+    }
+
     /// Assigns text to a variable or to an element of it; see [`Self::assign_env_var`].
     fn assign_text(
         &mut self,

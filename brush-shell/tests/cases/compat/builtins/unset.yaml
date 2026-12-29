@@ -289,7 +289,6 @@ cases:
       declare -p zz_m
 
   - name: "unset -v rejects a name that isn't a variable's"
-    known_failure: true # TODO(unset): an invalid name is accepted silently
     stdin: |
       strip() { sed -E 's/\x1b\[[0-9;]*m//g; s/^[^ ]*: line [0-9]+: //; s/^error: //'; }
       a=(1 2)
@@ -338,7 +337,6 @@ cases:
       echo "not reached"
 
   - name: "unset expands a quoted subscript"
-    known_failure: true # TODO(unset): the subscript is used as written
     stdin: |
       i=2 k=key
       a=(1 2 3)
@@ -349,14 +347,34 @@ cases:
       declare -p m
 
   - name: "unset with an empty subscript does nothing"
-    known_failure: true # TODO(unset): removes element 0
     stdin: |
       a=(1 2)
       unset 'a[]'; echo "status: $?"
       declare -p a
 
+  - name: "unset -v refuses an empty or split subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      s=x a=(1 2) k='a b'
+      declare -A m=([a b]=1)
+      unset -v 's[]'; echo "status: $? $s"
+      unset -v 'a[]'; echo "status: $? ${#a[@]}"
+      unset -v a[$nothing]; echo "status: $? ${#a[@]}"
+      unset -v m[$k]; echo "status: $? ${#m[@]}"
+      unset m[$k]; echo "status: $? ${#m[@]}"
+
+  - name: "unset reports each name that it refuses"
+    stdin: |
+      readonly r=1 s=1
+      f() { :; }; readonly -f f
+      unset r s f 2>&1 | grep -o 'unset: .: '
+
+  - name: "unset removes a dynamic variable by its element 0"
+    known_failure: true # TODO(dynamic): it's left alone
+    stdin: |
+      unset 'SECONDS[0]'; echo "status: $? ${SECONDS-unset}"
+
   - name: "unset with a star or at subscript empties an indexed array"
-    known_failure: true # TODO(unset): does nothing
     min_oracle_version: "5.2" # bash 5.1 unsets the array
     stdin: |
       a=(1 2) b=(1 2)
@@ -365,7 +383,6 @@ cases:
       declare -p a b
 
   - name: "unset with a star or at subscript removes that key of an associative array"
-    known_failure: true # TODO(unset): does nothing
     min_oracle_version: "5.2" # bash 5.1 unsets the array
     stdin: |
       declare -A m=(['*']=1 [k]=v) n=(['@']=1 [k]=v)
@@ -373,10 +390,142 @@ cases:
       declare -p m n
 
   - name: "unset with a star or at subscript refuses a readonly array"
-    known_failure: true # TODO(unset): does nothing, with status 0
     ignore_stderr: true # error wording differs
     stdin: |
       readonly a=(1 2)
       unset 'a[*]'; echo "status: $?"
       unset 'a[@]'; echo "status: $?"
       declare -p a
+
+  # In a word like `m[$k]`, the subscript has been expanded, if `unset` is written out too.
+  - name: "unset takes the subscript of an unquoted element as it is"
+    min_oracle_version: "5.3"
+    stdin: |
+      HOME=/home/me
+      set_all() { m=([$k]=1 [/home/me]=2 [z]=3); }
+      show() { echo "$1: $k: $?: ${m[$k]-unset} ${m[/home/me]-unset} ${m[z]-unset}"; set_all; }
+      declare -A m
+      shopt -s expand_aliases
+      alias u=unset w='unset m[$k]' c='command unset'
+      for k in '$HOME' 'a\b' '~' '"q"' '$(echo${IFS}z)' 'a]b'; do
+        set_all
+        unset m[$k]; show unset
+        unset -v m[$k]; show "unset -v"
+        unset m["$k"]; show "partly quoted"
+        unset -- m[${k}]; show "after --"
+        x=1 unset m[$k]; show "after an assignment"
+        command unset m[$k]; show command
+        command command unset m[$k]; show "command twice"
+        command >/dev/null unset >/dev/null m[$k]; show "with redirections"
+        x=1 command unset m[$k]; show "command after an assignment"
+        eval 'unset m[$k]'; show eval
+        u m[$k]; show alias
+        w; show "alias with an operand"
+        c m[$k]; show "alias with command"
+        unset nosuch "nosuch[1]" m[$k]; show last
+      done
+
+      k='$z' z=1
+      m=(['$z']=1); unset m['$z']; echo "${#m[@]}"
+      m=(['$z']=1); unset m[\$z]; echo "${#m[@]}"
+
+  - name: "unset expands other subscripts again"
+    min_oracle_version: "5.3"
+    stdin: |
+      HOME=/home/me
+      set_all() { m=([$k]=1 [/home/me]=2 [z]=3); }
+      show() { echo "$1: $k: $?: ${m[$k]-unset} ${m[/home/me]-unset} ${m[z]-unset}"; set_all; }
+      f() { unset "$@"; }
+      declare -A m
+      n=m c=unset
+      for k in '$HOME' 'a\b' '~' '"q"' '$(echo${IFS}z)'; do
+        set_all
+        unset "m[$k]"; show quoted
+        unset 'm[$k]'; show single-quoted
+        v="m[$k]"; unset $v; show variable
+        unset "$v"; show "quoted variable"
+        unset "m"[$k]; show "quoted name"
+        unset m\[$k]; show "escaped bracket"
+        unset $n[$k]; show "name in a variable"
+        builtin unset m[$k]; show builtin
+        command unset "m[$k]"; show command
+        $c m[$k]; show "command in a variable"
+        f m[$k]; show function
+        unset m"[$k]"; show "quoted brackets"
+        unset m[$k"]"; show "quoted closing bracket"
+        unset {m[$k],}; show braces
+        \unset m[$k]; show "escaped unset"
+        "unset" m[$k]; show "quoted unset"
+        command \unset m[$k]; show "command with escaped unset"
+        command -p unset m[$k]; show "command -p"
+        command -- unset m[$k]; show "command --"
+        command $c m[$k]; show "command and a variable"
+        unset m[$k] "m[$k]"; show both
+      done
+
+  - name: "unset doesn't expand subscripts again with array_expand_once"
+    min_oracle_version: "5.3"
+    stdin: |
+      shopt -s array_expand_once
+      HOME=/home/me k='$HOME'
+      declare -A m=([$k]=1 [/home/me]=2 ['$k']=3)
+      unset 'm[$k]'; echo "$?: ${#m[@]} ${m[$k]} ${m[/home/me]}"
+      unset "m[$k]"; echo "$?: ${#m[@]} ${m[/home/me]}"
+
+  - name: "unset splits and globs an unquoted element like any word"
+    min_oracle_version: "5.3"
+    stdin: |
+      declare -A m=(["x y"]=1 [x]=2)
+      k="x y"
+      unset m["$k"]; echo "${!m[*]}"
+      a=(1 2 3) a1=x
+      touch a1
+      unset a[1]; echo "${#a[@]} ${a1-unset}"
+
+  - name: "unset expands a subscript only if there's something to unset"
+    ignore_stderr: true
+    stdin: |
+      readonly r=(1 2)
+      unset 'nosuch[$(touch ran)]'; echo "$?"
+      unset 'r[$(touch ran)]'; echo "$?"
+      [[ -e ran ]] && echo "expanded"
+      s=x; unset 's[$(touch ran; echo 0)]'; echo "$? ${s-unset}"
+      [[ -e ran ]] && echo "expanded"
+
+  - name: "unset with a subscript that expands to nothing or a star"
+    min_oracle_version: "5.3"
+    ignore_stderr: true
+    stdin: |
+      x= k='*'
+      a=(1 2 3); unset 'a[$x]'; echo "$?: ${a[*]}"
+      a=(1 2 3); unset a[$x]; echo "$?: ${a[*]}"
+      a=(1 2 3); unset a[$k]; echo "$?: ${a[*]}"
+      a=(1 2 3); (unset 'a[$k]'); echo "$?"
+      declare -A m=([$k]=1 [k]=2); unset 'm[$x]'; echo "$?: ${#m[@]}"
+      unset 'm[$k]'; echo "$?: ${!m[*]}"
+
+  - name: "unset evaluates the subscript of an indexed array"
+    stdin: |
+      a=(1 2 3 4 5) i=1
+      unset "a[$i]" "a[$i+1]" 'a[i+2]'; echo "status: $?"
+      declare -p a
+
+  - name: "unset of an element of a variable that isn't an array"
+    ignore_stderr: true
+    min_oracle_version: "5.2"
+    stdin: |
+      s=1
+      unset 's[*]'; echo "status: $? ${s-unset}"
+      unset 's[1]'; echo "status: $? ${s-unset}"
+      unset 's[0]'; echo "status: $? ${s-unset}"
+      unset 'nosuch[1/0]'; echo "status: $?"
+      declare -a a
+      unset 'a[*]' 'a[1]'; echo "status: $?"
+      declare -p a
+
+  - name: "unset names the variable that it refuses"
+    stdin: |
+      readonly r=1 a=(1 2)
+      (unset r) 2>&1 | grep -o 'unset: r: '
+      (unset 'a[1]') 2>&1 | grep -o 'unset: a: '
+      x=1; (unset 'x[@]') 2>&1 | grep -o 'unset: x: '
