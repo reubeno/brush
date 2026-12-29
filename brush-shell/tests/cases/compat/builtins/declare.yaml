@@ -440,6 +440,11 @@ cases:
       g() { [[ -n x ]] |& cat; }
       declare -f g
 
+  - name: "Displaying a function with duplicated file descriptors"
+    stdin: |
+      f() { a 2>&1 >&2 <&3 3>&$fd >&x 4>f; }
+      declare -f f
+
   - name: "Displaying a function with a quoted here-document delimiter"
     known_failure: true # Issue #1580: brush-parser's Display writes the closing delimiter with its
                         # quotes (`'EOF'`) and indents the body and delimiter, so the printed

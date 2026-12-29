@@ -1055,6 +1055,7 @@ cases:
       trap 'echo "$BASH_COMMAND"' DEBUG
       say $v 'x' "$(true)"
       x=1 y='a b' true <<< hi
+      true a 2>&1 <&0 >&"1" 2>>/dev/null
       declare q=(1 "$v")
       cat <<X
       $v

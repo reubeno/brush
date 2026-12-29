@@ -1567,11 +1567,25 @@ impl Display for IoRedirect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::File(fd_num, kind, target) => {
-                if let Some(fd_num) = fd_num {
+                let duplicated_fd = match kind {
+                    IoFileRedirectKind::DuplicateInput => Some(0),
+                    IoFileRedirectKind::DuplicateOutput => Some(1),
+                    _ => None,
+                };
+                // As in bash, `>&2` is written in full: `1>&2`.
+                let names_fd = match target {
+                    IoFileRedirectTarget::Fd(_) => true,
+                    IoFileRedirectTarget::Duplicate(word) => {
+                        word.value.bytes().all(|b| b.is_ascii_digit())
+                    }
+                    _ => false,
+                };
+                if let Some(fd_num) = fd_num.or(duplicated_fd.filter(|_| names_fd)) {
                     write!(f, "{fd_num}")?;
                 }
 
-                write!(f, "{kind} {target}")?;
+                let separator = if duplicated_fd.is_some() { "" } else { " " };
+                write!(f, "{kind}{separator}{target}")?;
             }
             Self::OutputAndError(target, append) => {
                 write!(f, "&>")?;
