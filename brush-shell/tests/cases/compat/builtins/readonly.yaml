@@ -265,3 +265,18 @@ cases:
     stdin: |
       readonly zz_r=1
       readonly | grep zz_
+
+  - name: "readonly -a without a value marks an associative array readonly as it is"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m=([k]=v)
+      readonly -a m
+      echo "status: $?"
+      m[k]=changed
+      declare -p m
+
+  - name: "readonly -p and export -p with names mark them instead of listing"
+    stdin: |
+      readonly -p r=1 s; echo "status: $?"
+      export -p e=2 f; echo "status: $?"
+      declare -p r s e f

@@ -219,3 +219,10 @@ cases:
       readonly r=1
       f() { local -I r; echo "status: $?"; }
       f
+
+  - name: "local -I appending to an inherited associative array's element"
+    stdin: |
+      declare -A m=([k]=a)
+      f() { local -I m[k]+=b; declare -p m; }
+      f
+      declare -p m
