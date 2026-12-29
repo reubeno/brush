@@ -21,21 +21,25 @@ fn describe(args: &[CommandArg]) -> String {
         .map(|arg| match arg {
             CommandArg::String(s) => s.clone(),
             CommandArg::Assignment(a) => format!("{a} (assignment)"),
+            CommandArg::Element { .. } => format!("{arg} (element)"),
         })
         .collect();
     format!("[{}]", args.join(", "))
 }
 
 /// Writes how it was invoked: the name its parser saw, the context's command
-/// name, and its arguments. A declaration utility when `DECLARATION`.
-struct Show<const DECLARATION: bool> {
+/// name, and its arguments. A declaration utility when `DECLARATION`, and else
+/// one that takes elements when `ELEMENTS`.
+struct Show<const DECLARATION: bool, const ELEMENTS: bool = false> {
     name: String,
     args: Vec<CommandArg>,
 }
 
-impl<const DECLARATION: bool> ParseArgs for Show<DECLARATION> {
+impl<const DECLARATION: bool, const ELEMENTS: bool> ParseArgs for Show<DECLARATION, ELEMENTS> {
     const DECLARATION_ROLE: DeclarationRole = if DECLARATION {
         DeclarationRole::Utility
+    } else if ELEMENTS {
+        DeclarationRole::Elements
     } else {
         DeclarationRole::None
     };
@@ -59,7 +63,9 @@ impl<const DECLARATION: bool> ParseArgs for Show<DECLARATION> {
     }
 }
 
-impl<SE: ShellExtensions, const DECLARATION: bool> Builtin<SE> for Show<DECLARATION> {
+impl<SE: ShellExtensions, const DECLARATION: bool, const ELEMENTS: bool> Builtin<SE>
+    for Show<DECLARATION, ELEMENTS>
+{
     type Error = brush_core::Error;
 
     #[allow(
@@ -153,6 +159,7 @@ async fn new_shell() -> Result<brush_core::Shell> {
         .builtin("show", Registration::of::<Show<false>>())
         .builtin("also", Registration::of::<Show<false>>())
         .builtin("decl", Registration::of::<Show<true>>())
+        .builtin("elem", Registration::of::<Show<false, true>>())
         .builtin("picky", Registration::of::<Picky>())
         .builtin("fussy", Registration::of::<Picky>())
         .build()
@@ -228,6 +235,43 @@ async fn a_declaration_utility_receives_its_assignments_unsplit() -> Result<()> 
         run(&mut shell, "v='1 2'; decl -a x=$v y+=$v z").await?,
         success("decl (decl) [-a, x=1 2 (assignment), y+=1 2 (assignment), z]\n")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_element_is_told_from_text_that_looks_like_one() -> Result<()> {
+    let mut shell = new_shell().await?;
+    run(&mut shell, "i='1 2' v='a[1]' c=elem").await?;
+    for (command, args) in [
+        ("elem a[1]", "a[1] (element)"),
+        (
+            r#"elem a["$i"] a['$i]']"#,
+            "a[1 2] (element), a[$i]] (element)",
+        ),
+        ("elem a[$i]", "a[1, 2]"),
+        (r#"elem "a[1]" "a"[1] a\[1] $v"#, "a[1], a[1], a[1], a[1]"),
+        (
+            "elem a[1]b a[1][2] [1] 1[2] a[1",
+            "a[1]b, a[1][2], [1], 1[2], a[1",
+        ),
+        ("elem x=1 a[1]=2", "x=1, a[1]=2"),
+        // The builtin has to be named plainly.
+        ("$c a[1]", "a[1]"),
+        (r#""elem" a[1]"#, "a[1]"),
+        // Others don't ask for elements.
+        ("show a[1]", "a[1]"),
+        ("decl a[1] a[1]=x", "a[1], a[1]=x (assignment)"),
+    ] {
+        let name = ["show", "decl"]
+            .into_iter()
+            .find(|name| command.starts_with(name))
+            .unwrap_or("elem");
+        assert_eq!(
+            run(&mut shell, command).await?,
+            success(&format!("{name} ({name}) [{args}]\n")),
+            "{command}"
+        );
+    }
     Ok(())
 }
 

@@ -1204,7 +1204,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
 
         let mut assignments = vec![];
         let mut args: Vec<CommandArg> = vec![];
-        let mut command_takes_assignments = false;
+        let mut forms = OperandForms::default();
 
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
@@ -1231,6 +1231,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         .open_files
                         .set_fd(installed_fd_num, substitution_file);
 
+                    forms.close();
                     args.push(CommandArg::String(std::format!(
                         "/dev/fd/{installed_fd_num}"
                     )));
@@ -1241,7 +1242,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         // scoped assignment. Add it to the list we're accumulating.
                         assignments.push(assignment);
                     } else {
-                        if command_takes_assignments {
+                        forms.close();
+                        if forms.assignments == Some(true) {
                             // This looks like an assignment, and the command being invoked is a
                             // well-known builtin that takes arguments that need to function like
                             // assignments (but which are processed by the builtin).
@@ -1267,11 +1269,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
                     let mut next_args =
-                        expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
+                        expand_argument(&mut context.shell, &params, &arg.value, &mut forms)
                             .await?;
 
                     if args.is_empty() {
-                        if let Some(cmd_name) = next_args.first() {
+                        if let Some(CommandArg::String(cmd_name)) = next_args.first() {
                             // Aliases are only expanded when `expand_aliases` is enabled; it's
                             // enabled by default for interactive shells.
                             if context.shell.options().expand_aliases
@@ -1285,35 +1287,23 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                 // N.B. Tokenizing first releases our borrow of the shell's aliases,
                                 // so we can take a mutable borrow of the shell to expand the words.
                                 let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                let mut alias_pieces =
-                                    expand_words(&mut context.shell, &params, alias_words).await?;
+                                let mut alias_pieces = vec![];
+                                forms = OperandForms::default();
+                                for word in alias_words {
+                                    let shell = &mut context.shell;
+                                    alias_pieces.extend(
+                                        expand_argument(shell, &params, &word, &mut forms).await?,
+                                    );
+                                }
 
                                 next_args.remove(0);
                                 alias_pieces.append(&mut next_args);
 
                                 next_args = alias_pieces;
                             }
-
-                            // Check if we're going to be invoking a special declaration builtin.
-                            // That will change how we parse and process args. (An alias with an
-                            // empty body leaves us with no words at all.)
-                            if let Some(first_arg) = next_args.first()
-                                && context
-                                    .shell
-                                    .builtins()
-                                    .get(first_arg.as_str())
-                                    .is_some_and(|r| {
-                                        r.is_enabled()
-                                            && r.declaration_role()
-                                                == builtins::DeclarationRole::Utility
-                                    })
-                            {
-                                command_takes_assignments = true;
-                            }
                         }
                     }
 
-                    let mut next_args = next_args.into_iter().map(CommandArg::String).collect();
                     args.append(&mut next_args);
                 }
             }
@@ -1472,6 +1462,104 @@ async fn expand_words(
         fields.extend(expansion::full_expand_and_split_word(shell, params, word).await?);
     }
     Ok(fields)
+}
+
+/// The forms in which a command's operands are passed on, apart from text. Its first words, with the
+/// role of the builtin that they name, decide that; until then, it's `None`.
+#[derive(Default)]
+struct OperandForms {
+    /// Whether words like `x=$v` are expanded as assignments: a [`CommandArg::Assignment`].
+    assignments: Option<bool>,
+    /// Whether words like `a[$i]` are elements: a [`CommandArg::Element`].
+    ///
+    /// The builtin has to be named plainly: by a word that expansion doesn't change, after nothing
+    /// but `command`, if anything. (So `"unset"`, `$cmd` and `command -p unset` name none, as in
+    /// bash.)
+    elements: Option<bool>,
+}
+
+impl OperandForms {
+    /// Takes note of one of the command's words, and what it expanded to.
+    fn note_word(
+        &mut self,
+        shell: &Shell<impl extensions::ShellExtensions>,
+        word: &str,
+        fields: &[String],
+    ) {
+        if self.assignments.is_some() && self.elements.is_some() {
+            return;
+        }
+        let role = fields
+            .first()
+            .and_then(|name| shell.builtins().get(name.as_str()))
+            .filter(|registration| registration.is_enabled())
+            .map(builtins::Registration::declaration_role)
+            .unwrap_or_default();
+
+        if !fields.is_empty() {
+            self.assignments
+                .get_or_insert(role == builtins::DeclarationRole::Utility);
+        }
+        let is_plain = matches!(fields, [field] if field == word);
+        if !is_plain || word != "command" {
+            self.elements
+                .get_or_insert(is_plain && role == builtins::DeclarationRole::Elements);
+        }
+    }
+
+    /// Decides what's open: there's an argument now that names no builtin.
+    fn close(&mut self) {
+        self.assignments.get_or_insert(false);
+        self.elements.get_or_insert(false);
+    }
+}
+
+/// Expands a word of a command, with splitting enabled, yielding the arguments it expands to.
+///
+/// # Arguments
+///
+/// * `word` - The word, as it was written.
+/// * `forms` - What the words before it decided. This takes note of the word.
+async fn expand_argument(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word: &str,
+    forms: &mut OperandForms,
+) -> Result<Vec<CommandArg>, error::Error> {
+    let array_name = (forms.elements == Some(true))
+        .then(|| array_name_in_element(shell, word))
+        .flatten();
+    let fields = expansion::full_expand_and_split_word(shell, params, word).await?;
+    forms.note_word(shell, word, &fields);
+
+    // It isn't an element any more if it was split, or matched a file.
+    if let (Some(name), [field]) = (array_name, fields.as_slice())
+        && let Some(subscript) = field
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('['))
+            .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return Ok(vec![CommandArg::Element {
+            name: name.to_owned(),
+            subscript: subscript.to_owned(),
+        }]);
+    }
+    Ok(fields.into_iter().map(CommandArg::String).collect())
+}
+
+/// Returns the name if a word that isn't expanded yet is a name and a subscript, as in `a[$i]`.
+fn array_name_in_element<'a>(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    word: &'a str,
+) -> Option<&'a str> {
+    let (name, _) = word.strip_suffix(']')?.split_once('[')?;
+    // What can be assigned to is one.
+    let assignment = std::format!("{word}=");
+    let assignment =
+        brush_parser::word::parse_scalar_assignment(&assignment, &shell.parser_options()).ok()?;
+    let is_element = !assignment.append
+        && matches!(&assignment.name, ast::AssignmentName::ArrayElementName(n, _) if n == name);
+    is_element.then_some(name)
 }
 
 /// Expands an assignment that's an operand of a declaration utility (e.g. `declare a[$i]=$x`), from

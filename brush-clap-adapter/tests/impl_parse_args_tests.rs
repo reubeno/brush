@@ -41,6 +41,7 @@ fn describe(args: &[CommandArg]) -> Vec<String> {
         .map(|arg| match arg {
             CommandArg::String(s) => s.clone(),
             CommandArg::Assignment(a) => format!("{a} (assignment)"),
+            CommandArg::Element { .. } => format!("{arg} (element)"),
         })
         .collect()
 }

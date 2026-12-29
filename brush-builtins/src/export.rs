@@ -4,7 +4,12 @@ use crate::declare::{DeclareError, DeclareVerb, Request};
 
 /// Add or update exported shell variables.
 #[derive(winnow_args::Args)]
-#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
+#[arg(
+    usage = "export [OPTIONS] [DECLARATIONS]...",
+    disable_help_short,
+    disable_version_flag,
+    disable_help_subcommand
+)]
 pub(crate) struct ExportCommand {
     /// Use indexed arrays for assignments, and display only those.
     #[arg(short = 'a')]

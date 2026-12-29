@@ -43,22 +43,29 @@ pub struct ContentOptions {
     pub colorized: bool,
 }
 
-/// A builtin's role in declarations: whether its assignment-shaped operands
-/// are declarations.
+/// A builtin's role in declarations: which of its operands name variables in a
+/// form of their own, and don't arrive as mere text.
 ///
-/// The shell reads this *before* expanding a command's arguments, because it
-/// changes how assignment-shaped words expand: for a declaration utility, a
-/// word like `x=$v` expands as an assignment (no field splitting or globbing)
-/// and arrives as [`CommandArg::Assignment`].
+/// The shell reads this *before* expanding a command's arguments, since only
+/// then it's known how they were written. Why it's done this way is explained in
+/// [How builtins receive their operands][design].
+///
+/// [design]: https://github.com/reubeno/brush/blob/main/docs/explanation/design/builtin-operands.md
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DeclarationRole {
-    /// None: assignment-shaped words are ordinary words.
+    /// None: all operands are text, a [`CommandArg::String`].
     #[default]
     None,
     /// A declaration utility (`declare`, `export`, `local`, `readonly`,
-    /// `typeset`).
+    /// `typeset`). A word like `x=$v` expands as an assignment (no field
+    /// splitting or globbing) and arrives as [`CommandArg::Assignment`].
     Utility,
+    /// One that takes elements of arrays, as `unset` does. A word like `a[$i]`
+    /// expands as any other, but arrives as [`CommandArg::Element`], if the
+    /// command names the builtin plainly (`unset` or `command unset`, but not
+    /// `"unset"` or `$cmd`).
+    Elements,
 }
 
 /// The common shape of a builtin: a type that is its own parsed arguments.

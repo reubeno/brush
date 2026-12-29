@@ -49,14 +49,15 @@ impl Operand {
     pub(super) fn parse(arg: &CommandArg, options: &ParserOptions) -> Option<Self> {
         let assignment = match arg {
             CommandArg::Assignment(assignment) => assignment.clone(),
-            CommandArg::String(text) => {
+            CommandArg::String(_) | CommandArg::Element { .. } => {
+                let text = arg.to_string();
                 let assignment = text
                     .contains('=')
-                    .then(|| word::parse_scalar_assignment(text, options).ok())
+                    .then(|| word::parse_scalar_assignment(&text, options).ok())
                     .flatten();
                 match assignment {
                     Some(assignment) => assignment,
-                    None => return Self::parse_without_value(text.clone()),
+                    None => return Self::parse_without_value(text),
                 }
             }
         };

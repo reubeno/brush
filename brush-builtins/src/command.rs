@@ -1,14 +1,19 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use brush_core::{ExecutionResult, builtins, commands, sys};
+use brush_core::{CommandArg, ExecutionResult, builtins, commands, sys};
 
 use crate::lookup::{self, Resolved};
 use crate::write_alias_definition;
 
 /// Directly invokes an external command, without going through typical search order.
 #[derive(Default, winnow_args::Args)]
-#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
+#[arg(
+    usage = "command [OPTIONS] [COMMAND_AND_ARGS]...",
+    disable_help_short,
+    disable_version_flag,
+    disable_help_subcommand
+)]
 pub(crate) struct CommandCommand {
     /// Use default PATH value.
     #[arg(short = 'p')]
@@ -23,17 +28,18 @@ pub(crate) struct CommandCommand {
     pub(crate) print_description: bool,
 
     /// Command and arguments.
-    #[arg(positional, double_dash = "automatic")]
-    pub(crate) command_and_args: Vec<String>,
+    // N.B. This is skipped by winnow-args, but filled in by `impl_parse_args!`.
+    #[arg(skip)]
+    pub(crate) command_and_args: Vec<CommandArg>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(CommandCommand);
+brush_winnow_args_adapter::impl_parse_args!(
+    CommandCommand,
+    operands = command_and_args,
+    role = None
+);
 
 impl CommandCommand {
-    fn command_word(&self) -> Option<&str> {
-        self.command_and_args.first().map(|s| s.as_str())
-    }
-
     fn path_dirs(&self) -> Option<Vec<PathBuf>> {
         self.use_default_path
             .then(sys::fs::get_default_standard_utils_paths)
@@ -56,6 +62,7 @@ impl CommandCommand {
 
         let mut any_found = false;
         for name in &self.command_and_args {
+            let name = &name.to_string();
             let Some(mut found) = lookup::resolve(context.shell, name, &options)
                 .into_iter()
                 .next()
@@ -108,24 +115,21 @@ impl CommandCommand {
     }
 
     async fn execute_command(
-        &self,
+        self,
         mut context: brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
-        command_name: &str,
+        command_name: String,
     ) -> Result<ExecutionResult, brush_core::Error> {
-        command_name.clone_into(&mut context.command_name);
-        let command_and_args = self
-            .command_and_args
-            .iter()
-            .map(brush_core::CommandArg::from);
+        context.command_name = command_name;
+        let path_dirs = self.path_dirs();
 
         let mut cmd = commands::SimpleCommand::new(
             commands::ShellForCommand::ParentShell(context.shell),
             context.params,
             context.command_name,
-            command_and_args,
+            self.command_and_args,
         );
         cmd.use_functions = false;
-        cmd.path_dirs = self.path_dirs();
+        cmd.path_dirs = path_dirs;
 
         let spawn_result = cmd.execute().await?;
         let wait_result = spawn_result.wait().await?;
@@ -146,7 +150,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CommandCommand {
         }
 
         // Silently exit if no command was provided.
-        let Some(command_name) = self.command_word() else {
+        let Some(command_name) = self.command_and_args.first().map(CommandArg::to_string) else {
             return Ok(ExecutionResult::success());
         };
 

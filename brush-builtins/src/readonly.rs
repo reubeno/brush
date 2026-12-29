@@ -4,7 +4,12 @@ use crate::declare::{DeclareError, DeclareVerb, Request};
 
 /// Mark shell variables as read-only, or display those that are.
 #[derive(winnow_args::Args)]
-#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
+#[arg(
+    usage = "readonly [OPTIONS] [DECLARATIONS]...",
+    disable_help_short,
+    disable_version_flag,
+    disable_help_subcommand
+)]
 pub(crate) struct ReadonlyCommand {
     /// Use indexed arrays for assignments, and display only those.
     #[arg(short = 'a')]

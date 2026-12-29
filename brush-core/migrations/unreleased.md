@@ -12,6 +12,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
 | [Failed assignments](#failed-assignments-in-arithmetic-say-why) | Consumers that match on arithmetic errors, or compare the text of errors |
 | [Functions](#functions-can-be-readonly) | Embedders that define or remove functions |
+| [Arguments](#arguments-can-be-elements-of-arrays) | Code that matches on `CommandArg` |
 
 ### Variables are assigned through the shell
 
@@ -221,3 +222,37 @@ to the functions without a check, so code that uses it has to look at
 `Registration::is_readonly` itself.
 
 To verify, mark a function readonly, and then define it again and remove it.
+
+### Arguments can be elements of arrays
+
+`brush_core::CommandArg` has a new variant, `Element`, for an operand that was written
+as an element of an array, such as `a[$i]`. Only a builtin whose `DECLARATION_ROLE` is
+the new `DeclarationRole::Elements` gets one, so what other builtins receive hasn't
+changed. Code that matches on `CommandArg` exhaustively needs another arm.
+[How builtins receive their operands](https://github.com/reubeno/brush/blob/main/docs/explanation/design/builtin-operands.md)
+explains the design.
+
+Before:
+
+```rust,ignore
+match arg {
+    CommandArg::String(text) => text,
+    CommandArg::Assignment(assignment) => assignment.to_string(),
+}
+```
+
+After, if the difference doesn't matter:
+
+```rust
+use brush_core::CommandArg;
+
+# fn text(arg: CommandArg) -> String {
+match arg {
+    CommandArg::Assignment(assignment) => assignment.to_string(),
+    CommandArg::String(_) | CommandArg::Element { .. } => arg.into(),
+}
+# }
+```
+
+To verify, build the crate. For a builtin that takes the new role, run it with `a[1]` and
+with `"a[1]"` as an operand.

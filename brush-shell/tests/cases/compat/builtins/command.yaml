@@ -476,3 +476,9 @@ cases:
       command cd --help >/dev/null 2>&1; echo "rc=$?"
       [[ "$(command cd --help; echo .)" == "$(help cd; echo .)" ]] && echo "same as help cd"
 
+  - name: "The operands of a disabled declaration builtin aren't assignments"
+    stdin: |
+      enable -n declare
+      declare() { printf '<%s>' "$@"; echo; }
+      v='a b'
+      declare x=$v

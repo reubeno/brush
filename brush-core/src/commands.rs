@@ -114,6 +114,17 @@ pub enum CommandArg {
     /// An assignment/declaration; typically treated as a string, but will
     /// be specially handled by a limited set of built-in commands.
     Assignment(ast::Assignment),
+    /// An operand that was written as an element of an array, such as `a[$i]`,
+    /// and its subscript has already been expanded. In text that only looks like
+    /// that (from `"a[$i]"` or `$v`), it may still have to be. Only a builtin
+    /// with [`DeclarationRole::Elements`](builtins::DeclarationRole::Elements)
+    /// gets these.
+    Element {
+        /// The name of the array.
+        name: String,
+        /// The subscript, expanded but not evaluated.
+        subscript: String,
+    },
 }
 
 impl Display for CommandArg {
@@ -121,6 +132,7 @@ impl Display for CommandArg {
         match self {
             Self::String(s) => f.write_str(s),
             Self::Assignment(a) => write!(f, "{a}"),
+            Self::Element { name, subscript } => write!(f, "{name}[{subscript}]"),
         }
     }
 }
@@ -150,7 +162,7 @@ impl From<CommandArg> for String {
     fn from(value: CommandArg) -> Self {
         match value {
             CommandArg::String(s) => s,
-            CommandArg::Assignment(a) => a.to_string(),
+            CommandArg::Assignment(_) | CommandArg::Element { .. } => value.to_string(),
         }
     }
 }
@@ -159,13 +171,19 @@ impl CommandArg {
     const fn to_string_len_hint(&self) -> usize {
         match self {
             Self::String(s) => s.len(),
-            Self::Assignment(_) => 0,
+            Self::Assignment(_) | Self::Element { .. } => 0,
         }
     }
 
     pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
         match self {
             Self::String(s) => escape::quote_if_needed(s, escape::QuoteMode::SingleQuote),
+            Self::Element { .. } => {
+                let text = self.to_string();
+                escape::quote_if_needed(&text, escape::QuoteMode::SingleQuote)
+                    .into_owned()
+                    .into()
+            }
             Self::Assignment(a) => {
                 let mut s = a.name.to_string();
                 let op = if a.append { "+=" } else { "=" };

@@ -48,19 +48,19 @@ pub fn parse_with_double_dash<T: Args>(
     Ok((parse_words(name, &words)?, trailing))
 }
 
-/// Parses a declaration utility's arguments: its options, and the rest as
-/// declarations, which it returns as they arrived.
+/// Parses a builtin's options, and returns the rest of its arguments, the
+/// operands, as they arrived.
 ///
 /// The options are the words that start with `-` (or `+`, for a builtin
 /// that takes `+` options), and aren't only that, up to the first word that
 /// doesn't or to `--`, which is dropped. To any other builtin (`export`) a
 /// `+x` word is an operand, which it rejects as an invalid name, as a shell
-/// does. No declaration utility's option takes its value as a separate word.
+/// does. No option may take its value as a separate word.
 ///
 /// # Errors
 ///
 /// Returns the same errors as [`parse`], for the options.
-pub fn parse_declarations<T: Args>(
+pub fn parse_options<T: Args>(
     invocation: Invocation<'_>,
 ) -> Result<(T, Vec<CommandArg>), UsageError> {
     let name = invocation.name();
@@ -73,16 +73,16 @@ pub fn parse_declarations<T: Args>(
                 s == "--"
                     || !(s.len() > 1 && (s.starts_with('-') || (takes_plus && s.starts_with('+'))))
             }
-            CommandArg::Assignment(_) => true,
+            CommandArg::Assignment(_) | CommandArg::Element { .. } => true,
         })
         .unwrap_or(args.len());
 
-    let mut declarations = args.split_off(end);
-    if matches!(declarations.first(), Some(CommandArg::String(s)) if s == "--") {
-        declarations.remove(0);
+    let mut operands = args.split_off(end);
+    if matches!(operands.first(), Some(CommandArg::String(s)) if s == "--") {
+        operands.remove(0);
     }
 
-    Ok((parse_words(name, &into_words(args))?, declarations))
+    Ok((parse_words(name, &into_words(args))?, operands))
 }
 
 /// Flattens arguments into words. Assignments render as `name=value`.
@@ -172,7 +172,8 @@ pub fn content<T: Args>(
 
 /// A one-line synopsis: `name [-ab] [-c value] [arg ...]`, from the help data
 /// the derive emits: short and `+` options; long options and hidden flags
-/// are left out.
+/// are left out. Operands that the derive skips are taken from the `usage`
+/// attribute, if that ends with `[NAME]...`.
 fn synopsis<T: Args>(name: &str) -> String {
     let command: &help::Command = T::HELP;
     let mut out = String::from(name);
@@ -219,6 +220,13 @@ fn synopsis<T: Args>(name: &str) -> String {
             let _ = write!(out, " [{value}{dots}]");
         }
     }
+    let skipped = command
+        .usage
+        .rsplit_once(" [")
+        .and_then(|(_, last)| last.strip_suffix("]..."));
+    if let Some(operands) = skipped {
+        let _ = write!(out, " [{} ...]", operands.to_lowercase());
+    }
     out
 }
 
@@ -257,6 +265,25 @@ mod tests {
     }
 
     crate::impl_parse_args!(ExportLike, declarations = declarations);
+
+    /// Unset-shaped: operands can be elements of arrays.
+    #[derive(Debug, winnow_args::Args)]
+    #[arg(
+        usage = "unset [OPTIONS] [NAMES]...",
+        disable_help_flag,
+        disable_version_flag
+    )]
+    struct UnsetLike {
+        /// The names are functions.
+        #[arg(short = 'f')]
+        functions: bool,
+
+        /// Operands, filled by the adapter.
+        #[arg(skip)]
+        operands: Vec<CommandArg>,
+    }
+
+    crate::impl_parse_args!(UnsetLike, operands = operands, role = Elements);
 
     /// Set-shaped: `+x` disables what `-x` enables, including in a cluster.
     #[derive(Debug, winnow_args::Args)]
@@ -337,6 +364,28 @@ mod tests {
         assert!(parsed.unexport);
         assert_eq!(ExportLike::DECLARATION_ROLE, DeclarationRole::Utility);
         assert_eq!(words(parsed.declarations), ["FOO", "-p"]);
+    }
+
+    #[test]
+    fn operands_are_kept_as_they_arrived() {
+        let element = CommandArg::Element {
+            name: "a".into(),
+            subscript: "1".into(),
+        };
+        let args = ["-f".into(), element, "-f".into()];
+        let parsed = <UnsetLike as ParseArgs>::parse(Invocation::new("unset", args)).unwrap();
+        assert!(parsed.functions);
+        assert_eq!(UnsetLike::DECLARATION_ROLE, DeclarationRole::Elements);
+        assert!(matches!(
+            parsed.operands.as_slice(),
+            [CommandArg::Element { .. }, CommandArg::String(_)]
+        ));
+    }
+
+    #[test]
+    fn the_synopsis_has_skipped_operands() {
+        assert_eq!(synopsis::<UnsetLike>("unset"), "unset [-f] [names ...]");
+        assert_eq!(synopsis::<ExportLike>("export"), "export [-n]");
     }
 
     #[test]

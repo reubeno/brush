@@ -47,9 +47,8 @@ impl<'a> Invocation<'a> {
     }
 
     /// Returns the arguments following the name, as expanded. Each is a
-    /// [`CommandArg::String`] unless the builtin is a declaration utility (see
-    /// [`DeclarationRole`]), whose assignment-shaped arguments arrive as
-    /// [`CommandArg::Assignment`].
+    /// [`CommandArg::String`] unless the builtin's [`DeclarationRole`] asks for
+    /// another form.
     pub fn args(&self) -> &[CommandArg] {
         &self.args
     }

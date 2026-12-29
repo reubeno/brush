@@ -5,10 +5,9 @@
 //! [`impl_parse_args`]; the macro implements
 //! [`brush_core::builtins::ParseArgs`], its parsing and its help. That macro,
 //! and [`to_usage_error`] for a builtin that parses by hand, are this crate's
-//! API. Its forms
-//! are a subset of `brush_clap_adapter::impl_parse_args!`'s: `+x` options are
-//! winnow-args' own (`#[arg(plus_options)]`), so they need no form of their
-//! own.
+//! API. Its forms are those of `brush_clap_adapter::impl_parse_args!`, except
+//! that `+x` options are winnow-args' own (`#[arg(plus_options)]`), so they
+//! need none, and that only this one has `operands = field, role = Role`.
 //!
 //! The words are parsed where they lie, borrowed rather than copied. Errors
 //! are winnow-args' own (`name: error: …`), followed by the usage line.
@@ -24,7 +23,7 @@ pub mod __private {
     // Lets the macros name brush-core items from any calling crate.
     pub use brush_core;
 
-    pub use crate::adapter::{content, parse, parse_declarations, parse_with_double_dash};
+    pub use crate::adapter::{content, parse, parse_options, parse_with_double_dash};
 }
 
 /// Declares that a builtin uses winnow-args: implements
@@ -38,6 +37,7 @@ pub mod __private {
 /// | `impl_parse_args!(Type)` | Every argument is flattened to a word and parsed. |
 /// | `impl_parse_args!(Type, keep_double_dash = field)` | The first `--` and every word after it are appended to `field` (a `Vec<String>`) verbatim. |
 /// | `impl_parse_args!(Type, declarations = field)` | A declaration utility: the options up to the first operand or `--` are parsed, and the operands are kept in `field` (a `Vec<CommandArg>`, marked `#[arg(skip)]`) as they arrived. |
+/// | `impl_parse_args!(Type, operands = field, role = Role)` | The same for a builtin with another [`DeclarationRole`](brush_core::builtins::DeclarationRole): `Elements`, or `None` if it only passes the operands on. |
 /// | `impl_parse_args!(Type, parse = parser)` | `parser` (a function or closure from an [`Invocation`](brush_core::builtins::Invocation) to `Result<Type, UsageError>`) parses the arguments by hand; only the help comes from winnow-args. |
 ///
 /// # Examples
@@ -71,9 +71,13 @@ macro_rules! impl_parse_args {
     };
 
     ($t:ty, declarations = $field:ident $(,)?) => {
-        $crate::__impl_parse_args!($t, role = Utility, invocation => {
-            let (mut this, declarations) = $crate::__private::parse_declarations::<Self>(invocation)?;
-            this.$field = declarations;
+        $crate::impl_parse_args!($t, operands = $field, role = Utility);
+    };
+
+    ($t:ty, operands = $field:ident, role = $role:ident $(,)?) => {
+        $crate::__impl_parse_args!($t, role = $role, invocation => {
+            let (mut this, operands) = $crate::__private::parse_options::<Self>(invocation)?;
+            this.$field = operands;
             ::std::result::Result::Ok(this)
         });
     };

@@ -56,7 +56,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             }
 
             let cmd_cmd = crate::command::CommandCommand {
-                command_and_args: self.args.clone(),
+                command_and_args: self.args.into_iter().map(Into::into).collect(),
                 ..Default::default()
             };
 
