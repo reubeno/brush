@@ -149,7 +149,6 @@ cases:
       hash | scrub; echo "rc=${PIPESTATUS[0]}"
 
   - name: "Assigning PATH empties the table"
-    known_failure: true # TODO(hash): assigning PATH doesn't empty the table, so a command keeps being run from a directory no longer in PATH
     ignore_stderr: true # How shells word what's not found differs
     test_files:
       - path: "x/prog"
@@ -163,6 +162,84 @@ cases:
       prog
       PATH="${PWD}/y"
       prog; echo "status: $?"
+
+  - name: "Command is searched for again when a directory is put before the others in PATH"
+    test_files:
+      - path: "x/prog"
+        executable: true
+        contents: |
+          #!/bin/sh
+          echo "prog in x"
+      - path: "y/prog"
+        executable: true
+        contents: |
+          #!/bin/sh
+          echo "prog in y"
+    stdin: |
+      PATH="${PWD}/x:${PATH}"
+      prog
+      PATH="${PWD}/y:${PATH}"
+      prog
+
+  - name: "Command is searched for again with a PATH for one command, and after it"
+    test_files:
+      - path: "x/prog"
+        executable: true
+        contents: |
+          #!/bin/sh
+          echo "prog in x"
+      - path: "y/prog"
+        executable: true
+        contents: |
+          #!/bin/sh
+          echo "prog in y"
+    stdin: |
+      PATH="${PWD}/x:${PATH}"
+      prog
+      PATH="${PWD}/y:${PATH}" prog
+      prog
+
+  - name: "Command is searched for again with a local PATH, and after it"
+    test_files:
+      - path: "x/prog"
+        executable: true
+        contents: |
+          #!/bin/sh
+          echo "prog in x"
+      - path: "y/prog"
+        executable: true
+        contents: |
+          #!/bin/sh
+          echo "prog in y"
+    stdin: |
+      PATH="${PWD}/x:${PATH}"
+      f() { local PATH="${PWD}/y:${PATH}"; prog; }
+      prog
+      f
+      prog
+
+  - name: "Table is reported as empty after PATH changes"
+    ignore_stderr: true # How shells word what's not found differs
+    stdin: |
+      hash -p /some/path sc1
+      hash -t sc1; echo "status: $?"
+      PATH="${PATH}:/some/dir"
+      hash -t sc1; echo "status: $?"
+      type sc1; echo "status: $?"
+
+  - name: "Path hashed after PATH changes is kept"
+    stdin: |
+      PATH="${PATH}:/some/dir"
+      hash -p /some/path sc1
+      hash -t sc1; echo "status: $?"
+
+  - name: "Assigning PATH the value it has empties the table"
+    known_failure: true # TODO(hash): the table is only emptied if the value of PATH changes
+    ignore_stderr: true # How shells word what's not found differs
+    stdin: |
+      hash -p /some/path sc1
+      PATH="${PATH}"
+      hash -t sc1; echo "status: $?"
 
   - name: "Hash a path starting with a dot"
     stdin: |

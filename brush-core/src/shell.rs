@@ -519,13 +519,25 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
         &mut self.last_pipeline_statuses
     }
 
-    /// Returns the shell's program location cache.
+    /// Returns the shell's program location cache, which is empty if `PATH` changed since the
+    /// cache was filled.
     pub fn program_location_cache(&self) -> &pathcache::PathCache {
-        &self.program_location_cache
+        static EMPTY: std::sync::LazyLock<pathcache::PathCache> =
+            std::sync::LazyLock::new(pathcache::PathCache::default);
+
+        let path_var = self.env.get_str("PATH", self);
+        if self.program_location_cache.is_for(path_var.as_deref()) {
+            &self.program_location_cache
+        } else {
+            &EMPTY
+        }
     }
 
-    /// Returns a mutable reference to the shell's program location cache.
+    /// Returns a mutable reference to the shell's program location cache. Clears it first if
+    /// `PATH` changed since it was filled.
     pub fn program_location_cache_mut(&mut self) -> &mut pathcache::PathCache {
+        let path_var = self.env.get_str("PATH", self).map(|path| path.into_owned());
+        self.program_location_cache.switch_to(path_var);
         &mut self.program_location_cache
     }
 
