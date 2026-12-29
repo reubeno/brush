@@ -208,14 +208,16 @@ impl TestCase {
     #[cfg(pty)]
     fn run_command_with_pty(&self, cmd: std::process::Command) -> Result<RunResult> {
         use crate::util::{make_expectrl_output_readable, read_expectrl_log};
-        use expectrl::{Expect, process::Termios as _};
+        use expectrl::Expect;
 
         let mut log = Vec::new();
         let writer = std::io::Cursor::new(&mut log);
 
         let start_time = std::time::Instant::now();
+        // expectrl leaves the terminal's echo off. Its `set_echo` could turn it on, but then waits,
+        // with no time limit, to see it on. If the shell turned it off in between, as it does to
+        // edit a line, that wait would never end.
         let mut p = expectrl::session::log(expectrl::Session::spawn(cmd)?, writer)?;
-        p.set_echo(true)?;
         if let Some(timeout) = self.timeout_in_seconds {
             p.set_expect_timeout(Some(std::time::Duration::from_secs(timeout)));
         }
