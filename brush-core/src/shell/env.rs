@@ -74,20 +74,37 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         value: ShellValueLiteral,
         options: AssignmentOptions,
     ) -> Result<(), error::Error> {
+        let result = match value {
+            ShellValueLiteral::Scalar(text) => self.assign_text(name, subscript, text, options),
+            ShellValueLiteral::Array(elements) => match subscript {
+                None => self.assign_array(name, elements, options),
+                Some(subscript) => {
+                    let err = error::Error::from(error::ErrorKind::AssigningListToArrayMember);
+                    return Err(err.for_variable(&std::format!("{name}[{subscript}]")));
+                }
+            },
+        };
+        result.map_err(|err| match (err.kind(), subscript) {
+            (error::ErrorKind::ArrayIndexOutOfRange(_), Some(subscript)) => {
+                err.for_variable(&std::format!("{name}[{subscript}]"))
+            }
+            _ => err.for_variable(name),
+        })
+    }
+
+    /// Assigns text to a variable or to an element of it; see [`Self::assign_env_var`].
+    fn assign_text(
+        &mut self,
+        name: &str,
+        subscript: Option<&str>,
+        value: String,
+        options: AssignmentOptions,
+    ) -> Result<(), error::Error> {
         let AssignmentOptions {
             append,
             lookup_policy,
             ignore_allexport,
         } = options;
-        let value = match value {
-            ShellValueLiteral::Scalar(value) => value,
-            ShellValueLiteral::Array(_) if subscript.is_some() => {
-                return Err(error::ErrorKind::AssigningListToArrayMember.into());
-            }
-            ShellValueLiteral::Array(elements) => {
-                return self.assign_array(name, elements, options);
-            }
-        };
 
         let is_associative = |var: &ShellVariable| var.value().is_associative_array();
         let key = match subscript {

@@ -10,6 +10,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 |---|---|
 | [Assignments](#variables-are-assigned-through-the-shell) | Builtins and embedders that assign to variables or to elements of arrays |
 | [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
+| [Failed assignments](#failed-assignments-in-arithmetic-say-why) | Consumers that match on arithmetic errors, or compare the text of errors |
 
 ### Variables are assigned through the shell
 
@@ -163,3 +164,32 @@ To find out what kind of array a value is, use `ShellValue::array_kind`.
 
 To verify, convert an unset variable, text, a readonly variable, and an array of the
 other kind.
+
+### Failed assignments in arithmetic say why
+
+`brush_core::arithmetic::EvalError::FailedToUpdateEnvironment` now carries the
+error from the assignment.
+
+Before:
+
+```rust,ignore
+matches!(err, EvalError::FailedToUpdateEnvironment)
+```
+
+After:
+
+```rust
+use brush_core::arithmetic::EvalError;
+
+# fn is_failed_assignment(err: &EvalError) -> bool {
+matches!(err, EvalError::FailedToUpdateEnvironment(_))
+# }
+```
+
+What the compiler can't show: an error from assigning to a variable now names the
+variable when it's displayed, as in `r: readonly variable`. The messages of
+`ErrorKind::ReadonlyVariable`, `ErrorKind::ConvertingAssociativeArrayToIndexedArray`
+and `ErrorKind::ConvertingIndexedArrayToAssociativeArray` changed too. Match on
+`Error::kind` rather than on the text.
+
+To verify, assign to a readonly variable in arithmetic.

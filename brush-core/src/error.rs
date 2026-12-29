@@ -7,15 +7,22 @@ use crate::{Shell, ShellFd, extensions, results, sys};
 /// Unified error type for this crate. Contains just a kind for now,
 /// but will be extended later with additional context.
 #[derive(thiserror::Error, Debug)]
-#[error("{kind}")]
+#[error("{}{kind}", variable_prefix(.variable.as_deref()))]
 pub struct Error {
     /// The kind of error.
     #[source]
     kind: Box<ErrorKind>,
 
+    /// The variable or element that the error is about, if it's known and `kind` doesn't name it.
+    variable: Option<Box<str>>,
+
     /// Whether or not the error should be considered a "fatal" error that would
     /// result in abnormal exit of a non-interactive shell.
     fatal: bool,
+}
+
+fn variable_prefix(variable: Option<&str>) -> String {
+    variable.map_or_else(String::new, |variable| std::format!("{variable}: "))
 }
 
 /// Monolithic error type for the shell
@@ -31,11 +38,11 @@ pub enum ErrorKind {
     AssigningListToArrayMember,
 
     /// An attempt was made to convert an associative array to an indexed array.
-    #[error("cannot convert associative array to indexed array")]
+    #[error("cannot convert associative to indexed array")]
     ConvertingAssociativeArrayToIndexedArray,
 
     /// An attempt was made to convert an indexed array to an associative array.
-    #[error("cannot convert indexed array to associative array")]
+    #[error("cannot convert indexed to associative array")]
     ConvertingIndexedArrayToAssociativeArray,
 
     /// An error occurred while sourcing the indicated script file.
@@ -161,7 +168,7 @@ pub enum ErrorKind {
     Utf8Error(#[from] std::str::Utf8Error),
 
     /// An attempt was made to modify a readonly variable.
-    #[error("cannot mutate readonly variable")]
+    #[error("readonly variable")]
     ReadonlyVariable,
 
     /// The indicated pattern is invalid.
@@ -405,6 +412,7 @@ where
     fn from(convertible_to_kind: T) -> Self {
         Self {
             kind: Box::new(convertible_to_kind.into()),
+            variable: None,
             fatal: false,
         }
     }
@@ -421,6 +429,24 @@ impl Error {
     /// Returns whether or not this error is fatal.
     pub const fn is_fatal(&self) -> bool {
         self.fatal
+    }
+
+    /// Names the variable the error is about, so that it's displayed as `name: message`. Has no
+    /// effect if the error names one already.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The variable, or an element of one (`name[subscript]`).
+    #[must_use]
+    pub(crate) fn for_variable(mut self, name: &str) -> Self {
+        let names_one = matches!(
+            *self.kind,
+            ErrorKind::BuiltinError(..) | ErrorKind::EvalError(_)
+        );
+        if self.variable.is_none() && !names_one {
+            self.variable = Some(name.into());
+        }
+        self
     }
 
     /// Returns a reference to the error kind.
@@ -480,4 +506,16 @@ impl Error {
 /// * `msg` - The message to include in the error
 pub fn unimp<T>(msg: &'static str) -> Result<T, Error> {
     Err(ErrorKind::Unimplemented(msg).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_names_variable_once() {
+        let err = Error::from(ErrorKind::ReadonlyVariable).for_variable("a");
+        assert_eq!(err.to_string(), "a: readonly variable");
+        assert_eq!(err.for_variable("b").to_string(), "a: readonly variable");
+    }
 }
