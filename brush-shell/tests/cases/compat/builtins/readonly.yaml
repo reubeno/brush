@@ -86,7 +86,6 @@ cases:
     # brush routes `readonly -f` through the same display path as `declare -f`, so it prints the
     # function's definition and never makes it readonly. A shell prints nothing, rejects a later
     # redefinition, and reports a missing name as "readonly: NAME: not a function".
-    known_failure: true
     ignore_stderr: true
     stdin: |
       g() { echo original; }
@@ -228,7 +227,6 @@ cases:
       declare -p a m
 
   - name: "A readonly function can't be unset"
-    known_failure: true # TODO(readonly): readonly -f doesn't mark the function
     ignore_stderr: true # error wording differs
     stdin: |
       f() { echo f; }
@@ -238,7 +236,6 @@ cases:
       f
 
   - name: "A function's readonly attribute can't be removed"
-    known_failure: true # TODO(readonly): readonly -f doesn't mark the function
     ignore_stderr: true # error wording differs
     stdin: |
       f() { echo f; }
@@ -247,7 +244,6 @@ cases:
       declare -pF f
 
   - name: "readonly -f without names displays the readonly functions"
-    known_failure: true # TODO(readonly): readonly -f doesn't mark the function
     stdin: |
       f() { echo f; }
       g() { echo g; }
@@ -279,3 +275,25 @@ cases:
     stdin: |
       readonly -a 'a=(1 2)'
       declare -p a
+
+  - name: "A readonly function can't be redefined"
+    ignore_stderr: true
+    stdin: |
+      f() { echo old; }
+      readonly -f f
+      f() { echo new; }; echo "status: $?"
+      f
+      unset f; echo "status: $?"
+      f
+
+  - name: "readonly -f of a missing function fails"
+    stdin: |
+      readonly -f nosuch 2>/dev/null; echo "status: $?"
+      declare -fr nosuch; echo "status: $?"
+
+  - name: "Functions aren't listed by an attribute of variables"
+    stdin: |
+      f() { :; }
+      readonly -f f
+      readonly -af
+      declare -if

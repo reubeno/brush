@@ -22,31 +22,31 @@ impl Request {
         let name = operand.to_string();
 
         if self.functions {
-            // As in bash, only the status tells that there's no such function.
-            let Some(function) = context.shell.funcs().get(&name) else {
-                return Ok(false);
-            };
-            if !self.function_names_only {
-                writeln!(context.stdout(), "{}", function.definition())?;
-            } else if self.print {
-                writeln!(context.stdout(), "declare -f {name}")?;
-            } else {
-                writeln!(context.stdout(), "{name}")?;
+            if let Some(function) = context.shell.funcs().get(&name) {
+                if self.function_names_only && !self.print {
+                    writeln!(context.stdout(), "{name}")?;
+                } else {
+                    self.display_function(context, &name, function, self.print)?;
+                }
+                return Ok(true);
             }
-            return Ok(true);
+        } else {
+            let lookup = self.listing_lookup();
+            if let Some(variable) = context.shell.env().get_using_policy(&name, lookup) {
+                Displayed::new(context, variable).display(context, &name)?;
+                return Ok(true);
+            }
         }
 
-        let lookup = self.listing_lookup();
-        let Some(variable) = context.shell.env().get_using_policy(&name, lookup) else {
+        // As in bash, without `-p` only the status tells.
+        if self.print {
             writeln!(
                 context.stderr(),
                 "{}: {name}: not found",
                 context.command_name
             )?;
-            return Ok(false);
-        };
-        Displayed::new(context, variable).display(context, &name)?;
-        Ok(true)
+        }
+        Ok(false)
     }
 
     /// Lists what's selected when there are no operands.
@@ -174,7 +174,7 @@ impl Request {
     }
 
     /// Lists the functions that the options select: with an attribute option, only those that have
-    /// the attribute, each followed by its attributes. No function has those of a variable.
+    /// the attribute, each followed by its attributes.
     fn display_functions(
         &self,
         context: &ExecutionContext<'_, impl ShellExtensions>,
@@ -194,15 +194,18 @@ impl Request {
             return Ok(());
         }
 
-        let options: [(bool, Selector<functions::Registration>); 2] = [
+        let options: [(bool, Selector<functions::Registration>); 3] = [
             (
                 changes.exported == Some(true) || matches!(self.verb, DeclareVerb::Export),
                 functions::Registration::is_exported,
             ),
             (
-                // No function has these.
-                changes.readonly == Some(true) || changes.traced == Some(true),
-                |_| false,
+                changes.readonly == Some(true),
+                functions::Registration::is_readonly,
+            ),
+            (
+                changes.traced == Some(true),
+                functions::Registration::is_trace_enabled,
             ),
         ];
         let selectors: Vec<_> = options
@@ -217,13 +220,34 @@ impl Request {
             .filter(|(_, function)| is_selected(*function, &selectors))
             .sorted_by_key(|(name, _)| *name);
         for (name, function) in functions {
-            if !self.function_names_only {
-                writeln!(context.stdout(), "{}", function.definition())?;
-            }
-            if self.function_names_only || !selectors.is_empty() {
-                let exported = if function.is_exported() { "x" } else { "" };
-                writeln!(context.stdout(), "declare -f{exported} {name}")?;
-            }
+            self.display_function(context, name, function, self.functions)?;
+        }
+        Ok(())
+    }
+
+    /// Displays a function: its definition unless only names are asked for, and a declaration, which
+    /// follows a definition only `with_attributes` and if there are any.
+    fn display_function(
+        &self,
+        context: &ExecutionContext<'_, impl ShellExtensions>,
+        name: &str,
+        function: &functions::Registration,
+        with_attributes: bool,
+    ) -> Result<(), Error> {
+        if !self.function_names_only {
+            writeln!(context.stdout(), "{}", function.definition())?;
+        }
+
+        let flags: String = [
+            (function.is_readonly(), 'r'),
+            (function.is_trace_enabled(), 't'),
+            (function.is_exported(), 'x'),
+        ]
+        .into_iter()
+        .filter_map(|(is_set, flag)| is_set.then_some(flag))
+        .collect();
+        if self.function_names_only || (with_attributes && !flags.is_empty()) {
+            writeln!(context.stdout(), "declare -f{flags} {name}")?;
         }
         Ok(())
     }

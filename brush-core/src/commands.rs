@@ -814,6 +814,13 @@ pub(crate) async fn invoke_shell_function(
             .shell
             .enter_function(context.command_name.as_str(), &function, positional_args)?;
 
+    // The `DEBUG` trap also runs before the body, if the function inherits it.
+    if shell.traps().handles(traps::TrapSignal::Debug) {
+        let _ = shell
+            .invoke_trap_handler(traps::TrapSignal::Debug, &context.params)
+            .await?;
+    }
+
     // A function executes within the current shell process and shares its caller's open files,
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function

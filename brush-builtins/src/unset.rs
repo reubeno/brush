@@ -65,7 +65,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
         let unspecified = self.name_interpretation.unspecified();
         let mut failure = None;
 
-        #[expect(clippy::needless_continue)]
         for name in &self.names {
             if unspecified || self.name_interpretation.shell_variables {
                 // Try to parse the name as a parameter. If we can't, don't bail; it may not be a
@@ -104,10 +103,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
                 }
             }
 
-            // TODO(unset): Deal with readonly functions
             if unspecified || self.name_interpretation.shell_functions {
-                if context.shell.undefine_func(name) {
-                    continue;
+                if let Err(e) = context.shell.undefine_func(name) {
+                    failure.get_or_insert(e);
                 }
             }
         }

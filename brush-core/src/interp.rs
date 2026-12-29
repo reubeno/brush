@@ -1147,7 +1147,7 @@ impl Execute for ast::FunctionDefinition {
     async fn execute(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
-        _params: &ExecutionParameters,
+        params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let func_name = self.fname.value.clone();
 
@@ -1174,9 +1174,13 @@ impl Execute for ast::FunctionDefinition {
             .map_or_else(crate::SourceInfo::default, |frame| {
                 frame.adjusted_source_info()
             });
-        shell.define_func(func_name, self.clone(), &source_info);
-
-        let result = ExecutionResult::success();
+        let result = match shell.define_func(func_name, self.clone(), &source_info) {
+            Ok(()) => ExecutionResult::success(),
+            Err(err) => {
+                let _ = shell.display_error(&mut params.stderr(shell), &err);
+                ExecutionResult::general_error()
+            }
+        };
         shell.set_last_exit_status(result.exit_code.into());
 
         Ok(result)

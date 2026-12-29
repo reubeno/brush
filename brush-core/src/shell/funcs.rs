@@ -17,17 +17,30 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     }
 
     /// Tries to undefine a function in the shell's environment. Returns whether or
-    /// not a definition was removed.
+    /// not a definition was removed. It's an error if the function is readonly.
     ///
     /// # Arguments
     ///
     /// * `name` - The name of the function to undefine.
-    pub fn undefine_func(&mut self, name: &str) -> bool {
-        self.funcs.remove(name).is_some()
+    pub fn undefine_func(&mut self, name: &str) -> Result<bool, error::Error> {
+        self.check_func_is_writable(name)?;
+        Ok(self.funcs.remove(name).is_some())
+    }
+
+    fn check_func_is_writable(&self, name: &str) -> Result<(), error::Error> {
+        if self
+            .funcs
+            .get(name)
+            .is_some_and(functions::Registration::is_readonly)
+        {
+            return Err(error::ErrorKind::ReadonlyFunction(name.to_owned()).into());
+        }
+        Ok(())
     }
 
     /// Defines a function in the shell's environment. If a function already exists
-    /// with the given name, it is replaced with the new definition.
+    /// with the given name, it is replaced with the new definition, and keeps its
+    /// attributes. It's an error if that one is readonly.
     ///
     /// # Arguments
     ///
@@ -39,9 +52,15 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         name: impl Into<String>,
         definition: brush_parser::ast::FunctionDefinition,
         source_info: &crate::SourceInfo,
-    ) {
-        let reg = functions::Registration::new(definition, source_info);
-        self.funcs.update(name.into(), reg);
+    ) -> Result<(), error::Error> {
+        let name = name.into();
+        self.check_func_is_writable(&name)?;
+        let mut reg = functions::Registration::new(definition, source_info);
+        if let Some(previous) = self.funcs.get(&name) {
+            reg.inherit_attributes(previous);
+        }
+        self.funcs.update(name, reg);
+        Ok(())
     }
 
     /// Tries to return a mutable reference to the registration for a named function.
@@ -79,9 +98,7 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
             body: func_body,
         };
 
-        self.define_func(name, def, &crate::SourceInfo::default());
-
-        Ok(())
+        self.define_func(name, def, &crate::SourceInfo::default())
     }
 
     /// Invokes a function defined in this shell, returning its execution result.

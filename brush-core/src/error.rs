@@ -37,6 +37,10 @@ pub enum ErrorKind {
     #[error("cannot assign list to array member")]
     AssigningListToArrayMember,
 
+    /// A readonly function can't be replaced, removed or made writable.
+    #[error("{0}: readonly function")]
+    ReadonlyFunction(String),
+
     /// Text that's to be read as a list for an array isn't one.
     #[error("syntax error in array assignment: {0}")]
     InvalidArrayLiteral(String),
@@ -453,7 +457,10 @@ impl Error {
     pub(crate) fn for_variable(mut self, name: &str) -> Self {
         let names_one = matches!(
             *self.kind,
-            ErrorKind::BadArraySubscript(_) | ErrorKind::BuiltinError(..) | ErrorKind::EvalError(_)
+            ErrorKind::BadArraySubscript(_)
+                | ErrorKind::ReadonlyFunction(_)
+                | ErrorKind::BuiltinError(..)
+                | ErrorKind::EvalError(_)
         );
         if self.variable.is_none() && !names_one {
             self.variable = Some(name.into());

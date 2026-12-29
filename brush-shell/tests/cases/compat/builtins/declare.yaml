@@ -1358,7 +1358,6 @@ cases:
       declare -fx nosuchfn 2>&1; echo "rc=$?"
 
   - name: "declare -ft records the trace attribute"
-    known_failure: true # TODO(declare): brush accepts -t on functions but doesn't track it
     stdin: |
       f() { :; }
       declare -ft f
@@ -1688,6 +1687,19 @@ cases:
       g() { echo g; }
       declare -fx g
       declare -fx
+
+  - name: "Function definitions are listed with attributes"
+    stdin: |
+      f() { echo f; }
+      g() { echo g; }
+      declare -frx f
+      echo "-f f:"; declare -f f
+      echo "-f:"; declare -f
+      echo "-pf f g:"; declare -pf f g
+      echo "-F f:"; declare -F f
+      echo "-pF f:"; declare -pF f
+      echo "bare:"; declare | grep '^declare'
+      declare -pf nosuch 2>&1 | grep -o 'nosuch: not found'
 
   - name: "Listing by attribute without -p prints declarations"
     stdin: |

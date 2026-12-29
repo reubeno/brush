@@ -98,11 +98,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             TrapSignal::Debug | TrapSignal::Return => {
                 self.options()
                     .shell_functions_inherit_debug_and_return_traps
+                    || (!self.is_subshell() && self.is_current_function_traced())
             }
             // EXIT and system signals are always inherited — i.e. their visibility is
             // not gated by errtrace/functrace options. (The actual trap *state* for
             // subshells is managed separately via `Shell::clone`.)
             TrapSignal::Exit | TrapSignal::Signal(_) => true,
         }
+    }
+
+    fn is_current_function_traced(&self) -> bool {
+        self.call_stack()
+            .iter_function_calls()
+            .next()
+            .is_some_and(|call| call.function.is_trace_enabled())
     }
 }

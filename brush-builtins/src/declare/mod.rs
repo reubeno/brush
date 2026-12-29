@@ -304,11 +304,17 @@ impl Request {
             return Ok(false);
         }
 
-        let exported = self.changes.exported;
-        let changes_attributes = exported.is_some() || self.changes.traced.is_some();
+        let Changes {
+            readonly,
+            traced,
+            exported,
+            ..
+        } = self.changes;
+        let changes_attributes = exported.is_some() || traced.is_some() || readonly.is_some();
         if !changes_attributes || (self.print && !self.verb.implies_attribute()) {
             return Ok(self.display_operand(context, operand)?);
         }
+
         let Some(function) = context.shell.func_mut(&name) else {
             // As with display, only the status of `declare` tells.
             if self.verb.implies_attribute() {
@@ -320,12 +326,25 @@ impl Request {
             }
             return Ok(false);
         };
+        match readonly {
+            Some(true) => function.set_readonly(),
+            Some(false) if function.is_readonly() => {
+                let err = Error::from(ErrorKind::ReadonlyFunction(name));
+                writeln!(context.stderr(), "{}: {err}", context.command_name)?;
+                return Ok(false);
+            }
+            _ => (),
+        }
         match exported {
             Some(true) => function.export(),
             Some(false) => function.unexport(),
             None => (),
         }
-        // TODO(declare): function tracing (-t) isn't tracked; it's accepted silently.
+        match traced {
+            Some(true) => function.enable_trace(),
+            Some(false) => function.disable_trace(),
+            None => (),
+        }
         Ok(true)
     }
 

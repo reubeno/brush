@@ -11,6 +11,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | [Assignments](#variables-are-assigned-through-the-shell) | Builtins and embedders that assign to variables or to elements of arrays |
 | [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
 | [Failed assignments](#failed-assignments-in-arithmetic-say-why) | Consumers that match on arithmetic errors, or compare the text of errors |
+| [Functions](#functions-can-be-readonly) | Embedders that define or remove functions |
 
 ### Variables are assigned through the shell
 
@@ -193,3 +194,30 @@ and `ErrorKind::ConvertingIndexedArrayToAssociativeArray` changed too. Match on
 `Error::kind` rather than on the text.
 
 To verify, assign to a readonly variable in arithmetic.
+
+### Functions can be readonly
+
+`Shell::define_func` and `Shell::undefine_func` now return a `Result`, which is
+`ErrorKind::ReadonlyFunction` if the function is readonly.
+[Readonly and traced functions](https://github.com/reubeno/brush/blob/main/docs/explanation/design/function-attributes.md)
+explains the design.
+
+Before:
+
+```rust,ignore
+shell.define_func(name, definition, &source_info);
+let removed: bool = shell.undefine_func(name);
+```
+
+After:
+
+```rust,ignore
+shell.define_func(name, definition, &source_info)?;
+let removed: bool = shell.undefine_func(name)?;
+```
+
+`Shell::define_func_from_str` returns that error too. `Shell::funcs_mut` still gives access
+to the functions without a check, so code that uses it has to look at
+`Registration::is_readonly` itself.
+
+To verify, mark a function readonly, and then define it again and remove it.

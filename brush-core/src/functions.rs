@@ -69,15 +69,17 @@ pub struct Registration {
     source_info: crate::SourceInfo,
     /// Whether or not this function definition should be exported to children.
     exported: bool,
+    /// Whether or not the function is readonly.
+    #[cfg_attr(feature = "serde", serde(default))]
+    readonly: bool,
+    /// Whether or not the function is traced.
+    #[cfg_attr(feature = "serde", serde(default))]
+    traced: bool,
 }
 
 impl From<brush_parser::ast::FunctionDefinition> for Registration {
     fn from(definition: brush_parser::ast::FunctionDefinition) -> Self {
-        Self {
-            definition: Arc::new(definition),
-            source_info: crate::SourceInfo::default(),
-            exported: false,
-        }
+        Self::new(definition, &crate::SourceInfo::default())
     }
 }
 
@@ -96,6 +98,8 @@ impl Registration {
             definition: Arc::new(definition),
             source_info: source_info.clone(),
             exported: false,
+            readonly: false,
+            traced: false,
         }
     }
 
@@ -122,5 +126,39 @@ impl Registration {
     /// Returns whether this function is exported.
     pub const fn is_exported(&self) -> bool {
         self.exported
+    }
+
+    /// Marks the function as readonly, for good. [`crate::Shell::define_func`] and
+    /// [`crate::Shell::undefine_func`] then refuse to replace or remove it.
+    pub const fn set_readonly(&mut self) {
+        self.readonly = true;
+    }
+
+    /// Returns whether this function is readonly.
+    pub const fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+
+    /// Marks the function as traced: from its next call on, it inherits the `DEBUG` trap, which
+    /// functions otherwise only inherit with `set -T`.
+    pub const fn enable_trace(&mut self) {
+        self.traced = true;
+    }
+
+    /// Marks the function as not traced.
+    pub const fn disable_trace(&mut self) {
+        self.traced = false;
+    }
+
+    /// Returns whether this function is traced.
+    pub const fn is_trace_enabled(&self) -> bool {
+        self.traced
+    }
+
+    /// Takes on the attributes of the function that this one replaces.
+    pub(crate) const fn inherit_attributes(&mut self, previous: &Self) {
+        self.exported = previous.exported;
+        self.readonly = previous.readonly;
+        self.traced = previous.traced;
     }
 }

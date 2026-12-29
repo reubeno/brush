@@ -313,7 +313,6 @@ cases:
       echo "debug count: $count"
 
   - name: "declare -ft - a traced function inherits the DEBUG trap"
-    known_failure: true # TODO(declare): brush accepts -t on functions but doesn't track it
     stdin: |
       trap 'echo "[debug: $BASH_COMMAND]"' DEBUG
       traced() { true; }
@@ -331,3 +330,24 @@ cases:
       declare -ft traced
       untraced
       traced
+
+  - name: "A traced function inherits the DEBUG trap, but its subshells and callees don't"
+    stdin: |
+      callee() { echo in-callee; }
+      traced() { echo in-traced; (echo in-subshell); callee; }
+      declare -ft traced
+      trap 'echo "debug: $BASH_COMMAND"' DEBUG
+      traced
+      (traced)
+      declare -f +t traced
+      traced
+
+  - name: "A function keeps its trace and export attributes when it's redefined"
+    stdin: |
+      f() { echo old; }
+      declare -ftx f
+      f() { echo new; }
+      declare -Fp f
+      unset -f f
+      f() { echo newer; }
+      declare -Fp f
