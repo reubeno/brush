@@ -141,41 +141,49 @@ cases:
       rm stopped.txt
 
   - name: "A new job's number isn't one in use when the first job is gone"
+    incompatible_platforms: ["windows", "wasi"] # No mkfifo
     stdin: |
-      sleep 0.1 &
-      sleep 1 &
-      sleep 0.5
+      # Each cat runs until its pipe is opened for writing. The wait is on the same line, as
+      # brush may drop a finished job from the list between lines.
+      mkfifo a b
+      true & cat a & wait %1
       jobs >/dev/null
-      sleep 1 &
+      cat b &
       jobs >jobs.txt
       sed -E 's/^\[([0-9]+)\].*/\1/' jobs.txt
-      rm jobs.txt
+      : >a
+      : >b
       wait
+      rm a b jobs.txt
 
   - name: "A new job's number isn't one in use when a job between others is gone"
+    incompatible_platforms: ["windows", "wasi"] # No mkfifo
     stdin: |
-      sleep 1 &
-      sleep 0.1 &
-      sleep 1 &
-      sleep 0.5
+      mkfifo a b c
+      cat a & true & cat b & wait %2
       jobs >/dev/null
-      sleep 1 &
+      cat c &
       jobs >jobs.txt
       sed -E 's/^\[([0-9]+)\].*/\1/' jobs.txt
-      rm jobs.txt
+      : >a
+      : >b
+      : >c
       wait
+      rm a b c jobs.txt
 
   - name: "A new job takes the number of the last one when that's gone"
+    incompatible_platforms: ["windows", "wasi"] # No mkfifo
     stdin: |
-      sleep 1 &
-      sleep 0.1 &
-      sleep 0.5
+      mkfifo a b
+      cat a & true & wait %2
       jobs >/dev/null
-      sleep 1 &
+      cat b &
       jobs >jobs.txt
       sed -E 's/^\[([0-9]+)\].*/\1/' jobs.txt
-      rm jobs.txt
+      : >a
+      : >b
       wait
+      rm a b jobs.txt
 
   - name: "jobs in a pipeline lists the shell's jobs"
     known_failure: true # TODO(jobs): a pipeline stage's copy of the shell has no jobs to list
