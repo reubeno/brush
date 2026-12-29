@@ -239,8 +239,10 @@ impl ShellVariable {
     /// Assign the given value to the variable, conditionally appending to the preexisting value.
     ///
     /// The subscripts of an array literal are taken as they are: keys, or for an indexed array,
-    /// numbers. To have them evaluated, as in an assignment in a script, use
-    /// [`Shell::assign_env_var`].
+    /// numbers, with any other text counting as 0. To have them evaluated, as in an assignment in a
+    /// script, use [`Shell::assign_env_var`].
+    ///
+    /// Assigning text to a dynamic variable succeeds without storing anything.
     ///
     /// # Arguments
     ///
@@ -397,6 +399,9 @@ impl ShellVariable {
 
     /// Assign the given value to the variable at the given index, conditionally appending to the
     /// preexisting value present at that element within the value.
+    ///
+    /// The index is taken as it is, as in [`Self::assign`]. Assigning to an element of a dynamic
+    /// variable succeeds without storing anything.
     ///
     /// # Arguments
     ///

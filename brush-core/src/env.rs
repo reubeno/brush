@@ -67,7 +67,8 @@ pub struct AssignmentOptions {
     #[builder(default = EnvironmentLookup::Anywhere)]
     pub(crate) lookup_policy: EnvironmentLookup,
     /// Whether to leave the variable's export attribute as it is, even if the shell's `allexport`
-    /// option (`set -a`) is on.
+    /// option (`set -a`) is on. It makes no difference when assigning a list or to an element, since
+    /// these never export the variable.
     #[builder(default)]
     pub(crate) ignore_allexport: bool,
 }

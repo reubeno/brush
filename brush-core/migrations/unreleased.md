@@ -65,20 +65,62 @@ shell.assign_env_var(
 # }
 ```
 
+There's no updater, and a new variable is always global. To create one in another
+scope, or to change its attributes, use the same lookup policy throughout:
+
+```rust
+use brush_core::env::{AssignmentOptions, EnvironmentLookup, EnvironmentScope};
+use brush_core::variables::{
+    ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
+};
+
+# fn assign(shell: &mut brush_core::Shell, text: String) -> Result<(), brush_core::Error> {
+let lookup_policy = EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local);
+let env = shell.env_mut();
+if env.get_mut_using_policy("v", lookup_policy).is_none() {
+    let unset = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
+    env.add("v", unset, EnvironmentScope::Local)?;
+}
+shell.assign_env_var(
+    "v",
+    None,
+    ShellValueLiteral::Scalar(text),
+    AssignmentOptions::builder()
+        .lookup_policy(lookup_policy)
+        .build(),
+)?;
+if let Some(var) = shell.env_mut().get_mut_using_policy("v", lookup_policy) {
+    var.export();
+}
+# Ok(())
+# }
+```
+
 What the compiler can't show:
 
 - Unless the variable is an associative array, a subscript, also one in a list, is
-  evaluated as arithmetic. Text that wasn't a number used to count as 0; now it can
-  be an expression, and can fail.
+  evaluated as arithmetic:
+  - Text that wasn't a number used to count as 0. Now it can be an expression, which
+    can fail, and can assign to variables (`n=5`).
+  - A leading 0 means octal: `010` is index 8 and no longer 10, and `08` is an error.
+  - A negative index is an error if there's no such array. It used to count as 0.
+- `ShellEnvironment::add` replaces a variable that's already in that scope, so look for
+  it first, as above. If the assignment then fails, the unset variable stays.
+- `ShellEnvironment::get_mut` returns the innermost variable, which may not be the one
+  that a lookup policy finds.
+- If the lookup policy doesn't look in the global scope and finds no variable, the
+  assignment is an error.
 - Text assigned to a variable marks it exported if `set -a` is on. To prevent that,
   build the options with `AssignmentOptions::builder().ignore_allexport(true)`.
-- To look for the variable elsewhere than in every scope, build the options with
-  `AssignmentOptions::builder().lookup_policy(...)`. A variable that doesn't exist
-  yet is always created globally. For another scope, add it first with
-  `ShellEnvironment::add`.
-- There's no updater. To change the variable's attributes, get it with
-  `ShellEnvironment::get_mut` after the assignment.
+- Assigning to an element of a dynamic variable (e.g. `GROUPS`) succeeds without storing
+  anything. It used to be an error.
+- `assign_env_var` needs a `Shell`. With only a `ShellEnvironment`, find the variable with
+  `get_mut_using_policy`, or add it, and use `ShellVariable::assign` or
+  `ShellVariable::assign_at_index`. These don't evaluate subscripts.
+- With the `serde` feature, a serialized `ShellEnvironment` no longer has the field
+  `export_variables_on_modification`. Formats that name their fields can still load
+  the old form, but 0.6.0 can't load the new one; other formats can do neither.
 
-To verify, assign to a variable with and without `set -a`, and to an element of
-an existing array, of a variable that doesn't exist yet, and of an associative
-array.
+To verify, assign to a variable with and without `set -a`, to one that a variable in
+an inner scope hides, and to an element of an existing array, of a variable that
+doesn't exist yet, and of an associative array.

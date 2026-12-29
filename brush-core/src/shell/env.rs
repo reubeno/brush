@@ -44,6 +44,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// and they're arithmetic. In a list, each is evaluated when its element's turn comes, and sees
     /// the elements before it. If there's an error, those stay.
     ///
+    /// Arithmetic can itself assign to variables, as `n=5` does, and takes a number with a leading 0
+    /// as octal.
+    ///
     /// Everything must have been expanded already, and nothing is expanded again. That's on
     /// purpose, although bash expands some subscripts of an indexed array once more.
     ///
@@ -51,8 +54,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// the shell's `allexport` option (`set -a`) is on, unless it's a dynamic variable or `options`
     /// say to ignore that.
     ///
-    /// The name isn't validated. For now, the subscripts in a list for a dynamic variable (e.g.
-    /// `GROUPS`) aren't evaluated, but passed to [`ShellVariable::assign`] as they are.
+    /// The name isn't validated. Assigning text to a dynamic variable, or to an element of one,
+    /// succeeds without storing anything. For now, the subscripts in a list for a dynamic variable
+    /// (e.g. `GROUPS`) aren't evaluated, but passed to [`ShellVariable::assign`] as they are.
     ///
     /// # Arguments
     ///
