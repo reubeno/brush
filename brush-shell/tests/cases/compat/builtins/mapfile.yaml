@@ -326,3 +326,28 @@ cases:
         echo "EOT delimiter count=${#arr[@]}"
         printf '<%s>\n' "${arr[@]}"
       }
+
+  - name: "mapfile -O makes the variable an array when there are no lines"
+    stdin: |
+      s=text
+      mapfile -t -O 3 new </dev/null
+      mapfile -t -O 3 s </dev/null
+      declare -p new s
+
+  - name: "mapfile -O stores lines after the origin among other elements"
+    stdin: |
+      a=(0 1 2 3)
+      printf '%s\n' x y | { mapfile -t -O 1 a; declare -p a; }
+      declare -u s=text
+      printf '%s\n' x y | { mapfile -t -O 2 s; declare -p s; }
+
+  - name: "mapfile rejects an origin past the largest one before it stores a line"
+    ignore_stderr: true # error prefix differs
+    stdin: |
+      a=(keep)
+      mapfile -t -O 4294967296 a <<<x; echo "rc=$?"
+      mapfile -t -O 9223372036854775807 a <<<$'x\ny'; echo "rc=$?"
+      mapfile -t -O 4294967296 new </dev/null; echo "rc=$?"
+      declare -p a; declare -p new
+      mapfile -t -O 4294967295 a <<<x; echo "rc=$?"
+      declare -p a

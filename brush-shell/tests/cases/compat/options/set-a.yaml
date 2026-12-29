@@ -18,3 +18,134 @@ cases:
       declare -a v10=(new)
 
       declare -p v1 v2 v3 v4 v5 v6 v7 v8 v9 v10
+
+  - name: "set -a exports a variable that any command assigns text to"
+    stdin: |
+      old=1
+      set -a
+      ((arith = 1)); ((old++))
+      : "${param:=1}"
+      read -r one two <<<"1 2"
+      read -r <<<reply
+      printf -v printed %s 1
+      declare -p arith old param one two REPLY printed
+
+  - name: "set -a exports a variable that a declaration assigns to again"
+    stdin: |
+      a=1 b=1 c=1
+      set -a
+      declare a=2
+      readonly b=2
+      export -n c=2
+      declare -p a b c
+
+  - name: "set -a exports no array when elements are assigned"
+    stdin: |
+      set -a
+      ((a[1] = 1))
+      : "${b[1]:=1}"
+      printf -v 'c[1]' %s 1
+      read -r -a d <<<"1 2"
+      mapfile -t e <<<1
+      mapfile -t -O 1 f <<<1
+      declare -p a b c d e f
+
+  - name: "set -a exports an array when text is assigned to it"
+    stdin: |
+      a=(1) b=(1) c=("")
+      set -a
+      read -r a <<<2
+      printf -v b %s 2
+      : "${c:=2}"
+      declare -p a b c
+
+  - name: "set -a doesn't export an array when arithmetic or declare assigns text to it"
+    stdin: |
+      a=(1) b=(1) c=(1)
+      declare -A d=([0]=1 [k]=5)
+      set -a
+      ((a = 2))
+      ((b++))
+      declare c+=2
+      declare d=2
+      declare -a new=2
+      f() {
+          local -a l=1
+          local l=2
+          declare -p l
+      }
+      f
+      declare -p a b c d new
+
+  - name: "set -a exports an array when arithmetic or readonly assigns text to its variable"
+    stdin: |
+      declare -A a=([0]=1 [k]=5)
+      b=(1 5)
+      set -a
+      ((a = 2))
+      readonly b=2
+      declare -p a b
+
+  - name: "set -a exports the variables that for and getopts assign to"
+    stdin: |
+      set -a
+      for v in 1; do :; done
+      getopts a: o -a 1
+      declare -p v o OPTARG
+      env | grep -E '^(v|o|OPTARG|OPTIND)=' | sort
+
+  - name: "set -a exports the variables that cd assigns to"
+    stdin: |
+      cd /
+      export -n PWD OLDPWD
+      cd /usr
+      declare -p PWD OLDPWD
+      set -a
+      cd /
+      declare -p PWD OLDPWD
+
+  - name: "set -a doesn't export what the shell itself keeps in variables"
+    stdin: |
+      set -a
+      [[ ab =~ (a) ]]
+      declare -p BASH_REMATCH BASH_COMMAND
+      env | grep -E '^BASH_(REMATCH|COMMAND)='
+      echo "status: $?"
+
+  - name: "set -a exports no dynamic variable that's assigned to"
+    stdin: |
+      set -a
+      SECONDS=0 LINENO=1
+      ((RANDOM = 3))
+      read -r EPOCHSECONDS <<<1
+      env | grep -E '^(SECONDS|LINENO|RANDOM|EPOCHSECONDS)='
+      echo "status: $?"
+
+  - name: "set -a exports a new global variable that's declared without a value"
+    stdin: |
+      old=1
+      set -a
+      declare a; declare -i b; readonly c; declare +x d; declare old
+      declare -a e; declare -A f; declare g[1]
+      f() { declare -g h; }; f
+      declare -p a b c d old e f g h
+
+  - name: "set -a exports no local variable that's declared without a value"
+    stdin: |
+      inherited=1
+      set -a
+      f() {
+          local a; declare -i b
+          local -I inherited
+          declare -p a b inherited
+          local b=1; local -I inherited=2
+          declare -p b inherited
+      }
+      f
+
+  - name: "set -a exports a global array that's declared with only a list"
+    stdin: |
+      set -a
+      declare a=(1); declare -a b=(1)
+      f() { declare -g c=(1); local d=(1); declare -p c d; }; f
+      declare -p a b

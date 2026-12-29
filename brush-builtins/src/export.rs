@@ -3,7 +3,7 @@ use std::io::Write;
 
 use brush_core::{
     ExecutionExitCode, ExecutionResult, builtins,
-    env::{self, EnvironmentScope},
+    env::{self, AssignmentOptions, EnvironmentScope},
     parser::ast,
     variables,
 };
@@ -175,12 +175,18 @@ impl ExportCommand {
         value: variables::ShellValueLiteral,
         append: bool,
     ) -> Result<ExecutionResult, brush_core::Error> {
-        let mut fresh = variables::ShellVariable::new(variables::ShellValue::Unset(
-            variables::ShellValueUnsetType::Untyped,
-        ));
-        let existing = context.shell.env_mut().get_mut(name).map(|(_, v)| v);
-        let is_new = existing.is_none();
-        let var = existing.unwrap_or(&mut fresh);
+        if context.shell.env_var(name).is_none() {
+            let var = variables::ShellVariable::new(variables::ShellValue::Unset(
+                variables::ShellValueUnsetType::Untyped,
+            ));
+            context
+                .shell
+                .env_mut()
+                .add(name, var, EnvironmentScope::Global)?;
+        }
+        let Some((_, var)) = context.shell.env_mut().get_mut(name) else {
+            return Ok(ExecutionResult::success());
+        };
 
         // Bash applies the export attribute even when the assignment fails.
         if self.unexport {
@@ -194,14 +200,13 @@ impl ExportCommand {
         } else {
             Ok(())
         };
-        let result = converted.and_then(|()| var.assign(value, append));
-
-        if is_new {
-            context
-                .shell
-                .env_mut()
-                .add(name, fresh, EnvironmentScope::Global)?;
-        }
+        let result = converted.and_then(|()| {
+            let options = AssignmentOptions::builder()
+                .append(append)
+                .ignore_allexport(self.unexport)
+                .build();
+            context.shell.assign_env_var(name, None, value, options)
+        });
 
         let Err(error) = result else {
             return Ok(ExecutionResult::success());

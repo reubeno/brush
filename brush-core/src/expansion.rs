@@ -2031,23 +2031,22 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         value: T,
         context: WordContext,
     ) -> Result<(), error::Error> {
-        let (variable_name, index) = match parameter {
+        let (variable_name, subscript) = match parameter {
             brush_parser::word::Parameter::Named(name) => (name, None),
             brush_parser::word::Parameter::NamedWithIndex { name, index } => {
-                let is_set_assoc_array = if let Some((_, var)) = self.shell.env().get(name) {
-                    matches!(
-                        var.value(),
-                        ShellValue::AssociativeArray(_)
-                            | ShellValue::Unset(ShellValueUnsetType::AssociativeArray)
-                    )
+                // How a subscript is expanded depends on whether it's a key or arithmetic.
+                let is_associative = self
+                    .shell
+                    .env_var(name)
+                    .is_some_and(|var| var.value().is_associative_array());
+                let subscript = if is_associative {
+                    self.expand_own_word_to_str(index, context).await?
                 } else {
-                    false
+                    let options = self.options();
+                    arithmetic::expand_with_options(self.shell, self.params, index, &options)
+                        .await?
                 };
-
-                let index_to_use = self
-                    .expand_array_index(index.as_str(), is_set_assoc_array, context)
-                    .await?;
-                (name, Some(index_to_use))
+                (name, Some(subscript))
             }
             brush_parser::word::Parameter::Positional(_)
             | brush_parser::word::Parameter::NamedWithAllIndices {
@@ -2059,26 +2058,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             }
         };
 
-        let value = value.into();
-
-        if let Some(index) = index {
-            self.shell.env_mut().update_or_add_array_element(
-                variable_name,
-                index,
-                value,
-                |_| Ok(()),
-                env::EnvironmentLookup::Anywhere,
-                env::EnvironmentScope::Global,
-            )
-        } else {
-            self.shell.env_mut().update_or_add(
-                variable_name,
-                variables::ShellValueLiteral::Scalar(value),
-                |_| Ok(()),
-                env::EnvironmentLookup::Anywhere,
-                env::EnvironmentScope::Global,
-            )
-        }
+        self.shell.assign_env_var(
+            variable_name,
+            subscript.as_deref(),
+            variables::ShellValueLiteral::Scalar(value.into()),
+            env::AssignmentOptions::default(),
+        )
     }
 
     async fn try_resolve_parameter_to_variable(

@@ -15,6 +15,7 @@
 
 use std::ops::ControlFlow;
 
+use brush_core::env::AssignmentOptions;
 use brush_core::variables::ShellValueLiteral;
 
 use crate::InteractiveOptions;
@@ -257,18 +258,18 @@ async fn dispatch<SE: brush_core::ShellExtensions>(
 }
 
 /// Assigns to a global variable as `name=value` would: an existing variable keeps its
-/// attributes, and a readonly one rejects the assignment with an error.
+/// attributes, and a readonly one rejects the assignment with an error. But `set -a`
+/// doesn't export it.
 fn assign_global<SE: brush_core::ShellExtensions>(
     shell: &mut brush_core::Shell<SE>,
     name: &str,
     value: ShellValueLiteral,
 ) -> Result<(), brush_core::Error> {
-    shell.env_mut().update_or_add(
+    shell.assign_env_var(
         name,
+        None,
         value,
-        |_| Ok(()),
-        brush_core::env::EnvironmentLookup::Anywhere,
-        brush_core::env::EnvironmentScope::Global,
+        AssignmentOptions::builder().ignore_allexport(true).build(),
     )
 }
 
@@ -295,6 +296,25 @@ mod tests {
         shell.env_mut().set_global(guard_readonly, var)?;
 
         Ok(shell)
+    }
+
+    /// A child bash must be able to load the real thing, even if the shell exports what it assigns.
+    #[tokio::test]
+    async fn init_does_not_export_guards() -> Result<(), ShellError> {
+        let mut shell = brush_core::Shell::builder()
+            .interactive(true)
+            .profile(brush_core::ProfileLoadBehavior::Skip)
+            .rc(brush_core::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        shell.options_mut().export_variables_on_modification = true;
+        init(&mut shell, &hooks_enabled())?;
+
+        for name in BASH_PREEXEC_GUARDS {
+            let guard = shell.env_var(name);
+            assert!(guard.is_some_and(|var| !var.is_exported()), "{name}");
+        }
+        Ok(())
     }
 
     fn hooks_enabled() -> InteractiveOptions {

@@ -274,7 +274,6 @@ cases:
       declare -p result
 
   - name: "Export indexed array with arithmetic key"
-    known_failure: true # TODO: export improvements required
     stdin: |
       export arr=([2+2]=value)
       declare -p arr

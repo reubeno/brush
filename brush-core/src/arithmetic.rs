@@ -133,16 +133,33 @@ async fn expand_and_parse(
     options: &expansion::ExpanderOptions,
 ) -> Result<ast::ArithmeticExpr, EvalError> {
     // Per documentation, first shell-expand it.
+    let expanded = expand_with_options(shell, params, expr, options).await?;
+
+    // Now parse.
+    parse_expanded(&expanded)
+}
+
+/// Expands an arithmetic expression, without evaluating it.
+///
+/// # Arguments
+///
+/// * `shell` - The shell to use for expansion.
+/// * `params` - The execution parameters to use during expansion.
+/// * `expr` - The unexpanded arithmetic expression.
+/// * `options` - Options for expanding the expression. The kind of word is ignored.
+pub(crate) async fn expand_with_options(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    expr: &str,
+    options: &expansion::ExpanderOptions,
+) -> Result<String, EvalError> {
     let options = expansion::ExpanderOptions {
         kind: expansion::WordKind::ArithmeticExpression,
         ..*options
     };
-    let expanded = expansion::basic_expand_word_with_options(shell, params, expr, &options)
+    expansion::basic_expand_word_with_options(shell, params, expr, &options)
         .await
-        .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
-
-    // Now parse.
-    parse_expanded(&expanded)
+        .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))
 }
 
 /// Evaluate an arithmetic expression that has been expanded already, returning the resulting
@@ -160,6 +177,14 @@ pub(crate) fn eval_expanded(
 }
 
 fn parse_expanded(expanded_expr: &str) -> Result<ast::ArithmeticExpr, EvalError> {
+    // Often it's just a decimal number, which needs no parser. (A leading 0 makes it octal.)
+    if !expanded_expr.starts_with('0')
+        && expanded_expr.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(number) = expanded_expr.parse()
+    {
+        return Ok(ast::ArithmeticExpr::Literal(number));
+    }
+
     brush_parser::arithmetic::parse(expanded_expr)
         .map_err(|_e| EvalError::ParseError(expanded_expr.to_owned()))
 }
@@ -417,35 +442,30 @@ fn assign(
     value: i64,
     depth: u32,
 ) -> Result<i64, EvalError> {
-    match lvalue {
+    let (name, subscript) = match lvalue {
         ast::ArithmeticTarget::Variable(name) => {
-            shell
-                .env_mut()
-                .update_or_add(
-                    name.as_str(),
-                    variables::ShellValueLiteral::Scalar(value.to_string()),
-                    |_| Ok(()),
-                    env::EnvironmentLookup::Anywhere,
-                    env::EnvironmentScope::Global,
-                )
-                .map_err(|_err| EvalError::FailedToUpdateEnvironment)?;
+            // An indexed array's name stands for its first element. As in bash, an associative
+            // array's doesn't.
+            let is_indexed_array = shell
+                .env_var(name)
+                .is_some_and(|var| var.value().is_indexed_array());
+            (name, is_indexed_array.then(|| "0".to_owned()))
         }
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index_str = eval_expr_impl(index_expr, shell, depth)?.to_string();
-
-            shell
-                .env_mut()
-                .update_or_add_array_element(
-                    name.as_str(),
-                    index_str,
-                    value.to_string(),
-                    |_| Ok(()),
-                    env::EnvironmentLookup::Anywhere,
-                    env::EnvironmentScope::Global,
-                )
-                .map_err(|_err| EvalError::FailedToUpdateEnvironment)?;
+            // It's evaluated here, to count towards the depth; a number is then its own value.
+            let index = eval_expr_impl(index_expr, shell, depth)?;
+            (name, Some(index.to_string()))
         }
-    }
+    };
+
+    shell
+        .assign_env_var(
+            name,
+            subscript.as_deref(),
+            variables::ShellValueLiteral::Scalar(value.to_string()),
+            env::AssignmentOptions::default(),
+        )
+        .map_err(|_err| EvalError::FailedToUpdateEnvironment)?;
 
     Ok(value)
 }
