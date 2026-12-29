@@ -280,3 +280,9 @@ cases:
       readonly -p r=1 s; echo "status: $?"
       export -p e=2 f; echo "status: $?"
       declare -p r s e f
+
+  - name: "readonly -a assigns a quoted list"
+    known_failure: true # TODO(readonly): a quoted declaration with a list isn't assigned
+    stdin: |
+      readonly -a 'a=(1 2)'
+      declare -p a

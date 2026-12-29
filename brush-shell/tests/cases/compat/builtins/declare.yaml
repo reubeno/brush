@@ -1705,6 +1705,13 @@ cases:
       declare -a 'a=(x,y $v)'
       declare -p a
 
+  - name: "Quoted declaration of a list appends"
+    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
+    stdin: |
+      a=(1)
+      declare -a 'a+=(2 3)'
+      declare -p a
+
   - name: "Quoted declaration of an element takes a list as text without -a"
     known_failure: true # TODO(declare): a quoted declaration with a subscript isn't assigned
     stdin: |
