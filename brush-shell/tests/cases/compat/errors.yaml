@@ -98,6 +98,16 @@ cases:
       [[ -% 3 ]]
       echo "after syntax error"
 
+  # The shell goes on to the next line, instead of waiting for more of this one.
+  - name: "Unexpected word after a parenthesis (interactive)"
+    ignore_stderr: true
+    args: ["-i"]
+    stdin: |
+      echo (hi
+      echo "after syntax error"
+      if ( fi
+      echo "after another"
+
   - name: "Special built-in error (command line)"
     ignore_stderr: true
     args:

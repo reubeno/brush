@@ -694,8 +694,12 @@ peg::parser! {
             specific_operator("\n") {}
         }
 
+        // N.B. The guards decline other words before anything is consumed. Otherwise they'd only be
+        // declined after the word (or after the whole of a `(...)` that follows it), and a syntax
+        // error is reported at the furthest token reached: past where it is, or even at the end of
+        // the input, as though more input could mend it.
         pub(crate) rule assignment_word() -> (ast::Assignment, ast::Word) =
-            non_posix_extensions_enabled() [Token::Word(w, l)] specific_operator("(") elements:array_elements() end:specific_operator(")") {?
+            non_posix_extensions_enabled() [Token::Word(w, l) if word::parse_array_assignment_name(w, parser_options).is_some()] specific_operator("(") elements:array_elements() end:specific_operator(")") {?
                 let mut parsed = word::parse_array_assignment(w.as_str(), elements.as_slice(), parser_options)?;
 
                 let mut all_as_word = w.to_owned();
@@ -712,7 +716,7 @@ peg::parser! {
                 parsed.loc = loc.clone();
                 Ok((parsed, ast::Word::with_location(&all_as_word, &loc)))
             } /
-            [Token::Word(w, l)] {?
+            [Token::Word(w, l) if w.contains('=')] {?
                 let mut parsed = word::parse_scalar_assignment(w.as_str(), parser_options).map_err(|_| "not assignment word")?;
                 parsed.loc = l.clone();
                 Ok((parsed, ast::Word::with_location(w, l)))

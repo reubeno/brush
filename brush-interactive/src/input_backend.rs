@@ -30,7 +30,8 @@ pub trait InputBackend: Send {
 
 /// Result of a read operation.
 pub enum ReadResult {
-    /// The user entered a line of input.
+    /// The user entered input: one or more lines, with the newline that ended each (but for the last
+    /// line, if the input ended without one).
     Input(String),
     /// A bound key sequence yielded a registered command.
     BoundCommand(String),
