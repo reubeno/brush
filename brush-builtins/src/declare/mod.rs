@@ -204,6 +204,19 @@ pub(crate) struct Changes {
     pub(crate) exported: Option<bool>,
 }
 
+impl Changes {
+    /// Returns whether there's one that a readonly variable refuses, besides those of its kind of
+    /// array.
+    const fn affect_values(&self) -> bool {
+        self.capitalize.is_some()
+            || self.integer.is_some()
+            || self.lowercase.is_some()
+            || self.nameref.is_some()
+            || self.uppercase.is_some()
+            || matches!(self.readonly, Some(false))
+    }
+}
+
 impl Request {
     /// Returns a request for what the builtin does without options.
     pub(crate) fn new(verb: DeclareVerb) -> Self {
@@ -461,23 +474,25 @@ impl Request {
             || matches!(operand.value, Some(ShellValueLiteral::Array(_)));
 
         // With `-I`, a new local variable starts as a copy of the variable that's visible (without
-        // being a name reference).
-        if is_local
-            && self.inherit
-            && target.variable(shell, name).is_none()
-            && let Some(mut var) = shell.env_var(name).cloned()
-        {
-            // Refuse this before there's a local variable.
-            if var.is_readonly()
-                && (operand.value.is_some() || self.changes.readonly == Some(false))
-            {
+        // being a name reference). A readonly one can't be shadowed that way, and neither can a
+        // global one without `-I`.
+        if is_local && target.variable(shell, name).is_none() {
+            let shadowed = if self.inherit {
+                shell.env_var(name)
+            } else {
+                let lookup = EnvironmentLookup::OnlyInGlobal;
+                shell.env().get_using_policy(name, lookup)
+            };
+            if shadowed.is_some_and(ShellVariable::is_readonly) {
                 return Err(ErrorKind::ReadonlyVariable.into());
             }
-            var.unset_treat_as_nameref();
-            if kind_option.is_some() {
-                var.resolve_in_place(shell);
+            if let Some(mut var) = shadowed.filter(|_| self.inherit).cloned() {
+                var.unset_treat_as_nameref();
+                if kind_option.is_some() {
+                    var.resolve_in_place(shell);
+                }
+                shell.env_mut().add(name, var, target.scope)?;
             }
-            shell.env_mut().add(name, var, target.scope)?;
         }
 
         let exports_new_variables = shell.options().export_variables_on_modification;
@@ -512,7 +527,9 @@ impl Request {
             && (operand.value.is_some()
                 || needs_array
                 || kind_option.is_some()
-                || self.changes.readonly == Some(false))
+                || self.changes.indexed_array == Some(false)
+                || self.changes.associative_array == Some(false)
+                || self.changes.affect_values())
         {
             return Err(ErrorKind::ReadonlyVariable.into());
         }

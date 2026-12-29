@@ -208,7 +208,6 @@ cases:
       f
 
   - name: "local -I of a readonly variable fails"
-    known_failure: true # TODO(local): a readonly local is created, with status 0
     ignore_stderr: true # error wording differs
     stdin: |
       readonly r=1

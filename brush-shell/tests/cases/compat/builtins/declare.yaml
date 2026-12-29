@@ -1609,7 +1609,6 @@ cases:
       declare -p r
 
   - name: "A readonly variable refuses attributes that change values"
-    known_failure: true # TODO(declare): they're set and removed as for any other variable
     min_oracle_version: "5.3" # bash 5.2 sets them
     ignore_stderr: true # error wording differs
     stdin: |
@@ -1723,6 +1722,20 @@ cases:
       declare -xa 'e=(x (y))'
       declare -a f; declare 'f[1/0]=x'
       declare -p a b c d e f
+
+  - name: "Messages about refused declarations name the variable"
+    stdin: |
+      strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
+      readonly r=1
+      declare r=2 2>&1 | strip
+      declare -i r 2>&1 | strip
+      declare +r r 2>&1 | strip
+      export r=2 2>&1 | strip
+      readonly r=2 2>&1 | strip
+      f() { local r=2 2>&1 | strip; local -I r 2>&1 | strip; }; f
+      declare -A m; export -a 'm=(1)' 2>&1 | strip
+      a=(1); readonly -A 'a=([1]=1)' 2>&1 | strip
+      declare 'a[]=1' 2>&1 | strip
 
   - name: "declare -a with -A is only refused if there's something to declare"
     stdin: |

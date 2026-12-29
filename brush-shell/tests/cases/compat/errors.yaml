@@ -286,7 +286,6 @@ cases:
       echo "not reached"
 
   - name: "local of a readonly variable fails"
-    known_failure: true # TODO(local): local shadows a readonly variable rather than failing with status 1
     ignore_stderr: true
     stdin: |
       readonly r=1
