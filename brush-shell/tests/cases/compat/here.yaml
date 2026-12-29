@@ -932,3 +932,7 @@ cases:
       cat <<EOF
       [$*] [${u:-$*}]
       EOF
+  - name: "Here string larger than pipe buffer"
+    stdin: |
+      s=$(printf '%131072s' '' | tr ' ' x)
+      wc -c <<<"$s"

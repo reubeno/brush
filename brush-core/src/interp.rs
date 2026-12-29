@@ -2058,20 +2058,22 @@ fn setup_process_substitution(
 fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Error> {
     let (reader, mut writer) = sys::pipes::pipe()?;
 
-    let bytes = contents.as_bytes();
+    let bytes = contents.as_bytes().to_owned();
 
     // ast-grep-ignore: platform-cfg-outside-sys
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::fd::AsFd as _;
 
-        let len = i32::try_from(bytes.len())
-            .map_err(|_err| error::Error::from(error::ErrorKind::TooMuchData))?;
-        nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_SETPIPE_SZ(len))?;
+        if let Ok(len) = i32::try_from(bytes.len()) {
+            let _ = nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_SETPIPE_SZ(len));
+        }
     }
 
-    writer.write_all(bytes)?;
-    drop(writer);
+    std::thread::spawn(move || match writer.write_all(&bytes) {
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(_) | Ok(()) => {}
+    });
 
     Ok(reader.into())
 }
