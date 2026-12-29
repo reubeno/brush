@@ -165,6 +165,9 @@ impl TestCase {
         test_cmd.env("LC_ALL", "C");
         // Hard-code a well known prompt for PS1.
         test_cmd.env("PS1", "test$ ");
+        // Keep interactive shells away from the history files of whoever runs the tests. (Without
+        // HOME, they still find the home directory.)
+        test_cmd.env("HISTFILE", "");
         // Try to get decent backtraces when problems get hit.
         test_cmd.env("RUST_BACKTRACE", "1");
         // Compute a PATH that contains what we need.

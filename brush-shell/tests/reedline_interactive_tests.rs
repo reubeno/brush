@@ -254,6 +254,7 @@ fn start_reedline_session_with(
         "--input-backend=reedline",
     ]);
     cmd.env("PS1", PROMPT);
+    cmd.env("HISTFILE", "");
     cmd.env("TERM", "xterm-256color");
     configure(&mut cmd);
 

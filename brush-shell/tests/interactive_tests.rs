@@ -690,6 +690,7 @@ fn start_shell_session_with(
         "--input-backend=basic",
     ]);
     cmd.env("PS1", DEFAULT_PROMPT);
+    cmd.env("HISTFILE", "");
     cmd.env("TERM", "linux");
     configure(&mut cmd);
 
