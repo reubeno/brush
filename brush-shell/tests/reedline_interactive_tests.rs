@@ -70,6 +70,115 @@ fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A sourced binding searches by the text before the cursor, keeps the
+/// search prefix across repeated keys, and leaves a match at the forward boundary.
+#[test]
+fn sourced_history_prefix_search_bindings_work_in_both_directions() -> anyhow::Result<()> {
+    // A host action can trigger more than one cursor query as Reedline
+    // resumes its painter. Answer each query instead of waiting for its timeout.
+    let expect_output = |session: &mut ShellSession, output: &str| -> anyhow::Result<()> {
+        loop {
+            let matched = session
+                .expect(expectrl::Any([output, DSR_QUERY]))
+                .with_context(|| format!("waiting for {output:?}"))?;
+            if matched.get(0) == Some(DSR_QUERY.as_bytes()) {
+                session.send(DSR_REPLY)?;
+            } else {
+                return Ok(());
+            }
+        }
+    };
+
+    let scratch = tempfile::tempdir()?;
+    let bindings = scratch.path().join("keys.sh");
+    std::fs::write(
+        &bindings,
+        r#"
+bind '"\C-g":history-search-backward' || return
+bind '"\C-o":history-search-forward' || return
+bind -x '"\C-t":printf "history-state:[%s]:%s\n" "$READLINE_LINE" "$READLINE_POINT"' || return
+history -c
+history -s 'echo key-a'
+history -s 'echo aux'
+history -s 'echo key-b'
+history -s $'echo multi-first\n: multi-second'
+bind -x '"\C-r":printf "history-length:%s:%s\n" "${#READLINE_LINE}" "$READLINE_POINT"'
+rewrite_line() {
+    READLINE_LINE=$'echo replacement\n: second'
+    READLINE_POINT=4
+}
+bind -x '"\C-y":rewrite_line'
+"#,
+    )?;
+    let mut session = start_reedline_session_with(|cmd| {
+        cmd.env("HISTFILE", "");
+        cmd.env("BINDINGS", &bindings);
+    })?;
+    expect_output(&mut session, PROMPT)?;
+    session.send_line(r#". "$BINDINGS"; printf 'source-status:%s\n' "$?""#)?;
+    expect_output(&mut session, "source-status:0")?;
+    expect_output(&mut session, PROMPT)?;
+
+    session.send("echo keZZ\x1b[D\x1b[D")?;
+    for (key, line, point) in [
+        ("\x0f", "echo keZZ", 7),
+        ("\x07", "echo key-b", 7),
+        ("\x07", "echo key-a", 7),
+        ("\x0f", "echo key-b", 7),
+        ("\x0f", "echo key-b", 7),
+    ] {
+        session.send(key)?;
+        expect_output(&mut session, PROMPT)?;
+        session.send("\x14")?;
+        expect_output(&mut session, &format!("history-state:[{line}]:{point}"))?;
+        expect_output(&mut session, PROMPT)?;
+    }
+
+    session.send("\x03")?;
+    expect_output(&mut session, PROMPT)?;
+    // Inspect a multiline recall twice. The read-only binding has to return
+    // the entire buffer to the editor without adding or dropping a line.
+    session.send("echo multi\x07")?;
+    expect_output(&mut session, PROMPT)?;
+    for _ in 0..2 {
+        session.send("\x12")?;
+        expect_output(&mut session, "history-length:31:10")?;
+        expect_output(&mut session, PROMPT)?;
+    }
+    session.send("\x19")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send("\x12")?;
+    expect_output(&mut session, "history-length:25:4")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send("\x03")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send_line(
+        "history -c; history -s 'echo key-a'; history -s 'echo key-apple'; echo seeded_$((6*7))",
+    )?;
+    expect_output(&mut session, "seeded_42")?;
+    expect_output(&mut session, PROMPT)?;
+
+    // Text identical to an old command is still a draft until a history key recalls it.
+    session.send("echo key-a\x0f")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send("\x14")?;
+    expect_output(&mut session, "history-state:[echo key-a]:10")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send("\x03")?;
+    expect_output(&mut session, PROMPT)?;
+
+    session.send("\x1b[A\x1b[A\x0f")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send("\x14")?;
+    expect_output(&mut session, "history-state:[echo key-apple]:10")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send("\x03")?;
+    expect_output(&mut session, PROMPT)?;
+    session.send_line("exit")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
 /// Like readline, completion sees the whole line, not just the text before the cursor:
 /// e.g. `COMP_WORDS` includes words after it.
 #[test]
