@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::{ExecutionParameters, Shell, env, expansion, extensions, variables};
+use crate::{ExecutionParameters, Shell, env, error, expansion, extensions, variables};
 use brush_parser::ast;
 
 /// Maximum recursion depth for arithmetic variable dereference chains
@@ -32,9 +32,9 @@ pub enum EvalError {
     #[error("failed to access array")]
     FailedToAccessArray,
 
-    /// Failed to update the shell environment in an assignment operator.
-    #[error("failed to update environment")]
-    FailedToUpdateEnvironment,
+    /// Failed to update the shell environment in an assignment operator, for the given reason.
+    #[error("{0}")]
+    FailedToUpdateEnvironment(#[source] Box<error::Error>),
 
     /// Failed to parse an arithmetic expression.
     #[error("failed to parse expression: {0}")]
@@ -465,7 +465,7 @@ fn assign(
             variables::ShellValueLiteral::Scalar(value.to_string()),
             env::AssignmentOptions::default(),
         )
-        .map_err(|_err| EvalError::FailedToUpdateEnvironment)?;
+        .map_err(|err| EvalError::FailedToUpdateEnvironment(Box::new(err)))?;
 
     Ok(value)
 }

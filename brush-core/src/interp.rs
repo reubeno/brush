@@ -1575,7 +1575,8 @@ async fn apply_assignment(
             if shell.options().print_commands_and_arguments {
                 shell.trace_command(params, assignment.to_string()).await;
             }
-            return Err(error::ErrorKind::AssigningListToArrayMember.into());
+            let err = error::Error::from(error::ErrorKind::AssigningListToArrayMember);
+            return Err(err.for_variable(&assignment.name.to_string()));
         }
     }
 
@@ -1615,7 +1616,8 @@ async fn apply_assignment(
         .get(variable_name)
         .is_some_and(|(_, var)| var.is_readonly())
     {
-        let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
+        let err =
+            error::Error::from(error::ErrorKind::ReadonlyVariable).for_variable(variable_name);
         let _ = shell.display_error(&mut params.stderr(shell), &err);
         return Ok(());
     }
