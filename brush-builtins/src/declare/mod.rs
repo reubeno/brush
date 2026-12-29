@@ -154,18 +154,23 @@ impl DeclareOptions {
 
 /// The declaration builtin that's carried out.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(all(feature = "builtin.declare", feature = "builtin.export")),
+    allow(dead_code, reason = "the builtins that use these can be left out")
+)]
 pub(crate) enum DeclareVerb {
     /// `declare`, or its synonym `typeset`.
     Declare,
     Local,
     Readonly,
+    Export,
 }
 
 impl DeclareVerb {
     /// Returns whether the builtin gives an attribute itself, rather than by an option. It then
     /// takes `-p` with operands for nothing, and `-f` for the kind of names.
     const fn implies_attribute(self) -> bool {
-        matches!(self, Self::Readonly)
+        matches!(self, Self::Readonly | Self::Export)
     }
 }
 
@@ -196,7 +201,7 @@ pub(crate) struct Changes {
     readonly: Option<bool>,
     traced: Option<bool>,
     uppercase: Option<bool>,
-    exported: Option<bool>,
+    pub(crate) exported: Option<bool>,
 }
 
 impl Request {
@@ -211,6 +216,7 @@ impl Request {
             print: false,
             changes: Changes {
                 readonly: matches!(verb, DeclareVerb::Readonly).then_some(true),
+                exported: matches!(verb, DeclareVerb::Export).then_some(true),
                 ..Changes::default()
             },
         }
@@ -276,7 +282,7 @@ impl Request {
         operand: &CommandArg,
     ) -> Result<bool, DeclareError> {
         let name = operand.to_string();
-        if name.contains('=') {
+        if !self.verb.implies_attribute() && name.contains('=') {
             writeln!(
                 context.stderr(),
                 "{}: cannot use `-f' to make functions",
@@ -286,11 +292,19 @@ impl Request {
         }
 
         let exported = self.changes.exported;
-        if self.print || (exported.is_none() && self.changes.traced.is_none()) {
+        let changes_attributes = exported.is_some() || self.changes.traced.is_some();
+        if !changes_attributes || (self.print && !self.verb.implies_attribute()) {
             return Ok(self.display_operand(context, operand)?);
         }
-        // As with display, only the status tells that there's no such function.
         let Some(function) = context.shell.func_mut(&name) else {
+            // As with display, only the status of `declare` tells.
+            if self.verb.implies_attribute() {
+                writeln!(
+                    context.stderr(),
+                    "{}: {name}: not a function",
+                    context.command_name
+                )?;
+            }
             return Ok(false);
         };
         match exported {
@@ -320,7 +334,7 @@ impl Request {
         let operand = Operand::parse(arg, &context.shell.parser_options());
         let invalid_name = match &operand {
             None => Some(arg.to_string()),
-            // `readonly` takes no elements.
+            // `readonly` and `export` take no elements.
             Some(operand)
                 if self.verb.implies_attribute()
                     && operand.subscript.is_some()
@@ -419,7 +433,7 @@ impl Request {
         let is_local = match self.verb {
             DeclareVerb::Local => true,
             DeclareVerb::Declare => shell.in_function() && !self.create_global,
-            DeclareVerb::Readonly => false,
+            DeclareVerb::Readonly | DeclareVerb::Export => false,
         };
         let (scope, lookup) = if is_local {
             let scope = EnvironmentScope::Local;
@@ -468,6 +482,13 @@ impl Request {
 
         let exports_new_variables = shell.options().export_variables_on_modification;
         let Some(var) = target.variable_mut(shell, name) else {
+            // `export -n` has nothing to do then.
+            if operand.value.is_none()
+                && self.changes.exported == Some(false)
+                && self.verb.implies_attribute()
+            {
+                return Ok(());
+            }
             let kind = kind_option.or_else(|| needs_array.then_some(ArrayKind::Indexed));
             let unset_type = kind.map_or(ShellValueUnsetType::Untyped, ShellValueUnsetType::from);
             let mut var = ShellVariable::new(ShellValue::Unset(unset_type));
@@ -522,7 +543,7 @@ impl Request {
 
     /// Returns the kind of array that the options ask for.
     fn kind_option(&self, operand: &Operand) -> Option<ArrayKind> {
-        // To `readonly`, these are about the value.
+        // To `readonly` and `export`, these are about the value.
         if self.verb.implies_attribute() && operand.value.is_none() {
             None
         } else if self.changes.indexed_array == Some(true) {
@@ -600,7 +621,7 @@ impl Request {
                         Some(subscript)
                     }
                     // As in bash, text for an array goes to its first element, and that isn't
-                    // subject to `set -a`, except with `readonly`.
+                    // subject to `set -a`, except with `readonly` and `export`.
                     None => {
                         (!self.verb.implies_attribute() && kind.is_some()).then(|| "0".to_owned())
                     }
@@ -630,6 +651,7 @@ impl Request {
         let options = AssignmentOptions::builder()
             .append(operand.append)
             .lookup_policy(target.lookup)
+            .ignore_allexport(self.verb.implies_attribute() && self.changes.exported == Some(false))
             .build();
         let assigned =
             context

@@ -35,7 +35,7 @@ mod command;
 mod complete;
 #[cfg(feature = "builtin.continue")]
 mod continue_;
-#[cfg(feature = "builtin.declare")]
+#[cfg(any(feature = "builtin.declare", feature = "builtin.export"))]
 mod declare;
 #[cfg(feature = "builtin.dirs")]
 mod dirs;

@@ -231,7 +231,6 @@ cases:
       declare -p RANDOM
 
   - name: "Export -a reparses a quoted compound assignment"
-    known_failure: true # TODO(export): stores the quoted value as element zero, as declare does with quoted compound assignments
     stdin: |
       export -a 'q=(1 2)'
       declare -p q
@@ -244,7 +243,6 @@ cases:
       declare -p v
 
   - name: "Export -A exports associative arrays"
-    known_failure: true # TODO(export): -A is rejected as an unknown flag
     stdin: |
       export -A map=([key]=value) plain
       echo "status: $?"
@@ -435,7 +433,6 @@ cases:
       echo "still running: $?"
 
   - name: "export -f of a missing function"
-    known_failure: true # TODO(export): fails with status 2, without attribution, where bash fails with 1
     stdin: |
       strip() { sed -E 's/\x1b\[[0-9;]*m//g; s/^[^ ]*: line [0-9]+: //; s/^error: //'; }
       export -f nofunc 2>&1 | strip
@@ -486,7 +483,6 @@ cases:
       echo "B=$B"
 
   - name: "export -f with no names lists the exported functions"
-    known_failure: true # TODO(export): lists the exported variables
     stdin: |
       f() { echo F; }
       export -f f
@@ -494,7 +490,6 @@ cases:
       export -f | grep -c 'declare -x '
 
   - name: "export -nf of a name that isn't a function fails with status 1"
-    known_failure: true # TODO(export): fails with status 2
     ignore_stderr: true
     stdin: |
       export -nf nosuchfunction; echo "rc=$?"
@@ -570,7 +565,6 @@ cases:
       declare -p zz_plus
 
   - name: "export with both -a and -A makes an indexed array"
-    known_failure: true # TODO(export): -A is rejected as an unknown flag
     stdin: |
       export -aA a=1
       export -Aa b=2
@@ -578,9 +572,24 @@ cases:
       declare -p a b c
 
   - name: "Export -a doesn't export an associative array that refuses a list"
-    known_failure: true # TODO(export): the variable is exported
     ignore_stderr: true # error wording differs
     stdin: |
       declare -A m=([k]=v)
       export -a m=(1)
       declare -p m
+
+  - name: "export of a readonly variable ends a shell in POSIX mode"
+    args: ["--posix"]
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      declare r=2; echo "declare: $?"
+      export r=2
+      echo "not reached"
+
+  - name: "The error that ends a shell in POSIX mode names the variable"
+    args: ["--posix"]
+    ignore_stderr: true
+    stdin: |
+      (readonly r=1; export r=2) 2>&1 | grep -o 'r: readonly variable'
+      (a=(1); readonly -A 'a=([1]=1)') 2>&1 | grep -o 'a: cannot convert.*'

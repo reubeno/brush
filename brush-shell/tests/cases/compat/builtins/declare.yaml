@@ -1303,7 +1303,6 @@ cases:
       echo "-A:"; declare -pA | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Declaration diagnostics name the builtin and quote the operand"
-    known_failure: true # TODO: declare improvements required
     # Covers every diagnostic the declaration builtins emit, so a new one cannot quietly omit the
     # builtin's name. The leading "file: line N:" a shell prefixes is stripped.
     stdin: |
@@ -1598,6 +1597,7 @@ cases:
       f() { local -r v=1; local v=(1 2); }
       (f) 2>&1 | grep -o 'v: readonly variable'
       (declare -a m=(1)) 2>&1 | grep -o 'm: cannot convert associative to indexed array'
+      (export -A a=([k]=v)) 2>&1 | grep -o 'a: cannot convert indexed to associative array'
       (declare a[1]=(x y)) 2>&1 | grep -o 'a\[1\]: cannot assign list to array member'
 
   - name: "Attributes aren't set when a readonly variable refuses the value"
@@ -1748,9 +1748,11 @@ cases:
         echo "$options:"
         declare $options | grep ' zz_'
       done
-      for options in -a -A -p -pa -aA; do
-        echo "readonly $options:"
-        readonly $options | grep ' zz_'
+      for builtin in readonly export; do
+        for options in -a -A -p -pa -aA; do
+          echo "$builtin $options:"
+          $builtin $options | grep ' zz_'
+        done
       done
 
   - name: "local -I keeps a dynamic variable dynamic"
@@ -1812,6 +1814,7 @@ cases:
         declare -A "m=([$k]=\$v)"; echo "${!m[*]} ${m[*]}"
         declare -A 'm=([$k]=$v)'; echo "${!m[*]} ${m[*]}"
         declare -A m=([$k]=$v); echo "${!m[*]} ${m[*]}"
+        export -A "e=([$k]=x)"; echo "${!e[*]}"
         (readonly -A "r=([$k]=x)"; echo "${!r[*]}")
         f() { local -A "l=([$k]=x)"; echo "${!l[*]}"; }; f
       done
@@ -1827,6 +1830,7 @@ cases:
         declare -a "a=([$k]=x)"; echo "${!a[*]}"
         declare b[$k]=x; declare "b[$k+5]=x"; echo "${!b[*]}"; unset b
         (readonly -a r=([$k]=x); echo "${!r[*]}")
+        export -a e=([$k]=x); echo "${!e[*]}"
       done
       shopt -s array_expand_once
       k='$i'

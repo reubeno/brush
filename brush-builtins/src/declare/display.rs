@@ -74,7 +74,9 @@ impl Request {
     const fn listing_lookup(&self) -> EnvironmentLookup {
         match self.verb {
             DeclareVerb::Local => EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local),
-            DeclareVerb::Declare | DeclareVerb::Readonly => EnvironmentLookup::Anywhere,
+            DeclareVerb::Declare | DeclareVerb::Readonly | DeclareVerb::Export => {
+                EnvironmentLookup::Anywhere
+            }
         }
     }
 
@@ -90,6 +92,7 @@ impl Request {
         let is_eligible = |variable: &ShellVariable| match self.verb {
             DeclareVerb::Declare | DeclareVerb::Local => true,
             DeclareVerb::Readonly => variable.is_readonly(),
+            DeclareVerb::Export => variable.is_exported(),
         };
         let variables = context
             .shell
@@ -146,14 +149,19 @@ impl Request {
             }),
             (changes.nameref, |v| v.variable.is_treated_as_nameref()),
             (changes.traced, |v| v.variable.is_trace_enabled()),
-            // What `readonly` itself gives selects nothing: all that it lists has that.
+            // What the builtin itself gives selects nothing: all that it lists has that.
             (
                 changes
                     .readonly
                     .filter(|_| !matches!(self.verb, DeclareVerb::Readonly)),
                 |v| v.variable.is_readonly(),
             ),
-            (changes.exported, |v| v.variable.is_exported()),
+            (
+                changes
+                    .exported
+                    .filter(|_| !matches!(self.verb, DeclareVerb::Export)),
+                |v| v.variable.is_exported(),
+            ),
         ];
         let attributes = options
             .into_iter()
@@ -171,13 +179,36 @@ impl Request {
         &self,
         context: &ExecutionContext<'_, impl ShellExtensions>,
     ) -> Result<(), Error> {
-        let mut selectors: Vec<Selector<functions::Registration>> = vec![];
-        if self.changes.exported == Some(true) {
-            selectors.push(functions::Registration::is_exported);
+        // Options for attributes that only variables have select no function.
+        let changes = &self.changes;
+        let for_variables = [
+            changes.indexed_array,
+            changes.associative_array,
+            changes.capitalize,
+            changes.integer,
+            changes.lowercase,
+            changes.nameref,
+            changes.uppercase,
+        ];
+        if for_variables.contains(&Some(true)) {
+            return Ok(());
         }
-        if self.verb.implies_attribute() || !self.variable_filter().is_empty() {
-            selectors.push(|_| false);
-        }
+
+        let options: [(bool, Selector<functions::Registration>); 2] = [
+            (
+                changes.exported == Some(true) || matches!(self.verb, DeclareVerb::Export),
+                functions::Registration::is_exported,
+            ),
+            (
+                // No function has these.
+                changes.readonly == Some(true) || changes.traced == Some(true),
+                |_| false,
+            ),
+        ];
+        let selectors: Vec<_> = options
+            .into_iter()
+            .filter_map(|(is_given, selector)| is_given.then_some(selector))
+            .collect();
 
         let functions = context
             .shell
