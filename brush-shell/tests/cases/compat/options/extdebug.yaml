@@ -230,7 +230,6 @@ cases:
       echo "line 3 - should print"
 
   - name: "extdebug with set -T - both affect DEBUG inheritance"
-    known_failure: true # TODO(BASH_COMMAND): quotes differ
     stdin: |
       shopt -s extdebug
       set -T
@@ -295,7 +294,6 @@ cases:
       recurse 3
 
   - name: "BASH_COMMAND shows compound command"
-    known_failure: true # TODO(BASH_COMMAND): quotes differ
     stdin: |
       shopt -s extdebug
       trap 'echo "cmd: $BASH_COMMAND"' DEBUG

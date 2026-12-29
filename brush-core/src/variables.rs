@@ -502,6 +502,18 @@ impl ShellVariable {
         }
     }
 
+    /// Returns the text of a variable that can be assigned any other text as it is: one that's not an
+    /// array, nor readonly, and has no attribute that changes what's assigned.
+    pub(crate) const fn plain_text_mut(&mut self) -> Option<&mut String> {
+        let takes_any_text = !self.readonly
+            && !self.treat_as_integer
+            && matches!(self.transform_on_update, ShellVariableUpdateTransform::None);
+        match &mut self.value {
+            ShellValue::String(text) if takes_any_text => Some(text),
+            _ => None,
+        }
+    }
+
     fn convert_value_str_for_assignment(&self, mut s: String) -> String {
         Self::apply_value_transforms(
             &mut s,

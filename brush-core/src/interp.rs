@@ -1205,6 +1205,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut assignments = vec![];
         let mut args: Vec<CommandArg> = vec![];
         let mut forms = OperandForms::default();
+        let mut alias_body = None;
 
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
@@ -1292,7 +1293,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                 //
                                 // N.B. Tokenizing first releases our borrow of the shell's aliases,
                                 // so we can take a mutable borrow of the shell to expand the words.
-                                let alias_words = tokenize_alias_body(&context.shell, alias_value);
+                                let body = alias_value.to_owned();
+                                let alias_words = tokenize_alias_body(&context.shell, &body);
                                 let mut alias_pieces = vec![];
                                 forms = OperandForms::default();
                                 for word in alias_words {
@@ -1301,6 +1303,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                         expand_argument(shell, &params, &word, &mut forms).await?,
                                     );
                                 }
+
+                                alias_body = Some(body);
 
                                 next_args.remove(0);
                                 alias_pieces.append(&mut next_args);
@@ -1318,6 +1322,21 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         // If we have a command, then execute it.
         if let Some(CommandArg::String(cmd_name)) = args.first() {
             let cmd_name = cmd_name.clone();
+            let write_source = |text: &mut String| {
+                use std::fmt::Write;
+                let _ = match alias_body {
+                    // Aliases are replaced before the command is what it is.
+                    Some(body) => write!(
+                        text,
+                        "{}",
+                        Self {
+                            word_or_name: Some(body.into()),
+                            ..self.clone()
+                        }
+                    ),
+                    None => write!(text, "{self}"),
+                };
+            };
             let mut stderr = params.stderr(&context.shell);
 
             let (owned_shell, parent_shell) = match context.shell {
@@ -1340,7 +1359,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(context, params, cmd_name, &assignments, args).await {
+            match execute_command(context, params, cmd_name, &assignments, args, write_source).await
+            {
                 Ok(result) => Ok(result),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
@@ -1389,6 +1409,7 @@ async fn execute_command(
     cmd_name: String,
     assignments: &[&ast::Assignment],
     args: Vec<CommandArg>,
+    write_source: impl FnOnce(&mut String),
 ) -> Result<ExecutionSpawnResult, error::Error> {
     // Run the command in a new ephemeral environment scope, for its variable assignments.
     let mut scoped;
@@ -1424,7 +1445,7 @@ async fn execute_command(
     cmd.process_group_id = context.process_group_id;
 
     // Run through any pre-execution hooks as best effort.
-    let _ = commands::on_preexecute(&mut cmd).await;
+    let _ = commands::on_preexecute(&mut cmd, write_source).await;
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?

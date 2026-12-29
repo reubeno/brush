@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    fmt::{Display, Write as _},
+    fmt::Display,
     path::{Path, PathBuf},
 };
 
@@ -168,13 +168,6 @@ impl From<CommandArg> for String {
 }
 
 impl CommandArg {
-    const fn to_string_len_hint(&self) -> usize {
-        match self {
-            Self::String(s) => s.len(),
-            Self::Assignment(_) | Self::Element { .. } => 0,
-        }
-    }
-
     /// Returns the argument as it's shown in the trace of its command: quoted as a whole if needed.
     /// Of a list, that's only the name; see [`Self::list_for_tracing`].
     pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
@@ -340,21 +333,37 @@ fn compose_env(
     env
 }
 
+/// Does what's to be done right before a command is executed.
+///
+/// # Arguments
+///
+/// * `cmd` - The command.
+/// * `source_text` - The command as it was written.
 pub(crate) async fn on_preexecute(
     cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
+    write_source: impl FnOnce(&mut String),
 ) -> Result<(), error::Error> {
     // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
     // executing commands). As in bash, `set -a` doesn't export it. For the commands of a trap
     // handler, it stays what it was when the trap was triggered.
     if !cmd.shell.call_stack().is_any_trap_active() {
-        cmd.shell.assign_env_var(
-            "BASH_COMMAND",
-            None,
-            variables::ShellValueLiteral::Scalar(format_command_args(&cmd.args)),
-            env::AssignmentOptions::builder()
-                .ignore_allexport(true)
-                .build(),
-        )?;
+        // This is done for every command, so it reuses the memory of the text before if it can.
+        let var = cmd.shell.env_mut().get_mut("BASH_COMMAND");
+        if let Some(text) = var.and_then(|(_, var)| var.plain_text_mut()) {
+            text.clear();
+            write_source(text);
+        } else {
+            let mut text = String::new();
+            write_source(&mut text);
+            cmd.shell.assign_env_var(
+                "BASH_COMMAND",
+                None,
+                variables::ShellValueLiteral::Scalar(text),
+                env::AssignmentOptions::builder()
+                    .ignore_allexport(true)
+                    .build(),
+            )?;
+        }
     }
 
     // Fire the DEBUG trap if one is registered.
@@ -366,24 +375,6 @@ pub(crate) async fn on_preexecute(
     }
 
     Ok(())
-}
-
-fn format_command_args(args: &[CommandArg]) -> String {
-    let capacity = args
-        .iter()
-        .map(CommandArg::to_string_len_hint)
-        .sum::<usize>()
-        + args.len().saturating_sub(1);
-    let mut result = String::with_capacity(capacity);
-
-    for (i, arg) in args.iter().enumerate() {
-        if i > 0 {
-            result.push(' ');
-        }
-        let _ = write!(result, "{arg}");
-    }
-
-    result
 }
 
 /// Represents a simple command to be executed.

@@ -1369,8 +1369,8 @@ impl Display for CommandPrefixOrSuffixItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::IoRedirect(io_redirect) => write!(f, "{io_redirect}"),
-            Self::Word(word) => write!(f, "{word}"),
-            Self::AssignmentWord(_assignment, word) => write!(f, "{word}"),
+            Self::Word(word) => word.fmt(f),
+            Self::AssignmentWord(_assignment, word) => word.fmt(f),
             Self::ProcessSubstitution(kind, subshell_command) => {
                 write!(f, "{kind}({subshell_command})")
             }
@@ -2029,7 +2029,7 @@ impl SourceLocation for Word {
 
 impl Display for Word {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.value)
+        f.write_str(&self.value)
     }
 }
 

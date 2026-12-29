@@ -270,7 +270,6 @@ cases:
       echo "after"
 
   - name: "trap ERR - has access to BASH_COMMAND"
-    known_failure: true # TODO(traps): ERR trap basic execution not implemented
     stdin: |
       trap 'echo "ERR for: $BASH_COMMAND"' ERR
       nonexistent_command_xyz 2>/dev/null
@@ -923,7 +922,6 @@ cases:
       echo "done"
 
   - name: "DEBUG trap - BASH_COMMAND reports commands before expansion"
-    known_failure: true # TODO: BASH_COMMAND improvements required
     stdin: |
       value=world
       trap 'case $BASH_COMMAND in echo*|declare*|printf*) echo "cmd: <$BASH_COMMAND>";; esac' DEBUG
@@ -1048,6 +1046,19 @@ cases:
     stdin: |
       trap 'echo x' USR1
       trap -P USR1
+
+  - name: "BASH_COMMAND shows a command as it was written, with aliases replaced"
+    stdin: |
+      shopt -s expand_aliases
+      alias say='echo "said"'
+      v="a  b"
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      say $v 'x' "$(true)"
+      x=1 y='a b' true <<< hi
+      declare q=(1 "$v")
+      cat <<X
+      $v
+      X
 
   - name: "BASH_COMMAND doesn't change while a trap is handled"
     stdin: |
