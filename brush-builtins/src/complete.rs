@@ -409,8 +409,12 @@ impl CompleteCommand {
             }
         }
         if let Some(function_name) = &spec.function_name {
-            let function_name =
-                escape::quote_if_needed(function_name, escape::QuoteMode::SingleQuote);
+            // Bash doesn't quote an empty name.
+            let function_name = if function_name.is_empty() {
+                "".into()
+            } else {
+                escape::quote_if_needed(function_name, escape::QuoteMode::SingleQuote)
+            };
             write!(s, " -F {function_name}")?;
         }
 
