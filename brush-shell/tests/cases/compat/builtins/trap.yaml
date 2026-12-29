@@ -1048,3 +1048,12 @@ cases:
     stdin: |
       trap 'echo x' USR1
       trap -P USR1
+
+  - name: "BASH_COMMAND doesn't change while a trap is handled"
+    stdin: |
+      f() { true; echo "in f: $BASH_COMMAND"; }
+      trap 'true; f; echo "$BASH_COMMAND"' DEBUG
+      true
+      trap - DEBUG
+      trap 'true; echo "$BASH_COMMAND"' ERR
+      false
