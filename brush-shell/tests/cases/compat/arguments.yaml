@@ -26,6 +26,23 @@ common_test_files:
   - path: "rccheck.sh"
     contents: |
       echo "RC[$RC_MARKER]"
+  # The first -t input unit includes the command on the same line as fi.
+  - path: "input-units.sh"
+    contents: |
+      if true; then
+        echo first
+      fi; echo same-unit
+      echo second
+  - path: "verbose-toggle.sh"
+    contents: |
+      set -v
+      echo visible
+      set +v
+      echo quiet
+  - path: "input-comment.sh"
+    contents: |
+      # A comment is itself an input unit for -t.
+      echo after-comment
 
 cases:
   - name: "-c mode arguments without --"
@@ -591,12 +608,61 @@ cases:
     args: ["-e", "+e", "-c", "false; echo after"]
 
   - name: "-v prints input as it is read"
-    known_failure: true # brush accepts -v but prints nothing
     args: ["-v", "-c", "echo hi"]
 
   - name: "--verbose prints input as it is read"
-    known_failure: true # brush accepts --verbose but prints nothing
     args: ["--verbose", "-c", "echo hi"]
+
+  - name: "-v prints the raw input of a script"
+    args: ["-v", "input-units.sh"]
+
+  - name: "-v prints the raw input from stdin"
+    args: ["-v", "-s"]
+    stdin: |
+      # Echo this comment too.
+      echo first
+      set +v
+      echo no-echo
+
+  - name: "-v follows changes between -c input units"
+    args:
+      - "-v"
+      - "-c"
+      - |
+        echo first
+        set +v
+        echo no-echo
+        set -v
+        echo last
+
+  - name: "set -v enables input echo inside a script"
+    args: ["verbose-toggle.sh"]
+
+  - name: "set -v enables input echo inside a command string"
+    args:
+      - "-c"
+      - |
+        set -v
+        echo visible
+        set +v
+        echo quiet
+
+  - name: "-t runs the first complete unit of a script"
+    args: ["-t", "input-units.sh"]
+
+  - name: "-t counts a leading comment as an input unit"
+    args: ["-t", "input-comment.sh"]
+
+  - name: "-tv echoes only the first complete unit of a script"
+    args: ["-tv", "input-units.sh"]
+
+  - name: "-t leaves a multi-line -c command intact"
+    args:
+      - "-t"
+      - "-c"
+      - |
+        echo first
+        echo second
 
   # Single-letter `set` options that bash also takes on its command line.
   - name: "-a on the command line"
