@@ -132,14 +132,12 @@ cases:
   # disappears when the function returns, and a same-name local is written instead of the global.
   #
   - name: "local -g creates a global rather than a local"
-    known_failure: true # TODO(local): `local -g` is ignored; the declaration is always local
     stdin: |
       f() { local -g g=1; }
       f
       declare -p g
 
   - name: "local -g updates the global while a same-name local shadows it"
-    known_failure: true # TODO(local): `local -g` is ignored; the declaration is always local
     stdin: |
       h=outer
       f() {
@@ -151,7 +149,6 @@ cases:
       echo "outside: $h"
 
   - name: "local -g carries its attributes and array kind to the global"
-    known_failure: true # TODO(local): `local -g` is ignored; the declaration is always local
     stdin: |
       f() {
           local -gx s=str
@@ -161,7 +158,6 @@ cases:
       declare -p s arr
 
   - name: "local -g with a bare name declares an unset global"
-    known_failure: true # TODO(local): `local -g` is ignored; the declaration is always local
     stdin: |
       f() { local -g bare; }
       f

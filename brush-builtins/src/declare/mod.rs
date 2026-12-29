@@ -444,8 +444,7 @@ impl Request {
     /// Returns where the variable is that an operand is about.
     fn target(&self, shell: &Shell<impl ShellExtensions>, operand: &Operand) -> Target {
         let is_local = match self.verb {
-            DeclareVerb::Local => true,
-            DeclareVerb::Declare => shell.in_function() && !self.create_global,
+            DeclareVerb::Declare | DeclareVerb::Local => shell.in_function() && !self.create_global,
             DeclareVerb::Readonly | DeclareVerb::Export => false,
         };
         let (scope, lookup) = if is_local {
