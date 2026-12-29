@@ -226,3 +226,10 @@ cases:
       f() { local -I m[k]+=b; declare -p m; }
       f
       declare -p m
+
+  - name: "A local variable that shadows an exported one is exported"
+    known_failure: true # TODO(local): it isn't
+    stdin: |
+      export v=outer
+      f() { local v=inner; env | grep '^v='; }
+      f

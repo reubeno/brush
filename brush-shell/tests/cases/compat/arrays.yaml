@@ -985,3 +985,21 @@ cases:
       m[""]=1
       echo "status: $?"
       declare -p m
+
+  - name: "Arithmetic takes the subscript of an associative array as a key"
+    known_failure: true # TODO(arithmetic): it's evaluated as a number
+    stdin: |
+      declare -A m
+      ((m[k] = 5))
+      let 'm[k]+=1'
+      echo "${m[k]} ${#m[@]}"
+
+  - name: "The integer attribute applies to lists and appended text"
+    known_failure: true # TODO(variables): they aren't evaluated
+    stdin: |
+      declare -ai a
+      a=(1+1 2*3)
+      a+=(1+2)
+      declare -i n=5
+      n+=n
+      echo "${a[*]} $n"
