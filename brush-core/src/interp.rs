@@ -1580,15 +1580,16 @@ async fn apply_assignment(
         }
     }
 
+    // Bash expands the value before the subscript.
     let variable_name = assignment.name.base_name();
+    let new_value = expand_assignment_value(shell, params, &assignment.value, kind).await?;
+    let new_value = ShellValueLiteral::from_expanded(new_value);
     let expanded_subscript = match &assignment.name {
         ast::AssignmentName::VariableName(_) => None,
         ast::AssignmentName::ArrayElementName(_, subscript) => {
             Some(expand_subscript(shell, params, subscript, kind).await?)
         }
     };
-    let new_value = expand_assignment_value(shell, params, &assignment.value, kind).await?;
-    let new_value = ShellValueLiteral::from_expanded(new_value);
 
     if shell.options().print_commands_and_arguments {
         let op = if assignment.append { "+=" } else { "=" };

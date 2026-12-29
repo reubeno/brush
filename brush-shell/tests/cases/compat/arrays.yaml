@@ -960,7 +960,6 @@ cases:
       echo "${m[x y]} ${m[i + 1]} ${#m[@]}"
 
   - name: "The value of an element's assignment is expanded before its subscript"
-    known_failure: true # TODO(arrays): the subscript is expanded first
     stdin: |
       i=0
       a[$((i++))]=$i
