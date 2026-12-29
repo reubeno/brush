@@ -728,7 +728,7 @@ pub fn parse_scalar_assignment(
 }
 
 /// Parses text as a compound assignment value, returning its optionally-keyed element words.
-/// Returns `None` if the text is not a well-formed compound value.
+/// It's an error if the text is not a well-formed compound value.
 ///
 /// This exists so that text which only becomes recognizable as a compound value *after* expansion
 /// can be reinterpreted without reconstructing and re-parsing a whole assignment word.
@@ -737,17 +737,13 @@ pub fn parse_scalar_assignment(
 ///
 /// * `value` - The candidate compound value text, including its enclosing parentheses.
 /// * `options` - The parser options to use.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "kept for upcoming callers; crate-private until its error handling is settled"
-)]
-pub(crate) fn parse_compound_assignment_value(
+pub fn parse_compound_assignment_value(
     value: &str,
     options: &ParserOptions,
-) -> Option<Vec<(Option<ast::Word>, ast::Word)>> {
-    let elements = crate::parser::parse_compound_assignment_value(value, options)?;
-    parse_array_elements(elements.iter(), options).ok()
+) -> Result<Vec<(Option<ast::Word>, ast::Word)>, error::WordParseError> {
+    crate::parser::parse_compound_assignment_value(value, options)
+        .and_then(|elements| parse_array_elements(elements.iter(), options).ok())
+        .ok_or_else(|| error::WordParseError::CompoundAssignmentValue(value.to_owned()))
 }
 
 /// Parses the part of an array assignment before its `(`, i.e. a name and equals sign (e.g., `a=`,
@@ -2231,24 +2227,24 @@ mod tests {
         let options = ParserOptions::default();
         let parse = |value| super::parse_compound_assignment_value(value, &options);
 
-        assert_matches!(parse("()").as_deref(), Some([]));
+        assert_matches!(parse("()").as_deref(), Ok([]));
 
-        assert_matches!(parse("(1 2)").as_deref(), Some([(None, first), (None, second)])
+        assert_matches!(parse("(1 2)").as_deref(), Ok([(None, first), (None, second)])
             if first.value == "1" && second.value == "2");
 
         assert_matches!(
             parse(r#"([key]=value "other one")"#).as_deref(),
-            Some([(Some(key), value), (None, other)])
+            Ok([(Some(key), value), (None, other)])
                 if key.value == "key"
                     && value.value == "value"
                     && other.value == r#""other one""#);
 
         // Text that is not exclusively a compound value must not be accepted; otherwise trailing
         // shell syntax hidden in an expanded value would be silently dropped.
-        assert!(parse(r#"(x); printf "INJECTED\n"; #"#).is_none());
-        assert!(parse("(unterminated").is_none());
-        assert!(parse("plain text").is_none());
-        assert!(parse("").is_none());
+        assert!(parse(r#"(x); printf "INJECTED\n"; #"#).is_err());
+        assert!(parse("(unterminated").is_err());
+        assert!(parse("plain text").is_err());
+        assert!(parse("").is_err());
     }
 
     #[test]

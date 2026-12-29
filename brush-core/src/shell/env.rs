@@ -52,8 +52,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// A subscript in a list can't be empty, and neither can a key. (On its own, an empty subscript of
     /// an indexed array is 0.)
     ///
-    /// Everything must have been expanded already, and nothing is expanded again. That's on
-    /// purpose, although bash expands some subscripts of an indexed array once more.
+    /// Everything must have been expanded already (for a subscript, see [`Self::expand_subscript`]),
+    /// and nothing is expanded again. That's on purpose, although for `a=([sub]=x)` and an indexed
+    /// array, bash does that. `declare` and its like, which expand more, do so themselves.
     ///
     /// Text assigned to a variable, and not to an element of it, also marks the variable exported if
     /// the shell's `allexport` option (`set -a`) is on, unless it's a dynamic variable or `options`

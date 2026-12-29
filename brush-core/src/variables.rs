@@ -578,6 +578,18 @@ impl ShellVariable {
         }
     }
 
+    /// Makes a dynamic variable an ordinary one, whose value is what the dynamic one was. Has no
+    /// effect on other variables.
+    ///
+    /// # Arguments
+    ///
+    /// * `shell` - The shell in which the variable is being resolved.
+    pub fn resolve_in_place(&mut self, shell: &Shell<impl extensions::ShellExtensions>) {
+        if matches!(self.value, ShellValue::Dynamic { .. }) {
+            self.value = self.resolve_value(shell);
+        }
+    }
+
     /// Returns the canonical attribute flag string for this variable.
     pub fn attribute_flags(&self, shell: &Shell<impl extensions::ShellExtensions>) -> String {
         let value = self.resolve_value(shell);
@@ -811,6 +823,11 @@ impl ArrayLiteral {
     /// * `elements` - The elements, each an optional key and a value.
     pub const fn new(elements: Vec<(Option<String>, String)>) -> Self {
         Self(elements)
+    }
+
+    /// Returns the elements, as they're given to [`Self::new`].
+    pub fn into_elements(self) -> Vec<(Option<String>, String)> {
+        self.0
     }
 }
 

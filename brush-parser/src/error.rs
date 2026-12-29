@@ -128,6 +128,10 @@ pub enum WordParseError {
     /// An error occurred while parsing a word.
     #[error("failed to parse word '{0}'")]
     Word(String, ParseErrorLocation),
+
+    /// Text isn't the value of a compound assignment.
+    #[error("not a compound assignment value: '{0}'")]
+    CompoundAssignmentValue(String),
 }
 
 /// Represents an error that occurred while parsing a (non-extended) test command.

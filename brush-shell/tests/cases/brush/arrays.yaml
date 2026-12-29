@@ -1,6 +1,7 @@
 name: "Arrays"
-# Bash expands some subscripts twice: an indexed array's in a list, `a=([sub]=x)`, and any array's in a
-# declaration, `declare a[sub]=x`. brush expands them once, on purpose, as both do for `a[sub]=x`.
+# Bash expands the subscripts in a list for an indexed array, `a=([sub]=x)`, twice. brush expands them
+# once, on purpose, as both do for `a[sub]=x`. (In the operands of `declare` and `unset`, it does what
+# bash does.)
 cases:
   - name: "The value of a list's subscript isn't expanded again"
     ignore_stderr: true
@@ -8,22 +9,12 @@ cases:
       k='$(touch ran; echo 1)'
       (a=([$k]=x); echo "not reached"); echo "plain: $?"
       (a=(p q); a+=(["1+$k"]=x); echo "not reached"); echo "append: $?"
-      (declare a=([$k]=x)); echo "declare: $?"
-      (declare a[$k]=x); echo "declare element: $?"
-      (f() { local a=([$k]=x); }; f); echo "local: $?"
-      (readonly a=([$k]=x)); echo "readonly: $?"
-      (export a=([$k]=x)); echo "export: $?"
       [[ -e ran ]] && echo "the value was run"
       echo "done"
     expected_exit_code: 0
     expected_stdout: |
       plain: 1
       append: 1
-      declare: 1
-      declare element: 1
-      local: 1
-      readonly: 1
-      export: 1
       done
 
   - name: "Text in a list's subscript isn't expanded a second time"
@@ -46,3 +37,36 @@ cases:
       "1": 1
       \1: 1
       declare -a a=([3]="y" [4]="x" [6]="z")
+
+  # TODO(arrays): the parser doesn't read these keys, so the list is refused.
+  - name: "A key with a space or a bracket in a quoted list isn't run"
+    ignore_stderr: true
+    stdin: |
+      for k in 'a $(touch ran)' 'a[$(touch ran)]' 'a $(touch ran) [b'; do
+        declare -A "m=([$k]=x)"; echo "$?"
+      done
+      [[ -e ran ]] && echo "the value was run"
+      echo "done"
+    expected_exit_code: 0
+    expected_stdout: |
+      1
+      1
+      1
+      done
+
+  # Bash expands a subscript in arithmetic. brush refuses it, unless it's a plain expression.
+  - name: "A subscript within a subscript isn't expanded when it's evaluated"
+    ignore_stderr: true
+    stdin: |
+      a=(1 2 3) k='x[$(echo>ran)]'
+      (unset a[$k]); echo "unset: $?"
+      (declare 'a[$k]=x'); echo "declare: $?"
+      declare -p a
+      [[ -e ran ]] && echo "the value was run"
+      echo "done"
+    expected_exit_code: 0
+    expected_stdout: |
+      unset: 1
+      declare: 1
+      declare -a a=([0]="1" [1]="2" [2]="3")
+      done

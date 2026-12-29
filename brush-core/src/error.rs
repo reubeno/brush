@@ -37,6 +37,14 @@ pub enum ErrorKind {
     #[error("cannot assign list to array member")]
     AssigningListToArrayMember,
 
+    /// Text that's to be read as a list for an array isn't one.
+    #[error("syntax error in array assignment: {0}")]
+    InvalidArrayLiteral(String),
+
+    /// A variable that's an array can't be made one that isn't.
+    #[error("cannot destroy array variables in this way")]
+    RemovingArrayAttribute,
+
     /// An element that's assigned to an array has an empty subscript.
     #[error("{0}: bad array subscript")]
     BadArraySubscript(String),

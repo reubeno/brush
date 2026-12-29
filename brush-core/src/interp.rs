@@ -1504,31 +1504,47 @@ async fn expand_assignment_value(
     value: &ast::AssignmentValue,
     kind: ArrayKind,
 ) -> Result<ast::AssignmentValue, error::Error> {
-    let elements = match value {
-        ast::AssignmentValue::Scalar(s) => {
-            let expanded = expansion::basic_expand_assignment_word(shell, params, s).await?;
-            return Ok(ast::AssignmentValue::Scalar(expanded.into()));
-        }
-        ast::AssignmentValue::Array(elements) => elements,
-    };
+    Ok(match value {
+        ast::AssignmentValue::Scalar(s) => ast::AssignmentValue::Scalar(
+            expansion::basic_expand_assignment_word(shell, params, s)
+                .await?
+                .into(),
+        ),
+        ast::AssignmentValue::Array(elements) => ast::AssignmentValue::Array(
+            expand_elements(shell, params, elements, kind)
+                .await?
+                .into_iter()
+                .map(|(subscript, value)| (subscript.map(Into::into), value.into()))
+                .collect(),
+        ),
+    })
+}
 
+/// Expands the elements of a list, without evaluating their subscripts. One without a subscript can
+/// become any number of elements.
+pub(crate) async fn expand_elements(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    elements: &[(Option<ast::Word>, ast::Word)],
+    kind: ArrayKind,
+) -> Result<Vec<(Option<String>, String)>, error::Error> {
     let mut expanded = vec![];
     for (subscript, value) in elements {
         if let Some(subscript) = subscript {
             let subscript = expand_subscript(shell, params, &subscript.value, kind).await?;
             let value = expansion::basic_expand_assignment_word(shell, params, value).await?;
-            expanded.push((Some(subscript.into()), value.into()));
+            expanded.push((Some(subscript), value));
         } else {
             // Array elements are treated as regular words, not assignments
             let values = expansion::full_expand_and_split_word(shell, params, value).await?;
-            expanded.extend(values.into_iter().map(|value| (None, value.into())));
+            expanded.extend(values.into_iter().map(|value| (None, value)));
         }
     }
-    Ok(ast::AssignmentValue::Array(expanded))
+    Ok(expanded)
 }
 
 /// Expands the subscript of an element of an array, without evaluating it.
-async fn expand_subscript(
+pub(crate) async fn expand_subscript(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     subscript: &str,

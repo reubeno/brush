@@ -66,7 +66,6 @@ cases:
       echo "pipeline: ${PIPESTATUS[0]}"
 
   - name: "readonly reports a readonly variable and goes on"
-    known_failure: true # TODO(readonly): stops at a readonly variable instead of going on to the next operand
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -192,7 +191,6 @@ cases:
       declare -p s r v ra
 
   - name: "readonly rejects a subscripted name"
-    known_failure: true # TODO(readonly): the whole array is made readonly
     ignore_stderr: true # error wording differs
     stdin: |
       a=(1)
@@ -224,7 +222,6 @@ cases:
       declare -p v
 
   - name: "readonly -a and -A without a value don't make a new variable an array"
-    known_failure: true # TODO(readonly): they do
     stdin: |
       readonly -a a
       readonly -A m
@@ -279,7 +276,6 @@ cases:
       declare -p r s e f
 
   - name: "readonly -a assigns a quoted list"
-    known_failure: true # TODO(readonly): a quoted declaration with a list isn't assigned
     stdin: |
       readonly -a 'a=(1 2)'
       declare -p a

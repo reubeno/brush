@@ -1,6 +1,6 @@
 use brush_core::{CommandArg, ExecutionResult, builtins};
 
-use crate::declare::{DeclareVerb, Request};
+use crate::declare::{DeclareError, DeclareVerb, Request};
 
 /// Mark shell variables as read-only, or display those that are.
 #[derive(winnow_args::Args)]
@@ -30,7 +30,7 @@ pub(crate) struct ReadonlyCommand {
 brush_winnow_args_adapter::impl_parse_args!(ReadonlyCommand, declarations = declarations);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadonlyCommand {
-    type Error = brush_core::Error;
+    type Error = DeclareError;
 
     async fn execute(
         self,
@@ -41,6 +41,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadonlyCommand 
         request.print = self.print;
         request.changes.indexed_array = self.make_indexed_array.then_some(true);
         request.changes.associative_array = self.make_associative_array.then_some(true);
-        request.execute(&self.declarations, context)
+        request.execute(&self.declarations, context).await
     }
 }

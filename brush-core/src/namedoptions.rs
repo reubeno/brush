@@ -459,6 +459,12 @@ static SET_O_OPTIONS: LazyLock<HashMap<&'static str, ShellOptionDef>> = LazyLock
     ])
 });
 
+/// Sets `array_expand_once`, or `assoc_expand_once`, which is another name for it.
+const fn set_array_expand_once(options: &mut RuntimeOptions, value: bool) {
+    options.array_expand_once = value;
+    options.assoc_expand_once = value;
+}
+
 static SHOPT_OPTIONS: LazyLock<HashMap<&'static str, ShellOptionDef>> = LazyLock::new(|| {
     HashMap::from([
         (
@@ -470,17 +476,11 @@ static SHOPT_OPTIONS: LazyLock<HashMap<&'static str, ShellOptionDef>> = LazyLock
         ),
         (
             "array_expand_once",
-            ShellOptionDef::new(
-                |options| options.array_expand_once,
-                |options, value| options.array_expand_once = value,
-            ),
+            ShellOptionDef::new(|options| options.array_expand_once, set_array_expand_once),
         ),
         (
             "assoc_expand_once",
-            ShellOptionDef::new(
-                |options| options.assoc_expand_once,
-                |options, value| options.assoc_expand_once = value,
-            ),
+            ShellOptionDef::new(|options| options.assoc_expand_once, set_array_expand_once),
         ),
         (
             "bash_source_fullpath",

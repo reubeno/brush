@@ -982,6 +982,7 @@ cases:
       echo "$?"; declare -p m
       n+=([a]=1 [""]=2 [b]=3)
       echo "$?"; echo "${#n[@]} ${n[o]} ${n[a]}"
+      declare -A 'q=([a]=1 [$k]=2 [b]=3)'; echo "$?"; declare -p q
 
   - name: "Assigning to an element with an empty key fails"
     ignore_stderr: true # error wording differs

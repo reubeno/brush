@@ -227,7 +227,6 @@ cases:
       declare -p BASH_ALIASES
 
   - name: "declare reports a failing operand and goes on"
-    known_failure: true # TODO(declare): stops at the first operand it can't apply instead of going on to the next
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -730,34 +729,29 @@ cases:
       declare -p -n 2>/dev/null | sort
 
   - name: "Single-quoted scalar assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'x=hello'
       echo "$x"
 
   - name: "Single-quoted scalar with dollar sign preserved"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       Y=world
       declare 'x=$Y'
       echo "$x"
 
   - name: "Double-quoted scalar assignment expands"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       Y=world
       declare "x=$Y"
       echo "$x"
 
   - name: "Single-quoted array assignment with -a"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a 'arr=(1 2 3)'
       echo "${arr[@]}"
       echo "${#arr[@]}"
 
   - name: "Single-quoted array assignment with deferred expansion"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a b"
       declare -a 'arr=(${X})'
@@ -765,7 +759,6 @@ cases:
       echo "${#arr[@]}"
 
   - name: "Single-quoted array assignment with IFS splitting"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a,b"
       IFS=, declare -a 'arr=(${X})'
@@ -773,7 +766,6 @@ cases:
       echo "${#arr[@]}"
 
   - name: "Double-quoted compound assignment with escaped expansion"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a b"
       declare -a "arr=(\${X})"
@@ -781,7 +773,6 @@ cases:
       echo "${#arr[@]}"
 
   - name: "Variable-generated compound assignment syntax"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a b"
       value='(${X})'
@@ -790,7 +781,6 @@ cases:
       echo "${#arr[@]}"
 
   - name: "Command-substitution-generated compound assignment syntax"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a b"
       declare -a "arr=$(printf '(%s)' '${X}')"
@@ -798,7 +788,6 @@ cases:
       echo "${#arr[@]}"
 
   - name: "Single-quoted compound value in parsed assignment is reparsed"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a b"
       declare -a arr='(${X})'
@@ -806,13 +795,11 @@ cases:
       echo "${#arr[@]}"
 
   - name: "Single-quoted array assignment without -a is scalar"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'arr=(1 2 3)'
       declare -p arr
 
   - name: "Single-quoted array assignment Gentoo rpm.eclass pattern"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       RPM_COMPRESS_TYPE="lzma zstd"
       IFS=, declare -a 'types=(${RPM_COMPRESS_TYPE})'
@@ -820,7 +807,6 @@ cases:
       echo "${#types[@]}"
 
   - name: "local -a single-quoted array assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       f() {
         X="a b"
@@ -830,13 +816,11 @@ cases:
       f
 
   - name: "Single-quoted indexed element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'arr[0]=hello'
       declare -p arr
 
   - name: "Quoted array assignment does not execute value as shell code"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       payload='(x); printf "INJECTED\n"; #'
       declare -a "arr=$payload"
@@ -851,7 +835,6 @@ cases:
       declare -p arr
 
   - name: "Quoted array assignment applies uppercase attribute"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -au 'arr=(ab Cd)'
       declare -p arr
@@ -864,21 +847,18 @@ cases:
       declare -p arr
 
   - name: "Quoted assignment uses existing indexed array type"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       arr=(old)
       declare 'arr=(new values)'
       declare -p arr
 
   - name: "Quoted assignment uses existing associative array type"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -A map=([old]=value)
       declare 'map=([new]=value [other]=two)'
       declare -p map
 
   - name: "Quoted assignment uses declaration target scope"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       arr=(global)
       f() {
@@ -890,7 +870,6 @@ cases:
       declare -p arr
 
   - name: "Quoted global assignment ignores local array type"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       arr=global
       f() {
@@ -902,7 +881,6 @@ cases:
       declare -p arr
 
   - name: "Quoted local declaration does not inherit global array type"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       arr=(global)
       f() {
@@ -913,61 +891,52 @@ cases:
       declare -p arr
 
   - name: "Single-quoted nonzero indexed element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'arr[5]=hello'
       declare -p arr
 
   - name: "Single-quoted indexed element append assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a arr=([0]=one)
       declare 'arr[0]+=two'
       declare -p arr
 
   - name: "Single-quoted associative element append assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -A map=([key]=one)
       declare 'map[key]+=two'
       declare -p map
 
   - name: "Single-quoted arithmetic indexed element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'arr[2+2]=value'
       declare -p arr
 
   - name: "Single-quoted variable arithmetic indexed element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       index=3
       declare 'arr[index+1]=value'
       declare -p arr
 
   - name: "Single-quoted parameter-expanded indexed element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       index=3
       declare 'arr[$index+1]=value'
       declare -p arr
 
   - name: "Single-quoted command-substitution indexed element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       index=3
       declare 'arr[$(echo 2)+index]=value'
       declare -p arr
 
   - name: "Single-quoted parameter-expanded associative element assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       key="space key"
       declare -A 'map[$key]=value'
       declare -p map
 
   - name: "Single-quoted indexed subscript expands without re-expanding value"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       index=2
       value=expanded
@@ -975,7 +944,6 @@ cases:
       declare -p arr
 
   - name: "Single-quoted associative subscript expands without re-expanding value"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       key="space key"
       value=expanded
@@ -983,7 +951,6 @@ cases:
       declare -p map
 
   - name: "Single-quoted append assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'text=one'
       declare 'text+=two' 2>/dev/null
@@ -991,14 +958,12 @@ cases:
       declare -p text
 
   - name: "Single-quoted array-like scalar assignment with +a"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare +a 'arr=(1 2)'
       echo "status: $?"
       declare -p arr
 
   - name: "Cannot remove indexed array attribute with +a"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a arr=(1 2)
       declare +a arr 2>/dev/null
@@ -1013,7 +978,6 @@ cases:
       declare -p arr
 
   - name: "Single-quoted associative array assignment"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -A 'map=([alpha]=one [beta]=two)' 2>/dev/null
       echo "status: $?"
@@ -1043,7 +1007,6 @@ cases:
       f
 
   - name: "Function shadowing declare is reached through command"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare() { echo "shadow declare: [$*]"; }
       command declare cx=1
@@ -1066,7 +1029,6 @@ cases:
       declare -p arr
 
   - name: "Temporary IFS does split a quoted compound declare operand"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       X="a,b"
       IFS=, declare -a 'arr=(${X})'
@@ -1125,14 +1087,12 @@ cases:
   # like a subscript.
   #
   - name: "Assignment value ending in a bracket is not a subscripted name"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       v='[a]'
       declare "x=$v"
       declare -p x
 
   - name: "Assignment value containing brackets is preserved"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare 'a[1]=v[2]'
       declare -p a
@@ -1146,7 +1106,6 @@ cases:
   # Regression coverage: `+a`/`+A` report why they refuse to remove an array attribute.
   #
   - name: "Removing array attribute reports an error"
-    known_failure: true # TODO: declare improvements required
     ignore_stderr: true
     stdin: |
       declare -a arr=(1 2)
@@ -1155,7 +1114,6 @@ cases:
       declare -p arr
 
   - name: "Removing array attribute from a declared but unset array fails"
-    known_failure: true # TODO: declare improvements required
     ignore_stderr: true
     stdin: |
       declare -a arr
@@ -1164,7 +1122,6 @@ cases:
       declare -p arr
 
   - name: "Removing associative array attribute fails"
-    known_failure: true # TODO: declare improvements required
     ignore_stderr: true
     stdin: |
       declare -A map=([k]=v)
@@ -1187,7 +1144,6 @@ cases:
   # deliberately expands to command-substitution syntax, so a second expansion is visible in the
   # result and the two cases cannot be collapsed without failing.
   - name: "Subscript of a parsed element assignment is expanded a second time"
-    known_failure: true # Not expanded again, on purpose: see cases/brush/arrays.yaml
     stdin: |
       key='$(echo SECOND)'
       declare -A m
@@ -1201,7 +1157,6 @@ cases:
       declare -p m
 
   - name: "Quoted element subscript is expanded exactly once"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       key='$(echo SECOND)'
       declare -A m
@@ -1228,7 +1183,6 @@ cases:
   - name: "Compound value assigned to an array element targets the whole array"
     # A shell drops the subscript and applies the compound assignment to the whole array; brush
     # stores the compound text as the element's literal value.
-    known_failure: true
     stdin: |
       declare -a n=(1)
       declare -a 'n[0]=(9 8)'
@@ -1420,7 +1374,6 @@ cases:
       f() { local 1x=2 2>&1 | strip; }; f
 
   - name: "Quoted declaration with = in its subscript"
-    known_failure: true # TODO(declare): a quoted declaration whose subscript contains `=` isn't assigned
     ignore_stderr: true
     stdin: |
       declare -A m
@@ -1448,7 +1401,6 @@ cases:
       $cmd w=$v; declare -p w
 
   - name: "A quoted declaration's subscript is expanded and evaluated"
-    known_failure: true # TODO(declare): a word operand's subscript is used as written
     stdin: |
       i=3
       declare 'a[$i]=x'
@@ -1606,7 +1558,7 @@ cases:
   # A list that a declaration can't assign is an assignment error, which drops the rest of the line.
   #
   - name: "Declaring a readonly variable with a list drops the rest of the line"
-    known_failure: true # TODO(declare): runs the rest of the line
+    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true # error wording differs
     stdin: |
       readonly r=1
@@ -1614,7 +1566,7 @@ cases:
       echo "next line: $?"
 
   - name: "Declaring an array with a list of the other kind drops the rest of the line"
-    known_failure: true # TODO(declare): runs the rest of the line
+    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true # error wording differs
     stdin: |
       declare -A m=([k]=v)
@@ -1622,14 +1574,33 @@ cases:
       echo "next line: $?"
 
   - name: "Declaring an array element with a list drops the rest of the line"
-    known_failure: true # TODO(declare): runs the rest of the line
+    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true # error wording differs
     stdin: |
       declare a[1]=(x y); echo "same line: $?"
       echo "next line: $?"
 
+  - name: "A subscript that can't be evaluated ends the builtin"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare 'a[1/0]=x' b=1
+      echo "status: $?"
+      declare -p b
+
+  - name: "Refusing a list names the variable"
+    stdin: |
+      readonly r=1
+      declare -A m=([k]=v)
+      declare -a a=(x)
+      (declare r=(1 2)) 2>&1 | grep -o 'r: readonly variable'
+      (readonly r=(1 2)) 2>&1 | grep -o 'r: readonly variable'
+      (export r=(1 2)) 2>&1 | grep -o 'r: readonly variable'
+      f() { local -r v=1; local v=(1 2); }
+      (f) 2>&1 | grep -o 'v: readonly variable'
+      (declare -a m=(1)) 2>&1 | grep -o 'm: cannot convert associative to indexed array'
+      (declare a[1]=(x y)) 2>&1 | grep -o 'a\[1\]: cannot assign list to array member'
+
   - name: "Attributes aren't set when a readonly variable refuses the value"
-    known_failure: true # TODO(declare): the attributes are set before the value is refused
     ignore_stderr: true # error wording differs
     stdin: |
       readonly r=1
@@ -1649,7 +1620,6 @@ cases:
       declare -p n
 
   - name: "Declaring a local scalar as an array drops its value"
-    known_failure: true # TODO(declare): the value becomes element 0, as it does for a global
     stdin: |
       f() {
         local s=x t=y
@@ -1659,13 +1629,11 @@ cases:
       f
 
   - name: "Declaring a local scalar with an appended list drops its value"
-    known_failure: true # TODO(declare): the value becomes element 0, as it does for a global
     stdin: |
       f() { local s=x; declare s+=(y); declare -p s; }
       f
 
   - name: "Declaring a subscripted name makes an existing variable an array"
-    known_failure: true # TODO(declare): the variable is left as it is
     stdin: |
       v=x
       declare 'v[0]'
@@ -1675,7 +1643,6 @@ cases:
       declare -p u
 
   - name: "Declaring a name with text after its subscript fails"
-    known_failure: true # TODO(declare): the name before the first bracket is declared as an array
     ignore_stderr: true # error wording differs
     stdin: |
       declare 'a[1][2]'; echo "status: $?"
@@ -1683,7 +1650,6 @@ cases:
       declare -p a b
 
   - name: "Quoted declarations see what the ones before them assigned"
-    known_failure: true # TODO(declare): a quoted declaration with a subscript or a list isn't assigned
     stdin: |
       i=5
       declare 'a[i]=x' i=9 'b[i]=y'
@@ -1692,7 +1658,6 @@ cases:
       declare -p d
 
   - name: "Quoted declaration of a list splits expansions, but not literal text"
-    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
     stdin: |
       IFS=,
       v=p,q
@@ -1700,21 +1665,18 @@ cases:
       declare -p a
 
   - name: "Quoted declaration of a list appends"
-    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
     stdin: |
       a=(1)
       declare -a 'a+=(2 3)'
       declare -p a
 
   - name: "Quoted declaration of an element takes a list as text without -a"
-    known_failure: true # TODO(declare): a quoted declaration with a subscript isn't assigned
     stdin: |
       a=(1 2)
       declare 'a[0]=(x y)'
       declare -p a
 
   - name: "Quoted declaration of a list with an empty subscript succeeds"
-    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
     ignore_stderr: true # error wording differs
     stdin: |
       # Unlike in an unquoted list, that's only a warning.
@@ -1751,6 +1713,17 @@ cases:
       declare a[$((i++))]=$i b=([$((i++))]=$i)
       declare -p a b
 
+  - name: "A declaration whose value can't be evaluated leaves the variable declared"
+    ignore_stderr: true
+    stdin: |
+      declare -rx 'a[1/0]=x'
+      declare -xa 'b=(x [1/0]=y)'
+      declare -xa c=(x [1/0]=y)
+      readonly d=(x [1/0]=y)
+      declare -xa 'e=(x (y))'
+      declare -a f; declare 'f[1/0]=x'
+      declare -p a b c d e f
+
   - name: "declare -a with -A is only refused if there's something to declare"
     stdin: |
       declare -a x=(1); declare -A m=([k]=1)
@@ -1778,4 +1751,108 @@ cases:
       for options in -a -A -p -pa -aA; do
         echo "readonly $options:"
         readonly $options | grep ' zz_'
+      done
+
+  - name: "local -I keeps a dynamic variable dynamic"
+    stdin: |
+      f() {
+        local -I RANDOM
+        a=$RANDOM$RANDOM$RANDOM b=$RANDOM$RANDOM$RANDOM
+        [[ $a == "$b" ]] && echo same || echo different
+      }
+      f
+
+  - name: "A process substitution in a quoted list"
+    known_failure: true # TODO(parser): text with one isn't read as a list
+    stdin: |
+      declare -a 'a=(<(true) x)'
+      echo "${#a[@]} ${a[1]}"
+
+  - name: "The subscript of an element is expanded again however it's written"
+    min_oracle_version: "5.3"
+    stdin: |
+      HOME=/home/me
+      show() { echo "$1: $k: ${!m[*]}"; m=(); }
+      f() { local -A m; local "m[$k]=x"; show local; local m[$k]=x; show "local, unquoted"; }
+      declare -A m
+      for k in '$HOME' 'a\b' '~' '"q"' "'s'" '$(echo z)' '`echo z`'; do
+        declare "m[$k]=x"; show quoted
+        declare 'm[$k]=x'; show single-quoted
+        declare m[$k]=x; show unquoted
+        declare m["$k"]=x; show "partly quoted"
+        v="m[$k]=x"; declare "$v"; show variable
+        typeset m[$k]=x; show typeset
+        command declare "m[$k]=x"; show command
+        builtin declare "m[$k]=x"; show builtin
+        f
+      done
+
+  - name: "The subscript of an element isn't expanded again with array_expand_once unless it's quoted"
+    min_oracle_version: "5.3"
+    stdin: |
+      HOME=/home/me
+      show() { echo "$1: $k: ${!m[*]}"; m=(); }
+      declare -A m
+      for option in array_expand_once assoc_expand_once; do
+        shopt -s $option
+        for k in '$HOME' 'a\b' '$(echo z)'; do
+          declare "m[$k]=x"; show quoted
+          declare 'm[$k]=x'; show single-quoted
+          declare m[$k]=x; show unquoted
+          command declare "m[$k]=x"; show command
+        done
+        shopt -u $option
+      done
+
+  - name: "Subscripts in a quoted list are expanded"
+    min_oracle_version: "5.3"
+    stdin: |
+      HOME=/home/me v=w
+      for k in '$HOME' 'a\b' '~' '"q"' '$(echo z)'; do
+        declare -A "m=([$k]=\$v)"; echo "${!m[*]} ${m[*]}"
+        declare -A 'm=([$k]=$v)'; echo "${!m[*]} ${m[*]}"
+        declare -A m=([$k]=$v); echo "${!m[*]} ${m[*]}"
+        (readonly -A "r=([$k]=x)"; echo "${!r[*]}")
+        f() { local -A "l=([$k]=x)"; echo "${!l[*]}"; }; f
+      done
+
+  - name: "Subscripts in a list for an indexed array are expanded again"
+    min_oracle_version: "5.3"
+    ignore_stderr: true
+    stdin: |
+      i=3
+      for k in '$i' '$(echo 2)' 'i+1'; do
+        declare -a a=([$k]=x); echo "${!a[*]}"
+        declare -a 'a=([$k]=x)'; echo "${!a[*]}"
+        declare -a "a=([$k]=x)"; echo "${!a[*]}"
+        declare b[$k]=x; declare "b[$k+5]=x"; echo "${!b[*]}"; unset b
+        (readonly -a r=([$k]=x); echo "${!r[*]}")
+      done
+      shopt -s array_expand_once
+      k='$i'
+      (declare -a 'a=([$k]=x)'); echo "$?"
+      (declare -a a=([$k]=x)); echo "$?"
+      declare -a "a=([$k]=x)"; echo "${!a[*]}"
+
+  - name: "A subscript that expands to nothing"
+    ignore_stderr: true
+    stdin: |
+      a=(1 2) x=
+      declare 'a[$x]=v'; echo "status: $?"; declare -p a
+      declare -A m
+      declare 'm[$x]=v'; echo "status: $?"; declare -p m
+
+  - name: "Taking away one transformation of case leaves another"
+    stdin: |
+      declare -u x=ab
+      declare +l x; x=cd; echo "$x"
+      declare +u x; x=ef; echo "$x"
+
+  - name: "Naming an element without a value declares an array"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      for subscript in 0 'x y' '$b[1]' ' m[k]' '"a"[1]' '[]' '(' '"]"' '\]' '[$x' ']' '"' '`' '' 'a]b'; do
+        unset a
+        declare "a[$subscript]"; echo "$subscript: $?"
+        declare -p a
       done
