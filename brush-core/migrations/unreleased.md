@@ -9,6 +9,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | Change | Affected consumers |
 |---|---|
 | [Assignments](#variables-are-assigned-through-the-shell) | Builtins and embedders that assign to variables or to elements of arrays |
+| [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
 
 ### Variables are assigned through the shell
 
@@ -124,3 +125,41 @@ What the compiler can't show:
 To verify, assign to a variable with and without `set -a`, to one that a variable in
 an inner scope hides, and to an element of an existing array, of a variable that
 doesn't exist yet, and of an associative array.
+
+### One function makes a variable an array
+
+`convert_to_indexed_array` and `convert_to_associative_array` of
+`brush_core::ShellVariable` are replaced by `convert_to_array_kind`, which takes
+a `brush_core::variables::ArrayKind`.
+[How a variable becomes an array](https://github.com/reubeno/brush/blob/main/docs/explanation/design/array-conversion.md)
+explains the design.
+
+Before:
+
+```rust,ignore
+var.convert_to_indexed_array()?;
+var.convert_to_associative_array()?;
+```
+
+After:
+
+```rust
+use brush_core::variables::ArrayKind;
+
+# fn convert(var: &mut brush_core::ShellVariable) -> Result<(), brush_core::Error> {
+var.convert_to_array_kind(ArrayKind::Associative)?;
+# Ok(())
+# }
+```
+
+What the compiler can't show, compared with 0.6.0:
+
+- A variable that's unset stays unset, and only its type changes. It used to get an
+  empty element 0.
+- A readonly variable is refused, even if it's an array of that kind already.
+- An unset array of the other kind is refused, as one that's set is.
+
+To find out what kind of array a value is, use `ShellValue::array_kind`.
+
+To verify, convert an unset variable, text, a readonly variable, and an array of the
+other kind.

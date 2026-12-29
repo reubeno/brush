@@ -14,7 +14,7 @@ use crate::results::{
     ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
 };
 use crate::shell::Shell;
-use crate::variables::{ArrayLiteral, ShellValue, ShellValueLiteral, ShellVariable};
+use crate::variables::{ArrayKind, ShellValue, ShellValueLiteral, ShellVariable};
 use crate::{
     ShellFd, builtins, error, expansion, extendedtests, extensions, ioutils, jobs, openfiles, sys,
     tasks, timing,
@@ -1470,91 +1470,74 @@ async fn expand_words(
     Ok(fields)
 }
 
+/// Expands an assignment that's an operand of a declaration utility (e.g. `declare a[$i]=$x`), from
+/// left to right. What the subscripts in it mean is up to the utility, which knows what kind of array
+/// it declares.
 async fn expand_assignment(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     assignment: &ast::Assignment,
 ) -> Result<ast::Assignment, error::Error> {
-    let value = expand_assignment_value(shell, params, &assignment.value).await?;
+    // TODO(arrays): expand no tilde in the subscript of an indexed array.
+    let kind = ArrayKind::Associative;
+    let name = match &assignment.name {
+        ast::AssignmentName::VariableName(name) => ast::AssignmentName::VariableName(name.clone()),
+        ast::AssignmentName::ArrayElementName(name, subscript) => {
+            ast::AssignmentName::ArrayElementName(
+                name.clone(),
+                expand_subscript(shell, params, subscript, kind).await?,
+            )
+        }
+    };
     Ok(ast::Assignment {
-        name: basic_expand_assignment_name(shell, params, &assignment.name).await?,
-        value,
+        name,
+        value: expand_assignment_value(shell, params, &assignment.value, kind).await?,
         append: assignment.append,
         loc: assignment.loc.clone(),
     })
 }
 
-async fn basic_expand_assignment_name(
-    shell: &mut Shell<impl extensions::ShellExtensions>,
-    params: &ExecutionParameters,
-    name: &ast::AssignmentName,
-) -> Result<ast::AssignmentName, error::Error> {
-    match name {
-        ast::AssignmentName::VariableName(name) => {
-            let expanded = expansion::basic_expand_word(shell, params, name).await?;
-            Ok(ast::AssignmentName::VariableName(expanded))
-        }
-        ast::AssignmentName::ArrayElementName(name, index) => {
-            let expanded_name = expansion::basic_expand_word(shell, params, name).await?;
-            let expanded_index = expansion::basic_expand_word(shell, params, index).await?;
-            Ok(ast::AssignmentName::ArrayElementName(
-                expanded_name,
-                expanded_index,
-            ))
-        }
-    }
-}
-
+/// Expands the value of an assignment, including the subscripts in a list, which aren't evaluated.
 async fn expand_assignment_value(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     value: &ast::AssignmentValue,
+    kind: ArrayKind,
 ) -> Result<ast::AssignmentValue, error::Error> {
-    let expanded = match value {
+    let elements = match value {
         ast::AssignmentValue::Scalar(s) => {
-            let expanded_word = expansion::basic_expand_assignment_word(shell, params, s).await?;
-            ast::AssignmentValue::Scalar(ast::Word::from(expanded_word))
+            let expanded = expansion::basic_expand_assignment_word(shell, params, s).await?;
+            return Ok(ast::AssignmentValue::Scalar(expanded.into()));
         }
-        ast::AssignmentValue::Array(arr) => {
-            let mut expanded_values = vec![];
-            for (key, value) in arr {
-                if let Some(k) = key {
-                    // TODO(arrays): expand no tilde in the subscript of an indexed array.
-                    let expanded_key = expansion::basic_expand_word(shell, params, k).await?.into();
-                    let expanded_value =
-                        expansion::basic_expand_assignment_word(shell, params, value)
-                            .await?
-                            .into();
-                    expanded_values.push((Some(expanded_key), expanded_value));
-                } else {
-                    // Array elements are treated as regular words, not assignments
-                    let split_expanded_value =
-                        expansion::full_expand_and_split_word(shell, params, value).await?;
-                    for expanded_value in split_expanded_value {
-                        expanded_values.push((None, expanded_value.into()));
-                    }
-                }
-            }
-
-            ast::AssignmentValue::Array(expanded_values)
-        }
+        ast::AssignmentValue::Array(elements) => elements,
     };
 
-    Ok(expanded)
+    let mut expanded = vec![];
+    for (subscript, value) in elements {
+        if let Some(subscript) = subscript {
+            let subscript = expand_subscript(shell, params, &subscript.value, kind).await?;
+            let value = expansion::basic_expand_assignment_word(shell, params, value).await?;
+            expanded.push((Some(subscript.into()), value.into()));
+        } else {
+            // Array elements are treated as regular words, not assignments
+            let values = expansion::full_expand_and_split_word(shell, params, value).await?;
+            expanded.extend(values.into_iter().map(|value| (None, value.into())));
+        }
+    }
+    Ok(ast::AssignmentValue::Array(expanded))
 }
 
-/// Expands the subscript of an element that's assigned to, alone or in a list.
-async fn expand_element_subscript(
+/// Expands the subscript of an element of an array, without evaluating it.
+async fn expand_subscript(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     subscript: &str,
-    is_associative: bool,
+    kind: ArrayKind,
 ) -> Result<String, error::Error> {
     // No tilde is expanded in arithmetic, where it's an operator.
-    let kind = if is_associative {
-        expansion::WordKind::Scalar
-    } else {
-        expansion::WordKind::ArithmeticExpression
+    let kind = match kind {
+        ArrayKind::Associative => expansion::WordKind::Scalar,
+        ArrayKind::Indexed => expansion::WordKind::ArithmeticExpression,
     };
     let options = expansion::ExpanderOptions {
         kind,
@@ -1565,13 +1548,18 @@ async fn expand_element_subscript(
 
 /// Applies an assignment, either on its own or for a single command (e.g. `FOO=1 cmd`), whose scope
 /// must be in place.
-#[expect(clippy::too_many_lines)]
 async fn apply_assignment(
     assignment: &ast::Assignment,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     for_command: bool,
 ) -> Result<(), error::Error> {
+    // This decides how subscripts are expanded. A scalar or a new variable becomes an indexed array.
+    let kind = shell
+        .env_var(assignment.name.base_name())
+        .and_then(|var| var.value().array_kind())
+        .unwrap_or(ArrayKind::Indexed);
+
     // What can't be assigned is refused before anything is expanded, as in bash.
     if matches!(assignment.name, ast::AssignmentName::ArrayElementName(..)) {
         // An element can't be a variable for one command, but the command still runs.
@@ -1591,64 +1579,15 @@ async fn apply_assignment(
         }
     }
 
-    // An array subscript is arithmetically evaluated unless the target is an associative array (in
-    // which case the subscript is used as a literal key). A scalar or unset/untyped variable
-    // becomes an indexed array, so its subscript still needs to be evaluated.
-    let is_associative = shell
-        .env_var(assignment.name.base_name())
-        .is_some_and(|var| var.value().is_associative_array());
-
-    // Figure out if we are trying to assign to a variable or assign to an element of an existing
-    // array.
-    let (variable_name, expanded_subscript) = match &assignment.name {
-        ast::AssignmentName::VariableName(name) => (name, None),
-        ast::AssignmentName::ArrayElementName(name, index) => {
-            let expanded = expand_element_subscript(shell, params, index, is_associative).await?;
-            (name, Some(expanded))
+    let variable_name = assignment.name.base_name();
+    let expanded_subscript = match &assignment.name {
+        ast::AssignmentName::VariableName(_) => None,
+        ast::AssignmentName::ArrayElementName(_, subscript) => {
+            Some(expand_subscript(shell, params, subscript, kind).await?)
         }
     };
-
-    // Expand the values.
-    let new_value = match &assignment.value {
-        ast::AssignmentValue::Scalar(unexpanded_value) => {
-            let value =
-                expansion::basic_expand_assignment_word(shell, params, unexpanded_value).await?;
-            ShellValueLiteral::Scalar(value)
-        }
-        ast::AssignmentValue::Array(unexpanded_values) => {
-            let mut elements = vec![];
-            for (unexpanded_key, unexpanded_value) in unexpanded_values {
-                let key = match unexpanded_key {
-                    Some(unexpanded_key) => Some(
-                        expand_element_subscript(
-                            shell,
-                            params,
-                            &unexpanded_key.value,
-                            is_associative,
-                        )
-                        .await?,
-                    ),
-                    None => None,
-                };
-
-                if key.is_some() {
-                    let value =
-                        expansion::basic_expand_assignment_word(shell, params, unexpanded_value)
-                            .await?;
-                    elements.push((key, value));
-                } else {
-                    // Array elements are treated as regular words, not assignments
-                    let values =
-                        expansion::full_expand_and_split_word(shell, params, unexpanded_value)
-                            .await?;
-                    for value in values {
-                        elements.push((None, value));
-                    }
-                }
-            }
-            ShellValueLiteral::Array(ArrayLiteral(elements))
-        }
-    };
+    let new_value = expand_assignment_value(shell, params, &assignment.value, kind).await?;
+    let new_value = ShellValueLiteral::from_expanded(new_value);
 
     if shell.options().print_commands_and_arguments {
         let op = if assignment.append { "+=" } else { "=" };
@@ -1673,7 +1612,7 @@ async fn apply_assignment(
     // a readonly variable: report that and skip this assignment. The command still runs.
     if shell
         .env()
-        .get(variable_name.as_str())
+        .get(variable_name)
         .is_some_and(|(_, var)| var.is_readonly())
     {
         let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
@@ -1685,7 +1624,7 @@ async fn apply_assignment(
     // set for that same command, in its own scope -- not one set for a command it was called from.
     // (A list isn't an array here in bash, and its subscripts aren't evaluated.)
     if let Some(existing_value) = shell.env_mut().get_mut_using_policy(
-        variable_name.as_str(),
+        variable_name,
         EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Command),
     ) {
         existing_value.assign(new_value, assignment.append)?;
@@ -1701,7 +1640,7 @@ async fn apply_assignment(
             // A new variable for a command (e.g. `FOO+=x cmd`) appends to the value the
             // variable has where it's visible, as that variable would (e.g. adding, for
             // an integer); the result is a plain string.
-            let s = match shell.env().get(variable_name.as_str()) {
+            let s = match shell.env().get(variable_name) {
                 Some((_, visible)) if assignment.append => {
                     let mut appended = visible.clone();
                     appended.assign(ShellValueLiteral::Scalar(s), true)?;

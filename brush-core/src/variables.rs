@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
 
+use brush_parser::ast;
+
 use crate::shell::{Shell, ShellState};
 use crate::{error, escape, extensions};
 
@@ -187,53 +189,45 @@ impl ShellVariable {
         self
     }
 
-    /// Converts the variable to an indexed array. An unset value stays unset.
-    pub fn convert_to_indexed_array(&mut self) -> Result<(), error::Error> {
-        // As in bash, a readonly variable is refused even when it is already an array.
+    /// Makes the variable an array of the given kind. An unset one stays unset. Text becomes the
+    /// element 0.
+    ///
+    /// It's an error if the variable is an array of the other kind, or if it's readonly, even if
+    /// it's such an array already.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - The kind of array.
+    pub fn convert_to_array_kind(&mut self, kind: ArrayKind) -> Result<(), error::Error> {
         if self.is_readonly() {
             return Err(error::ErrorKind::ReadonlyVariable.into());
         }
-        match self.value() {
-            ShellValue::IndexedArray(_) | ShellValue::Unset(ShellValueUnsetType::IndexedArray) => {
-                Ok(())
-            }
-            ShellValue::AssociativeArray(_)
-            | ShellValue::Unset(ShellValueUnsetType::AssociativeArray) => {
-                Err(error::ErrorKind::ConvertingAssociativeArrayToIndexedArray.into())
-            }
-            ShellValue::Unset(_) => {
-                self.value = ShellValue::Unset(ShellValueUnsetType::IndexedArray);
-                Ok(())
-            }
-            _ => {
-                let mut new_values = BTreeMap::new();
-                new_values.insert(
-                    0,
-                    self.value.to_cow_str_without_dynamic_support().to_string(),
-                );
-                self.value = ShellValue::IndexedArray(new_values);
-                Ok(())
-            }
-        }
-    }
 
-    /// Converts the variable to an associative array.
-    pub fn convert_to_associative_array(&mut self) -> Result<(), error::Error> {
-        match self.value() {
-            ShellValue::AssociativeArray(_) => Ok(()),
-            ShellValue::IndexedArray(_) => {
-                Err(error::ErrorKind::ConvertingIndexedArrayToAssociativeArray.into())
+        match self.value.array_kind() {
+            Some(existing) if existing == kind => return Ok(()),
+            Some(ArrayKind::Associative) => {
+                return Err(error::ErrorKind::ConvertingAssociativeArrayToIndexedArray.into());
             }
-            _ => {
-                let mut new_values: BTreeMap<String, String> = BTreeMap::new();
-                new_values.insert(
-                    String::from("0"),
-                    self.value.to_cow_str_without_dynamic_support().to_string(),
-                );
-                self.value = ShellValue::AssociativeArray(new_values);
-                Ok(())
+            Some(ArrayKind::Indexed) => {
+                return Err(error::ErrorKind::ConvertingIndexedArrayToAssociativeArray.into());
             }
+            None => (),
         }
+
+        let text = match &self.value {
+            ShellValue::Unset(_) => {
+                self.value = ShellValue::Unset(kind.into());
+                return Ok(());
+            }
+            value => value.to_cow_str_without_dynamic_support().into_owned(),
+        };
+        self.value = match kind {
+            ArrayKind::Indexed => ShellValue::IndexedArray(BTreeMap::from([(0, text)])),
+            ArrayKind::Associative => {
+                ShellValue::AssociativeArray(BTreeMap::from([("0".to_owned(), text)]))
+            }
+        };
+        Ok(())
     }
 
     /// Assign the given value to the variable, conditionally appending to the preexisting value.
@@ -278,7 +272,7 @@ impl ShellVariable {
                 // If we're trying to append an array to a string, we first promote the string to be
                 // an array with the string being present at index 0.
                 (ShellValue::String(_), ShellValueLiteral::Array(_)) => {
-                    self.convert_to_indexed_array()?;
+                    self.convert_to_array_kind(ArrayKind::Indexed)?;
                 }
                 _ => (),
             }
@@ -427,7 +421,7 @@ impl ShellVariable {
                 self.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
             }
             ShellValue::String(_) => {
-                self.convert_to_indexed_array()?;
+                self.convert_to_array_kind(ArrayKind::Indexed)?;
             }
             _ => (),
         }
@@ -701,6 +695,24 @@ pub enum ShellValueUnsetType {
     IndexedArray,
 }
 
+/// The kind of an array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayKind {
+    /// An indexed array, whose subscripts are arithmetic.
+    Indexed,
+    /// An associative array, whose subscripts are keys.
+    Associative,
+}
+
+impl From<ArrayKind> for ShellValueUnsetType {
+    fn from(kind: ArrayKind) -> Self {
+        match kind {
+            ArrayKind::Indexed => Self::IndexedArray,
+            ArrayKind::Associative => Self::AssociativeArray,
+        }
+    }
+}
+
 /// A shell value literal; used for assignment.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -712,6 +724,19 @@ pub enum ShellValueLiteral {
 }
 
 impl ShellValueLiteral {
+    /// Returns the value of an assignment whose words have been expanded.
+    pub(crate) fn from_expanded(value: ast::AssignmentValue) -> Self {
+        match value {
+            ast::AssignmentValue::Scalar(word) => Self::Scalar(word.value),
+            ast::AssignmentValue::Array(elements) => Self::Array(ArrayLiteral(
+                elements
+                    .into_iter()
+                    .map(|(subscript, value)| (subscript.map(|word| word.value), value.value))
+                    .collect(),
+            )),
+        }
+    }
+
     pub(crate) fn fmt_for_tracing(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Scalar(s) => Self::fmt_scalar_for_tracing(s.as_str(), f),
@@ -799,26 +824,36 @@ pub enum FormatStyle {
 }
 
 impl ShellValue {
+    /// Returns what kind of array the value is, if it's one, including a declared but unset one.
+    /// A dynamic value isn't, whatever it resolves to.
+    pub const fn array_kind(&self) -> Option<ArrayKind> {
+        match self {
+            Self::IndexedArray(_) | Self::Unset(ShellValueUnsetType::IndexedArray) => {
+                Some(ArrayKind::Indexed)
+            }
+            Self::AssociativeArray(_) | Self::Unset(ShellValueUnsetType::AssociativeArray) => {
+                Some(ArrayKind::Associative)
+            }
+            Self::Unset(ShellValueUnsetType::Untyped) | Self::String(_) | Self::Dynamic { .. } => {
+                None
+            }
+        }
+    }
+
     /// Returns whether or not the value is an indexed array, including a declared but unset one.
     pub const fn is_indexed_array(&self) -> bool {
-        matches!(
-            self,
-            Self::IndexedArray(_) | Self::Unset(ShellValueUnsetType::IndexedArray)
-        )
+        matches!(self.array_kind(), Some(ArrayKind::Indexed))
     }
 
     /// Returns whether or not the value is an associative array, including a declared but unset
     /// one.
     pub const fn is_associative_array(&self) -> bool {
-        matches!(
-            self,
-            Self::AssociativeArray(_) | Self::Unset(ShellValueUnsetType::AssociativeArray)
-        )
+        matches!(self.array_kind(), Some(ArrayKind::Associative))
     }
 
     /// Returns whether or not the value is an array.
     pub const fn is_array(&self) -> bool {
-        self.is_indexed_array() || self.is_associative_array()
+        self.array_kind().is_some()
     }
 
     /// Returns whether or not the value is set.
