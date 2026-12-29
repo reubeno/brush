@@ -40,6 +40,7 @@ fn vt_highlighting_respects_cli_and_config() -> anyhow::Result<()> {
             .arg(&config_path)
             .args(&flags)
             .env("PS1", "brush> ")
+            .env("HISTFILE", "")
             .env("TERM", "xterm-256color");
         let mut session = expectrl::Session::spawn(cmd)?;
         session.set_expect_timeout(Some(Duration::from_secs(8)));

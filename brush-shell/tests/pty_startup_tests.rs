@@ -119,6 +119,7 @@ fn login_shell_as_grandchild_starts_promptly() -> anyhow::Result<()> {
          --disable-bracketed-paste --disable-color; exit $?",
     ]);
     cmd.env("BRUSH_BIN", shell_path);
+    cmd.env("HISTFILE", "");
     cmd.env("TERM", "linux");
 
     let session = spawn_shell(cmd)?;
@@ -147,6 +148,7 @@ fn brush_command(extra_args: &[&str]) -> std::process::Command {
     ]);
     cmd.args(extra_args);
     cmd.env("PS1", DEFAULT_PROMPT);
+    cmd.env("HISTFILE", "");
     cmd.env("TERM", "linux");
 
     cmd
