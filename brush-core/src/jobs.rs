@@ -259,6 +259,17 @@ pub(crate) enum JobStage {
     Completed(Result<ExecutionResult, error::Error>),
 }
 
+impl JobStage {
+    /// Returns a stage for a command that completed with the given exit status.
+    ///
+    /// # Arguments
+    ///
+    /// * `exit_status` - The exit status of the command.
+    pub(crate) fn completed(exit_status: u8) -> Self {
+        Self::Completed(Ok(ExecutionResult::new(exit_status)))
+    }
+}
+
 /// Selects the command that gives a job its result.
 #[derive(Clone, Copy)]
 pub(crate) enum JobResultSource {
@@ -418,7 +429,8 @@ impl Job {
     }
 
     /// Removes the results of the job's commands, and returns the one that is the
-    /// result of the job. Returns `None` if the result was already taken.
+    /// result of the job. An error takes precedence over the exit status of a command.
+    /// Returns `None` if the result was already taken.
     fn take_result(&mut self) -> Option<Result<ExecutionResult, error::Error>> {
         let mut results: Vec<_> = std::mem::take(&mut self.stages)
             .into_iter()
@@ -428,6 +440,7 @@ impl Job {
             })
             .collect();
 
+        let last_error = results.iter().rposition(Result::is_err);
         let last_failure = match self.result_source {
             JobResultSource::LastStage => None,
             JobResultSource::LastFailure => results
@@ -435,7 +448,7 @@ impl Job {
                 .rposition(|result| !result.as_ref().is_ok_and(ExecutionResult::is_success)),
         };
 
-        match last_failure {
+        match last_error.or(last_failure) {
             Some(index) => Some(results.swap_remove(index)),
             None => results.pop(),
         }
@@ -556,6 +569,13 @@ mod tests {
         )))
     }
 
+    fn failed_task() -> JobStage {
+        let result = Ok(Err(std::io::Error::other("test").into()));
+        JobStage::Pending(JobTask::Internal(tasks::TaskHandle::from_future(
+            std::future::ready(result),
+        )))
+    }
+
     fn task_ended_by(receiver: futures::channel::oneshot::Receiver<()>, exit_code: u8) -> JobStage {
         JobStage::Pending(JobTask::Internal(tasks::TaskHandle::from_future(
             async move {
@@ -627,6 +647,51 @@ mod tests {
             sender.send(()).unwrap();
             assert_eq!(finish(&mut job), Some(7));
             assert!(matches!(job.state, JobState::Done));
+        }
+    }
+
+    #[test]
+    fn partial_poll_keeps_the_result_of_a_completed_stage() {
+        for finish in [wait_now, poll_now] {
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let mut last_stage_job = job(
+                [task_ended_by(receiver, 3), completed_task(7)],
+                JobResultSource::LastStage,
+            );
+
+            assert_eq!(poll_now(&mut last_stage_job), None);
+            sender.send(()).unwrap();
+            assert_eq!(finish(&mut last_stage_job), Some(7));
+
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let mut last_failure_job = job(
+                [completed_task(3), task_ended_by(receiver, 0)],
+                JobResultSource::LastFailure,
+            );
+
+            assert_eq!(poll_now(&mut last_failure_job), None);
+            sender.send(()).unwrap();
+            assert_eq!(finish(&mut last_failure_job), Some(3));
+        }
+    }
+
+    #[test]
+    fn partial_poll_keeps_the_error_of_a_stage() {
+        let result_sources = [JobResultSource::LastStage, JobResultSource::LastFailure];
+        let finishes: [fn(&mut Job) -> bool; 2] = [
+            |job| job.wait().now_or_never().unwrap().is_err(),
+            |job| job.poll_done().unwrap().unwrap().is_err(),
+        ];
+
+        for result_source in result_sources {
+            for finish in finishes {
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                let mut job = job([failed_task(), task_ended_by(receiver, 7)], result_source);
+
+                assert_eq!(poll_now(&mut job), None);
+                sender.send(()).unwrap();
+                assert!(finish(&mut job));
+            }
         }
     }
 }

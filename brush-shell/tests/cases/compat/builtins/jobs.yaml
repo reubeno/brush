@@ -42,6 +42,15 @@ cases:
       sh -c 'sleep 0.3; kill -STOP $$; exit 3' | sh -c 'exit 7'; bg >/dev/null; wait %%; echo "wait: $?"
       sh -c 'sleep 0.3; kill -STOP $$; exit 3' | sh -c 'exit 0'; fg >/dev/null; echo "fg: $?"
 
+  - name: "A stopped pipeline keeps the status of a builtin that ended as its last command"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sh -c 'sleep 0.3; kill -STOP $$; exit 3' | false; bg >/dev/null; wait %%; echo "wait, last fails: $?"
+      sh -c 'sleep 0.3; kill -STOP $$; exit 3' | true; bg >/dev/null; wait %%; echo "wait, last succeeds: $?"
+      sh -c 'sleep 0.3; kill -STOP $$; exit 3' | false; fg >/dev/null; echo "fg, last fails: $?"
+      sh -c 'sleep 0.3; kill -STOP $$; exit 3' | true; fg >/dev/null; echo "fg, last succeeds: $?"
+
   - name: "A pipeline that stops twice keeps the status of its last command"
     ignore_stderr: true
     stdin: |

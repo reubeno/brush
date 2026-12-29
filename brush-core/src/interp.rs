@@ -625,11 +625,21 @@ async fn wait_for_pipeline_processes_and_update_status(
                     last_failure_exit_code = Some(result.exit_code);
                 }
 
-                job_stages.push(jobs::JobStage::Completed(Ok(ExecutionResult::new(
-                    result.exit_code.into(),
-                ))));
+                if has_stopped_children {
+                    job_stages.push(jobs::JobStage::completed(result.exit_code.into()));
+                }
             }
             ExecutionWaitResult::Stopped(child) => {
+                if !has_stopped_children {
+                    job_stages.extend(
+                        shell
+                            .last_pipeline_statuses()
+                            .iter()
+                            .copied()
+                            .map(jobs::JobStage::completed),
+                    );
+                }
+
                 result = ExecutionResult::stopped();
                 shell.set_last_exit_status(result.exit_code.into());
                 shell
