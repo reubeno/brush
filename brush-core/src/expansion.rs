@@ -456,7 +456,10 @@ impl WordField {
 }
 
 impl From<WordField> for String {
-    fn from(field: WordField) -> Self {
+    fn from(mut field: WordField) -> Self {
+        if field.0.len() == 1 {
+            return field.0.pop().map_or_else(Self::new, Self::from);
+        }
         field.0.into_iter().map(Self::from).collect()
     }
 }
@@ -883,7 +886,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     /// `$@`/`${a[@]}` join with a space. A single field (the common case) is
     /// unaffected. Without this, e.g. `x=${arr[*]}` under `IFS=:` would yield
     /// `a b c` instead of bash's `a:b:c`.
-    fn fields_to_string(&self, expansion: Expansion) -> String {
+    fn fields_to_string(&self, mut expansion: Expansion) -> String {
+        if expansion.fields.len() <= 1 {
+            return expansion
+                .fields
+                .pop()
+                .map_or_else(String::new, String::from);
+        }
         let joiner = if expansion.concatenate {
             self.shell.ifs_joiner()
         } else {
@@ -2476,7 +2485,18 @@ fn list_element_fields(values: Vec<String>, preserve_empty_elements: bool) -> Ve
         .collect()
 }
 
-fn coalesce_expansions(expansions: Vec<Expansion>) -> Expansion {
+fn coalesce_expansions(mut expansions: Vec<Expansion>) -> Expansion {
+    if expansions.len() == 1 {
+        // As below, the result isn't undefined, even if its only piece is.
+        let undefined = false;
+        return expansions
+            .pop()
+            .map(|expansion| Expansion {
+                undefined,
+                ..expansion
+            })
+            .unwrap_or_default();
+    }
     expansions
         .into_iter()
         .fold(Expansion::default(), |mut acc, expansion| {
