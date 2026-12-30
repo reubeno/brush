@@ -185,8 +185,6 @@ cases:
       set +x
 
   - name: "compound assignment operands are traced as two lines"
-    # A shell traces a compound assignment operand as a standalone assignment line followed by the
-    # declaration command carrying only the variable name; brush emits a single combined line.
     stdin: |
       set -x
       declare -a b=(1 2)

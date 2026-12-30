@@ -49,7 +49,7 @@ pub enum ErrorKind {
     #[error("cannot destroy array variables in this way")]
     RemovingArrayAttribute,
 
-    /// An element that's assigned to an array has an empty subscript.
+    /// A subscript is empty, or names no element that the array could have.
     #[error("{0}: bad array subscript")]
     BadArraySubscript(String),
 

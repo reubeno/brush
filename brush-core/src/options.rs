@@ -67,10 +67,9 @@ pub struct RuntimeOptions {
 
     //
     // Options set through shopt.
-    /// `array_expand_once`: `declare` and `unset` expand the subscripts in their operands less often.
+    /// `array_expand_once`, or `assoc_expand_once`: the subscripts that commands find in their
+    /// operands, and those in lists, aren't expanded again.
     pub array_expand_once: bool,
-    /// `assoc_expand_once`: another name for `array_expand_once`, which is the one that counts.
-    pub assoc_expand_once: bool,
     /// 'autocd'
     pub auto_cd: bool,
     /// `bash_source_full_path`

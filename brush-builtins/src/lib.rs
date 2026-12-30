@@ -92,10 +92,6 @@ mod read;
 mod not_ready;
 #[cfg(feature = "builtin.declare")]
 mod readonly;
-#[cfg(any(
-    feature = "builtin.read",
-    all(feature = "builtin.printf", any(unix, windows, target_os = "wasi"))
-))]
 #[cfg(feature = "builtin.return")]
 mod return_;
 #[cfg(feature = "builtin.set")]

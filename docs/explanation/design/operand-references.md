@@ -70,9 +70,9 @@ only place that looks for their keys. The parser only finds the words.
 
 * **The parser** says what a word looks like, and where a subscript ends
   (`word::split_subscript`). It knows no builtins and no variables.
-* **The interpreter** chooses the marks, and runs the step for a list. It knows no options. The command has to name
-  the builtin plainly: `declare` but not `"declare"`. `OperandWords` in `interp.rs` has this
-  rule.
+* **The interpreter** chooses the marks, and runs the step for a list. It knows no options. The
+  command has to name the builtin plainly: `declare` but not `"declare"`. `OperandWords` in
+  `interp.rs` has this rule.
 * **`Reference`** decides whether a subscript is expanded again.
 * **The builtin** decides what to do with the variable, and words its errors.
 * **The variable** decides how a value is stored. It evaluates no subscripts.
@@ -100,8 +100,7 @@ brush follows bash.
   on has to handle it.
 * **Have `CommandArg` hold the parts**, such as the name and the subscript. Commands
   disagree on where the subscript ends, so the parts would be right for only some of them.
-* **Have the shell know the options.** It worked, but then the letters of `declare` are in
-  `brush-core`, and a builtin with other options can't take lists.
+* **Have the shell know the options.** Then the letters of `declare` are in `brush-core`, and a builtin with other options can't take lists.
 * **Turn off the second expansion.** Then `unset 'a[$i]'` doesn't work. There's the option
   for those who want that.
 

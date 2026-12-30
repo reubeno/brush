@@ -17,6 +17,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | [Keys](#elements-of-arrays-have-keys) | Consumers that read, assign or unset elements of arrays by text |
 | [Names](#operands-that-name-variables-are-references) | Builtins that use `assign_to_named_parameter` |
 | [`test`](#test-expressions-are-evaluated-asynchronously) | Callers of `tests::eval_expr` |
+| [Option](#array_expand_once-and-assoc_expand_once-are-one-option) | Consumers of `RuntimeOptions::assoc_expand_once` |
 
 ### Variables are assigned through the shell
 
@@ -106,12 +107,10 @@ if let Some(var) = shell.env_mut().get_mut_using_policy("v", lookup_policy) {
 
 What the compiler can't show:
 
-- Unless the variable is an associative array, a subscript, also one in a list, is
-  evaluated as arithmetic:
-  - Text that wasn't a number used to count as 0. Now it can be an expression, which
-    can fail, and can assign to variables (`n=5`).
-  - A leading 0 means octal: `010` is index 8 and no longer 10, and `08` is an error.
-  - A negative index is an error if there's no such array. It used to count as 0.
+- An element is given by its key, which nothing evaluates, and no longer by text. To get one from a
+  subscript, see [Keys](#elements-of-arrays-have-keys).
+- A value for an integer variable is evaluated as arithmetic, which can fail, and can assign to
+  variables (`n=5`). Text that wasn't a number used to count as 0.
 - `ShellEnvironment::add` replaces a variable that's already in that scope, so look for
   it first, as above. If the assignment then fails, the unset variable stays.
 - `ShellEnvironment::get_mut` returns the innermost variable, which may not be the one
@@ -124,7 +123,7 @@ What the compiler can't show:
   anything. It used to be an error.
 - `assign_env_var` needs a `Shell`. With only a `ShellEnvironment`, find the variable with
   `get_mut_using_policy`, or add it, and use `ShellVariable::assign` or
-  `ShellVariable::assign_at_index`. These don't evaluate subscripts.
+  `ShellVariable::assign_at_key`. These don't evaluate the values of integers.
 - With the `serde` feature, a serialized `ShellEnvironment` no longer has the field
   `export_variables_on_modification`. Formats that name their fields can still load
   the old form, but 0.6.0 can't load the new one; other formats can do neither.
@@ -408,3 +407,10 @@ To verify, assign to `x`, to `a[1]`, to `m[$k]` with a `k` that holds a `$`, and
 Add `.await`.
 
 To verify, evaluate `-v 'a[$i]'`.
+
+### `array_expand_once` and `assoc_expand_once` are one option
+
+`brush_core::options::RuntimeOptions::assoc_expand_once` is removed, since `shopt` takes it as
+another name for `array_expand_once`. Use that field.
+
+To verify, set the option by either name, and look at `RuntimeOptions::array_expand_once`.

@@ -368,6 +368,9 @@ cases:
       readonly r=1 s=1
       f() { :; }; readonly -f f
       unset r s f 2>&1 | grep -o 'unset: .: '
+      a=(1); readonly a
+      (unset 'a[1]') 2>&1 | grep -o 'unset: a: '
+      x=1; (unset 'x[@]') 2>&1 | grep -o 'unset: x: '
 
   - name: "unset removes a dynamic variable by its element 0"
     known_failure: true # TODO(dynamic): it's left alone
@@ -446,6 +449,7 @@ cases:
         unset "$v"; show "quoted variable"
         unset "m"[$k]; show "quoted name"
         unset m\[$k]; show "escaped bracket"
+        unset m[""$k]; show "empty quotes"
         unset $n[$k]; show "name in a variable"
         builtin unset m[$k]; show builtin
         command unset "m[$k]"; show command
@@ -522,10 +526,3 @@ cases:
       declare -a a
       unset 'a[*]' 'a[1]'; echo "status: $?"
       declare -p a
-
-  - name: "unset names the variable that it refuses"
-    stdin: |
-      readonly r=1 a=(1 2)
-      (unset r) 2>&1 | grep -o 'unset: r: '
-      (unset 'a[1]') 2>&1 | grep -o 'unset: a: '
-      x=1; (unset 'x[@]') 2>&1 | grep -o 'unset: x: '

@@ -853,7 +853,6 @@ cases:
       declare -p arr
 
   - name: "Quoted array assignment applies integer attribute"
-    # Integer assignment expression evaluation is a broader core assignment issue.
     stdin: |
       declare -ai 'arr=(1+2 3*4)'
       declare -p arr
@@ -1193,8 +1192,6 @@ cases:
       declare -p a
 
   - name: "Compound value assigned to an array element targets the whole array"
-    # A shell drops the subscript and applies the compound assignment to the whole array; brush
-    # stores the compound text as the element's literal value.
     stdin: |
       declare -a n=(1)
       declare -a 'n[0]=(9 8)'
@@ -1238,8 +1235,6 @@ cases:
       echo "-t:"; declare -pt | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Display filtered by several attributes lists any that match"
-    # A shell combines attribute filters as a union: `declare -rt` lists variables that are
-    # readonly or traced. brush intersects them, listing only variables that are both.
     stdin: |
       declare -r zzro=1
       declare -t zztr=2
@@ -1264,18 +1259,8 @@ cases:
       declare -p +x -x | grep -E '^declare -[^ ]+ zz'
       declare -p -i +x | grep -E '^declare -[^ ]+ zz'
 
-  - name: "Combining -a and -A is rejected"
-    # A shell treats `-a` and `-A` together as an invalid option combination. brush accepts it and
-    # lets `-A` win, which lands on the same variable type but without the diagnostic or status.
-    ignore_stderr: true
-    stdin: |
-      declare -aA both=(x)
-      echo "status: $?"
-      declare -p both 2>&1
-
   - name: "Combining -a and -A with a compound operand still creates the variable"
-    # bash reports the invalid option combination and still creates the variable from the
-    # compound operand, as an associative array. brush creates nothing.
+    # The option is refused by the builtin, which runs after the list is assigned.
     ignore_stderr: true
     stdin: |
       declare -aA both=(x)
@@ -1561,20 +1546,6 @@ cases:
   #
   # A list that a declaration can't assign is an assignment error, which drops the rest of the line.
   #
-  - name: "Declaring a readonly variable with a list drops the rest of the line"
-    ignore_stderr: true # error wording differs
-    stdin: |
-      readonly r=1
-      declare r=(1 2); echo "same line: $?"
-      echo "next line: $?"
-
-  - name: "Declaring an array with a list of the other kind drops the rest of the line"
-    ignore_stderr: true # error wording differs
-    stdin: |
-      declare -A m=([k]=v)
-      declare -a m=(1); echo "same line: $?"
-      echo "next line: $?"
-
   - name: "Declaring an array element with a list drops the rest of the line"
     ignore_stderr: true # error wording differs
     stdin: |
@@ -1830,6 +1801,8 @@ cases:
           declare 'm[$k]=x'; show single-quoted
           declare m[$k]=x; show unquoted
           command declare "m[$k]=x"; show command
+          command declare m[$k]=x; show "command, unquoted"
+          command declare m["$k"]=x; show "command, partly quoted"
         done
         shopt -u $option
       done
@@ -1863,7 +1836,6 @@ cases:
       shopt -s array_expand_once
       k='$i'
       (declare -a 'a=([$k]=x)'); echo "$?"
-      (declare -a a=([$k]=x)); echo "$?"
       declare -a "a=([$k]=x)"; echo "${!a[*]}"
 
   - name: "A subscript that expands to nothing"

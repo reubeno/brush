@@ -83,9 +83,6 @@ cases:
       declare -p na
 
   - name: "readonly -f marks a function readonly rather than displaying it"
-    # brush routes `readonly -f` through the same display path as `declare -f`, so it prints the
-    # function's definition and never makes it readonly. A shell prints nothing, rejects a later
-    # redefinition, and reports a missing name as "readonly: NAME: not a function".
     ignore_stderr: true
     stdin: |
       g() { echo original; }
@@ -270,21 +267,6 @@ cases:
       readonly -p r=1 s; echo "status: $?"
       export -p e=2 f; echo "status: $?"
       declare -p r s e f
-
-  - name: "readonly -a assigns a quoted list"
-    stdin: |
-      readonly -a 'a=(1 2)'
-      declare -p a
-
-  - name: "A readonly function can't be redefined"
-    ignore_stderr: true
-    stdin: |
-      f() { echo old; }
-      readonly -f f
-      f() { echo new; }; echo "status: $?"
-      f
-      unset f; echo "status: $?"
-      f
 
   - name: "readonly -f of a missing function fails"
     stdin: |

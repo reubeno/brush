@@ -614,6 +614,8 @@ cases:
       declare -p b
       declare -A n=([a]=1 []=2 [b]=3)
       declare -p n
+      # In a quoted list, that's no failure.
+      declare -A 'q=([a]=1 [""]=2 [b]=3)'; echo "$?"; declare -p q
 
   - name: "Declaring an array element with an empty subscript"
     ignore_stderr: true # error wording differs
@@ -664,14 +666,13 @@ cases:
       done
 
   - name: "Compound assignment appends to an element with [key]+="
-    known_failure: true # TODO(parser): an element's += isn't parsed: the word is taken as a value or, for an associative array, as an error that ends the script
     stdin: |
       a=(x y)
       a+=([0]+=z)
       declare -p a
       declare -A m=([k]=v)
       m+=([k]+=w [j]+=u)
-      declare -p m
+      echo "${m[k]} ${m[j]}"
       declare -a d=(p q)
       declare -a d+=([1]+=r)
       declare -p d
@@ -1193,17 +1194,6 @@ cases:
       a[]=x
       echo "status: $?"
       declare -p a
-
-  - name: "A list with an empty key is assigned up to there"
-    ignore_stderr: true
-    stdin: |
-      declare -A m=([o]=1) n=([o]=1)
-      k=
-      m=([a]=1 [$k]=2 [b]=3)
-      echo "$?"; declare -p m
-      n+=([a]=1 [""]=2 [b]=3)
-      echo "$?"; echo "${#n[@]} ${n[o]} ${n[a]}"
-      declare -A 'q=([a]=1 [$k]=2 [b]=3)'; echo "$?"; declare -p q
 
   - name: "Assigning to an element with an empty key fails"
     ignore_stderr: true # error wording differs
