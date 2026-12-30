@@ -162,6 +162,8 @@ fn default_bindings() -> Vec<(KeyStroke, InputFunction)> {
         (ctrl('u'), F::UnixLineDiscard),
         (ctrl('w'), F::UnixWordRubout),
         (ctrl('y'), F::Yank),
+        (alt('.'), F::YankLastArg),
+        (alt('_'), F::YankLastArg),
         (ctrl('t'), F::TransposeChars),
         (ctrl('p'), F::PreviousHistory),
         (plain(Key::Up), F::PreviousHistory),
@@ -349,6 +351,10 @@ mod tests {
         assert_eq!(
             bindings.lookup(&typed(b"\x1b[1;5D")).bound,
             Some(Binding::Function(InputFunction::BackwardWord))
+        );
+        assert_eq!(
+            bindings.lookup(&typed(b"\x1b.")).bound,
+            Some(Binding::Function(InputFunction::YankLastArg))
         );
         // `bind` sees them as it sees any other bindings.
         assert_eq!(
