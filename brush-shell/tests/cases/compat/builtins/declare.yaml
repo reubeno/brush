@@ -1801,9 +1801,10 @@ cases:
           declare 'm[$k]=x'; show single-quoted
           declare m[$k]=x; show unquoted
           command declare "m[$k]=x"; show command
-          command declare m[$k]=x; show "command, unquoted"
-          command declare m["$k"]=x; show "command, partly quoted"
         done
+        k='$HOME'
+        command declare m[$k]=x; show "command, unquoted"
+        command declare m["$k"]=x; show "command, partly quoted"
         shopt -u $option
       done
 

@@ -513,6 +513,8 @@ cases:
       a=(1 2 3 4 5) i=1
       unset "a[$i]" "a[$i+1]" 'a[i+2]'; echo "status: $?"
       declare -p a
+      k='0]'; unset a[$k]; echo "status: $?"
+      declare -p a
 
   - name: "unset of an element of a variable that isn't an array"
     ignore_stderr: true

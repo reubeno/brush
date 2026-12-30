@@ -1137,7 +1137,7 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
 /// the command ends with the result returned.
 fn check_evaluation(
     evaluated: Result<i64, EvalError>,
-    shell: &mut Shell<impl extensions::ShellExtensions>,
+    shell: &Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<ControlFlow<ExecutionResult, i64>, error::Error> {
     let err = match evaluated {
