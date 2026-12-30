@@ -227,6 +227,36 @@ cases:
       hash -t sc1; echo "status: $?"
       type sc1; echo "status: $?"
 
+  - name: "Paths stay gone when PATH is set back after hash -t looked"
+    ignore_stderr: true # How shells word what's not found differs
+    stdin: |
+      original=${PATH}
+      hash -p /some/path sc1
+      PATH="${PATH}:/some/dir"
+      hash -t sc1; echo "status: $?"
+      PATH=${original}
+      hash -t sc1; echo "status: $?"
+
+  - name: "Paths stay gone when PATH is set back after type looked"
+    ignore_stderr: true # How shells word what's not found differs
+    stdin: |
+      original=${PATH}
+      hash -p /some/path sc1
+      PATH="${PATH}:/some/dir"
+      type sc1; echo "status: $?"
+      PATH=${original}
+      hash -t sc1; echo "status: $?"
+
+  - name: "Paths stay gone when PATH is set back after command -v looked"
+    ignore_stderr: true # How shells word what's not found differs
+    stdin: |
+      original=${PATH}
+      hash -p /some/path sc1
+      PATH="${PATH}:/some/dir"
+      command -v sc1; echo "status: $?"
+      PATH=${original}
+      hash -t sc1; echo "status: $?"
+
   - name: "Path hashed after PATH changes is kept"
     stdin: |
       PATH="${PATH}:/some/dir"
