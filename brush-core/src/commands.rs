@@ -185,6 +185,15 @@ impl From<&str> for CommandArg {
     }
 }
 
+impl std::str::FromStr for CommandArg {
+    type Err = std::convert::Infallible;
+
+    /// Lets an argument parser have fields of this type.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(text.into())
+    }
+}
+
 impl From<CommandArg> for String {
     fn from(arg: CommandArg) -> Self {
         arg.text

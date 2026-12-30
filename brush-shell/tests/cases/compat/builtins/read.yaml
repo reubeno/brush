@@ -600,7 +600,6 @@ cases:
       read -p -x x <<< 'a'; echo "x=[$x] rc=$?"
 
   - name: "read takes words after the first name as names"
-    known_failure: true # TODO(read): a later option-like word is taken for an option
     ignore_stderr: true
     stdin: |
       read x -r <<< 'a b'; echo "x=[$x] rc=$?"

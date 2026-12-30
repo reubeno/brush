@@ -766,6 +766,16 @@ pub fn split_subscript<'a>(text: &'a str, options: &ParserOptions) -> Option<(&'
     {
         return Some((subscript, rest));
     }
+    // Many of the others are a quoted string in which nothing is expanded.
+    if let Some(quote @ ('"' | '\'')) = text.chars().next()
+        && let Some((quoted, rest)) = text.get(1..).and_then(|text| text.split_once(quote))
+        && (quote == '\'' || !quoted.contains(['$', '`', '\\']))
+        && let Some(rest) = rest.strip_prefix(']')
+    {
+        return text
+            .get(..quoted.len() + 2)
+            .map(|subscript| (subscript, rest));
+    }
     let subscript = tokenizer::subscript_body(text, &options.tokenizer_options()).ok()?;
     let rest = text.strip_prefix(subscript)?.strip_prefix(']')?;
     Some((subscript, rest))
@@ -1042,17 +1052,15 @@ peg::parser! {
         rule enabled_tilde_expr_after_colon() -> WordPiece =
             tilde_exprs_after_colon_enabled() last_char_is_colon() piece:tilde_expression_piece() { piece }
 
+        // An escaped colon doesn't count.
         rule last_char_is_colon() = #{|input, pos| {
-            if pos == 0 {
-                // No preceding character - can't be preceded by ':'
-                peg::RuleResult::Failed
+            let escaped = input.as_bytes()[..pos].strip_suffix(b":").map(|before| {
+                before.iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1
+            });
+            if escaped == Some(false) {
+                peg::RuleResult::Matched(pos, ())
             } else {
-                // Check the byte directly (`:` is ASCII, single byte)
-                if input.as_bytes()[pos - 1] == b':' {
-                    peg::RuleResult::Matched(pos, ())
-                } else {
-                    peg::RuleResult::Failed
-                }
+                peg::RuleResult::Failed
             }
         }}
 
@@ -1562,6 +1570,15 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_matches!(parsed[0].piece, WordPiece::Text(_));
         assert_matches!(parsed[1].piece, WordPiece::TildeExpansion(_));
+
+        // An escaped colon doesn't count, but one after an escaped backslash does.
+        let expands = |text| -> Result<bool> {
+            let parsed = super::parse(text, &opts)?;
+            let last = parsed.last().map(|piece| &piece.piece);
+            Ok(matches!(last, Some(WordPiece::TildeExpansion(_))))
+        };
+        assert!(!expands(r"a\:~")?);
+        assert!(expands(r"a\\:~")?);
 
         Ok(())
     }

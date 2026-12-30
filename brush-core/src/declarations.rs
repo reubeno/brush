@@ -2,8 +2,8 @@
 //!
 //! A declaration is carried out in up to two steps, both with a [`Declaration`]. The shell assigns the
 //! lists that are written in it while it expands the command's words, as in bash. Then the builtin
-//! runs, and gets only the names of these variables. So nothing about the builtin is asked in the
-//! first step but its [`DeclarationScope`], and it only minds options that are written plainly.
+//! runs, and gets only the names of these variables. So for the first step, the builtin's
+//! [`OperandRole`](crate::builtins::OperandRole) has a [`ReadDeclaration`].
 
 use brush_parser::ast;
 
@@ -41,6 +41,10 @@ pub struct Declaration {
     pub changes: AttributeChanges,
 }
 
+/// Tells what the words of a command ask of the variable of a list that follows them, given these words
+/// as they're written, without the command's name. The shell assigns the list by what this returns.
+pub type ReadDeclaration = fn(&[&str]) -> Declaration;
+
 /// The attributes to give (`true`) to a variable, or to take away (`false`).
 #[derive(Clone, Copy, Debug, Default)]
 #[expect(missing_docs, reason = "the names are those of the attributes")]
@@ -57,14 +61,12 @@ pub struct AttributeChanges {
     pub exported: Option<bool>,
 }
 
-/// What a variable is declared with, besides its name.
+/// What a variable is declared as, besides its attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeclaredValue {
-    /// Nothing (`declare x`).
-    None,
-    /// Text (`declare x=1`), or `(…)` in text.
-    Text,
-    /// A list written as such (`declare x=(1 2)`).
+enum DeclaredAs {
+    /// An operand of the builtin: `x`, `x=1`, `x[1]` or `x[1]=1`.
+    Operand { is_element: bool, has_value: bool },
+    /// A list written as such (`x=(1 2)`).
     List,
 }
 
@@ -157,17 +159,37 @@ impl Declaration {
     /// * `shell` - The shell.
     /// * `name` - The name of the variable.
     /// * `is_element` - Whether it's declared with a subscript, as in `declare x[1]`.
-    /// * `value` - What it's declared with.
+    /// * `has_value` - Whether it's declared with a value, as in `declare x=1`.
     pub fn place(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
         name: &str,
         is_element: bool,
-        value: DeclaredValue,
+        has_value: bool,
     ) -> Result<(), error::Error> {
+        let declared_as = DeclaredAs::Operand {
+            is_element,
+            has_value,
+        };
+        self.place_as(shell, name, declared_as)
+    }
+
+    fn place_as(
+        &self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        name: &str,
+        declared_as: DeclaredAs,
+    ) -> Result<(), error::Error> {
+        let (is_element, has_value, is_list) = match declared_as {
+            DeclaredAs::Operand {
+                is_element,
+                has_value,
+            } => (is_element, has_value, false),
+            DeclaredAs::List => (false, true, true),
+        };
         let target = self.target(shell, is_element);
         let is_local = target.scope == EnvironmentScope::Local;
-        let needs_array = is_element || value == DeclaredValue::List;
+        let needs_array = is_element || is_list;
         if is_local && target.variable(shell, name).is_none() {
             self.shadow(shell, name, target.scope)?;
         }
@@ -186,16 +208,14 @@ impl Declaration {
             }
             // As in bash, if the value turns out to be bad, this is an empty array rather than unset,
             // unless it's local.
-            if kind.is_some() && value == DeclaredValue::Text && !is_local {
+            if kind.is_some() && has_value && !is_list && !is_local {
                 var.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
             }
             return shell.env_mut().add(name, var, target.scope);
         };
 
         let changes = &self.changes;
-        if var.is_readonly()
-            && (value != DeclaredValue::None || needs_array || changes.affect_readonly())
-        {
+        if var.is_readonly() && (has_value || needs_array || changes.affect_readonly()) {
             return Err(ErrorKind::ReadonlyVariable.into());
         }
         let existing_kind = var.value().array_kind();
@@ -253,76 +273,7 @@ impl Declaration {
     }
 }
 
-/// The words of a command that makes declarations, up to a list that's to be assigned.
-#[derive(Default)]
-pub(crate) struct DeclarationWords {
-    /// What the options among them ask of the variables of lists.
-    declaration: Declaration,
-    /// Whether one wasn't an option.
-    has_operand: bool,
-}
-
-impl DeclarationWords {
-    /// Returns the words of a command that has none yet, but its name.
-    ///
-    /// # Arguments
-    ///
-    /// * `scope` - The scope in which the builtin declares variables.
-    pub(crate) fn new(scope: DeclarationScope) -> Self {
-        Self {
-            declaration: Declaration {
-                scope,
-                ..Declaration::default()
-            },
-            has_operand: false,
-        }
-    }
-
-    /// Takes note of the next word.
-    ///
-    /// # Arguments
-    ///
-    /// * `word` - The word, as it's written.
-    pub(crate) fn note(&mut self, word: &str) {
-        let (value, letters) = match (word.strip_prefix('-'), word.strip_prefix('+')) {
-            (Some(letters), _) => (true, letters),
-            (_, Some(letters)) => (false, letters),
-            _ => {
-                self.has_operand = true;
-                return;
-            }
-        };
-        let Declaration {
-            scope,
-            inherit,
-            changes,
-        } = &mut self.declaration;
-        for letter in letters.chars() {
-            // As in bash, these count even after an operand.
-            match (letter, value) {
-                ('a', true) => changes.indexed_array = Some(true),
-                ('A', true) => changes.associative_array = Some(true),
-                ('I', true) => *inherit = true,
-                ('g', true) if *scope == DeclarationScope::Local => {
-                    *scope = DeclarationScope::Global;
-                }
-                _ => (),
-            }
-            let change = match letter {
-                'c' => &mut changes.capitalize,
-                'i' => &mut changes.integer,
-                'l' => &mut changes.lowercase,
-                't' => &mut changes.traced,
-                'u' => &mut changes.uppercase,
-                _ => continue,
-            };
-            // `+i` wins over `-i`.
-            if !self.has_operand && *change != Some(false) {
-                *change = Some(value);
-            }
-        }
-    }
-
+impl Declaration {
     /// Assigns a list that's written in a declaration. This is a step of its own, before the builtin
     /// runs, and even if that turns out to refuse its arguments.
     ///
@@ -347,29 +298,28 @@ impl DeclarationWords {
             }
         };
 
-        let declaration = &self.declaration;
-        let list = DeclaredList::expand(shell, params, list, declaration.kind()).await?;
+        let list = DeclaredList::expand(shell, params, list, self.kind()).await?;
         if shell.options().print_commands_and_arguments {
             let op = if assignment.append { "+=" } else { "=" };
             let trace = std::format!("{name}{op}{list}");
             shell.trace_command(params, trace).await;
         }
 
-        let target = declaration.target(shell, false);
+        let target = self.target(shell, false);
         let was_readonly = target
             .variable(shell, name)
             .is_some_and(ShellVariable::is_readonly);
-        if let Err(err) = declaration.place(shell, name, false, DeclaredValue::List) {
+        if let Err(err) = self.place_as(shell, name, DeclaredAs::List) {
             let err = err.for_variable(name);
-            // As in bash, a local variable that can't be had doesn't end the command: the builtin
-            // finds that out itself.
-            if target.scope == EnvironmentScope::Local && !was_readonly {
+            // As in bash, this doesn't end the command in a function: the builtin finds out itself.
+            // (`readonly` and `export` don't look at the variable's kind again.)
+            if shell.in_function() && self.scope != DeclarationScope::Visible && !was_readonly {
                 return shell.display_error(&mut params.stderr(shell), &err);
             }
             return Err(err);
         }
         if let Some(var) = target.variable_mut(shell, name) {
-            declaration.changes.apply_to_values(var);
+            self.changes.apply_to_values(var);
         }
         let options = AssignmentOptions::builder()
             .append(assignment.append)

@@ -40,7 +40,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// Everything must have been expanded and evaluated already, with one exception: a value for an
     /// integer variable is evaluated here, as arithmetic, which can itself assign to variables. To get
-    /// a key from a subscript, use [`Reference::resolve`](crate::references::Reference::resolve).
+    /// a key from a subscript, use [`Reference::key_to_assign`](crate::references::Reference::key_to_assign).
     ///
     /// Text assigned to a variable, and not to an element of it, also marks the variable exported if
     /// the shell's `allexport` option (`set -a`) is on, unless it's a dynamic variable or `options`
@@ -87,7 +87,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let Some((_, var)) = self.env.get_mut(name) else {
             return Ok(false);
         };
-        if matches!(var.value(), ShellValue::String(_)) && *key == Key::Index(0) {
+        let is_array =
+            matches!(var.value(), ShellValue::Dynamic { .. }) || var.value().array_kind().is_some();
+        if !is_array && *key == Key::Index(0) {
             return Ok(self.env.unset(name)?.is_some());
         }
         var.unset_key(key).map_err(|err| err.for_variable(name))

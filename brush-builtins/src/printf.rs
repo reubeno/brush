@@ -2,7 +2,8 @@ use std::{ffi::OsString, io::Write, ops::ControlFlow};
 use uucore::format;
 
 use brush_core::{
-    CommandArg, Error, ErrorKind, ExecutionResult, builtins, escape, references::InvalidReference,
+    CommandArg, Error, ErrorKind, ExecutionResult, builtins, escape,
+    references::{InvalidReference, Reference, ReferenceSyntax},
 };
 
 /// Format a string.
@@ -10,19 +11,19 @@ use brush_core::{
 #[arg(disable_help_flag, disable_version_flag, disable_help_subcommand)]
 pub(crate) struct PrintfCommand {
     /// If specified, the output of the command is assigned to this variable.
-    #[arg(short = 'v', allow_hyphen_values)]
-    output_variables: Vec<String>,
+    #[arg(short = 'v', from_str, allow_hyphen_values)]
+    output_variables: Vec<CommandArg>,
 
     /// Format string + arguments to the format string.
     #[arg(positional, stop_flags, required)]
     format_and_args: Vec<String>,
-
-    // Skipped by winnow-args, and filled in by `impl_parse_args!`.
-    #[arg(skip)]
-    references: Vec<CommandArg>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(PrintfCommand, references = references);
+brush_winnow_args_adapter::impl_parse_args!(
+    PrintfCommand,
+    values_of('v') = output_variables,
+    role = builtins::OperandRole::References
+);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
     type Error = brush_core::Error;
@@ -34,13 +35,14 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
         // Every -v name must be valid, not just the last one, which is used.
         let mut output = None;
         for operand in &self.output_variables {
-            match crate::references::read(context.shell, operand, &self.references) {
+            match Reference::read(context.shell, operand, ReferenceSyntax::ASSIGN) {
                 Ok(reference) => output = Some(reference),
                 Err(reason) => {
                     writeln!(
                         context.stderr(),
-                        "{}: `{operand}': not a valid identifier",
-                        context.command_name
+                        "{}: `{}': not a valid identifier",
+                        context.command_name,
+                        operand.text()
                     )?;
                     let is_invalid = reason == InvalidReference::NotAReference;
                     return Ok(ExecutionResult::new(if is_invalid { 2 } else { 1 }));

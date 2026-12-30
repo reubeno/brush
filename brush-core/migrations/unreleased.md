@@ -12,7 +12,11 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
 | [Failed assignments](#failed-assignments-in-arithmetic-say-why) | Consumers that match on arithmetic errors, or compare the text of errors |
 | [Functions](#functions-can-be-readonly) | Embedders that define or remove functions |
-| [Arguments](#arguments-are-text-that-knows-how-it-was-written) | Builtins that take `CommandArg`s, or have a `DECLARATION_ROLE` |
+| [Arguments](#arguments-are-text-that-knows-how-it-was-written) | Builtins that take `CommandArg`s |
+| [Roles](#a-role-says-what-a-builtins-operands-are) | Implementors of `ParseArgs` with a `DECLARATION_ROLE`, and embedders that look at one |
+| [Keys](#elements-of-arrays-have-keys) | Consumers that read, assign or unset elements of arrays by text |
+| [Names](#operands-that-name-variables-are-references) | Builtins that use `assign_to_named_parameter` |
+| [`test`](#test-expressions-are-evaluated-asynchronously) | Callers of `tests::eval_expr` |
 
 ### Variables are assigned through the shell
 
@@ -170,7 +174,8 @@ other kind.
 ### Failed assignments in arithmetic say why
 
 `brush_core::arithmetic::EvalError::FailedToUpdateEnvironment` now carries the
-error from the assignment.
+error from the assignment. `EvalError` also has a new variant, `InSubscript`, which wraps an
+error in the subscript of an array, so an exhaustive `match` needs an arm for it.
 
 Before:
 
@@ -194,7 +199,10 @@ variable when it's displayed, as in `r: readonly variable`. The messages of
 and `ErrorKind::ConvertingIndexedArrayToAssociativeArray` changed too. Match on
 `Error::kind` rather than on the text.
 
-To verify, assign to a readonly variable in arithmetic.
+An error in `a[1/0]` is now `InSubscript(DivideByZero)` rather than `DivideByZero`. It's displayed
+the same.
+
+To verify, assign to a readonly variable in arithmetic, and divide by zero in a subscript.
 
 ### Functions can be readonly
 
@@ -227,7 +235,6 @@ To verify, mark a function readonly, and then define it again and remove it.
 
 `brush_core::CommandArg` is a struct now. `text()` is what it holds, and `written()` says
 whether its word looked like text, an assignment or a reference to an element of an array.
-`ParseArgs::DECLARATION_ROLE` is now `OPERAND_ROLE`, and `DeclarationRole` is `OperandRole`.
 [How operands name variables](https://github.com/reubeno/brush/blob/main/docs/explanation/design/operand-references.md)
 explains the design.
 
@@ -238,20 +245,166 @@ match arg {
     CommandArg::String(text) => text,
     CommandArg::Assignment(assignment) => assignment.to_string(),
 }
+let arg = CommandArg::String(text);
 ```
 
 After:
 
 ```rust
-use brush_core::CommandArg;
+use brush_core::{CommandArg, commands::WrittenAs};
 
 # fn text(arg: &CommandArg) -> &str {
 arg.text()
 # }
+# fn new(text: String) -> CommandArg {
+let arg = CommandArg::from(text);
+# arg
+# }
+let assignment = CommandArg::new("x=1", WrittenAs::Assignment);
 ```
 
-A builtin with the role `OperandRole::Declarations` doesn't get lists any more: the shell
-assigns the one in `x=(a b)` before the builtin runs, and passes `x`.
+What the compiler can't show:
 
-To verify, build the crate, and run a builtin that takes declarations with `x=1` and with
-`x=(a b)`.
+- An assignment isn't parsed any more. A builtin that took its parts from
+  `CommandArg::Assignment` has to split `text()`, with `Reference::read_prefix` if there can be a
+  subscript.
+- A list is never an argument. See the next change.
+
+To verify, run a builtin that prints its arguments with `x=1`, `"x=1"` and `a[1]`.
+
+### A role says what a builtin's operands are
+
+`ParseArgs::DECLARATION_ROLE` is now `OPERAND_ROLE`, `brush_core::builtins::DeclarationRole` is
+`OperandRole`, and `Registration::declaration_role` is `operand_role`.
+
+| 0.6.0 | Now |
+|---|---|
+| `DeclarationRole::None` | `OperandRole::Plain` |
+| `DeclarationRole::Utility` | `OperandRole::Declarations(read)` |
+
+`read` is a `brush_core::declarations::ReadDeclaration`: a function that's given the words between
+the command's name and a list, and tells what they ask of the list's variable.
+
+Before:
+
+```rust,ignore
+const DECLARATION_ROLE: DeclarationRole = DeclarationRole::Utility;
+```
+
+After:
+
+```rust
+use brush_core::builtins::OperandRole;
+use brush_core::declarations::Declaration;
+
+const OPERAND_ROLE: OperandRole = OperandRole::Declarations(|words| {
+    let mut declaration = Declaration::default();
+    if words.contains(&"-A") {
+        declaration.changes.associative_array = Some(true);
+    }
+    declaration
+});
+```
+
+What the compiler can't show:
+
+- The shell assigns the list in `x=(a b)` before the builtin runs, and passes `x`. It does so
+  even if the builtin then refuses its arguments. The scope and the attributes are those that
+  `read` returned; the builtin still has to give the variable any others.
+- `OperandRole` can't be compared with `==`. Use `matches!`.
+- With the new role `OperandRole::References`, words such as `a[$i]` arrive marked as references,
+  and are neither split nor matched with files.
+
+To verify, run the builtin with `x=1`, with `x=(a b)`, and with an option that changes how a list is
+read.
+
+### Elements of arrays have keys
+
+An element is now found by a `brush_core::variables::Key`, which is an `Index` or a `Text`, and
+not by text. Nothing evaluates a key.
+
+| Affected | Now |
+|---|---|
+| `ShellVariable::assign_at_index(text, …)` | `assign_at_key(key, …)` |
+| `ShellVariable::unset_index(text)` | `unset_key(&key)` |
+| `ShellEnvironment::unset_index(name, text)` | `Shell::unset_env_element(name, &key)`, or `ShellVariable::unset_key` |
+| `ShellValue::get_at(text, shell)` | `get_at(&key, shell)`, which can't fail |
+| `ShellValue::to_assignable_str(Option<&str>, …)` | `to_assignable_str(Option<&Key>, …)` |
+| `ArrayLiteral::new(Vec<(Option<String>, String)>)` | `ArrayLiteral::new(Vec<(Option<Key>, String)>)` |
+| `ShellValue::indexed_array_from_literals(literals)` | the same, but it returns a `Result` |
+
+Before:
+
+```rust,ignore
+let value = var.value().get_at("1", shell)?;
+```
+
+After:
+
+```rust
+use std::borrow::Cow;
+
+use brush_core::variables::Key;
+
+# fn get<'a>(
+#     shell: &'a brush_core::Shell,
+#     var: &'a brush_core::ShellVariable,
+# ) -> Option<Cow<'a, str>> {
+let value = var.value().get_at(&Key::Index(1), shell);
+# value
+# }
+```
+
+What the compiler can't show:
+
+- To get a key from a subscript that a user gave, read a `Reference` as below. A number in a
+  string isn't an index: `Key::Text("1".into())` isn't found in an indexed array.
+- `indexed_array_from_literals` fails for a `Key::Text`, and if an element would have to follow the
+  largest index.
+
+To verify, read, assign and unset an element of an indexed and of an associative array.
+
+### Operands that name variables are references
+
+`brush_core::expansion::assign_to_named_parameter` is removed. Read a
+`brush_core::references::Reference` from the operand, and assign to that.
+
+Before:
+
+```rust,ignore
+expansion::assign_to_named_parameter(shell, &params, &name, value).await?;
+```
+
+After:
+
+```rust
+use brush_core::references::{Reference, ReferenceSyntax};
+
+# async fn assign(
+#     shell: &mut brush_core::Shell,
+#     params: &brush_core::ExecutionParameters,
+#     operand: &brush_core::CommandArg,
+#     value: String,
+# ) -> Result<bool, brush_core::Error> {
+let Ok(reference) = Reference::read(shell, operand, ReferenceSyntax::ASSIGN) else {
+    return Ok(false); // It isn't a name or an element.
+};
+reference.assign(shell, params, value, false).await?;
+# Ok(true)
+# }
+```
+
+What the compiler can't show:
+
+- Pass on the `CommandArg` that the builtin got, with the role `OperandRole::References`. One made
+  of its text has lost how it was written, so its subscript may be expanded once more.
+- Positional and special parameters aren't names.
+
+To verify, assign to `x`, to `a[1]`, to `m[$k]` with a `k` that holds a `$`, and to `1x`.
+
+### `test` expressions are evaluated asynchronously
+
+`brush_core::tests::eval_expr` is asynchronous now, since `-v` expands the subscript of an element.
+Add `.await`.
+
+To verify, evaluate `-v 'a[$i]'`.

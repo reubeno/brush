@@ -1,8 +1,8 @@
 name: "References to variables and elements"
 cases:
   - name: "Commands expand the subscript in an operand again"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       declare -A m
       for k in 'a b' 'x]' '$HOME' '$(echo y)' '~' "'q'"; do
         HOME=/home/me
@@ -12,10 +12,11 @@ cases:
         for key in "${!m[@]}"; do echo "$k: <$key> ${m[$key]}"; done | sort
         m=()
       done
+      wc -l <errors; rm errors
 
   - name: "Commands don't expand the subscript in an operand again with assoc_expand_once"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       shopt -s assoc_expand_once
       declare -A m
       for k in 'a b' 'x]' '$HOME' '$(echo y)' '~' "'q'"; do
@@ -26,24 +27,27 @@ cases:
         unset m["$k"]; echo "${#m[@]}"
         m=()
       done
+      wc -l <errors; rm errors
 
   - name: "Commands evaluate the subscript in an operand for an indexed array"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       i=1 a=(p q r)
       read 'a[i+1]' <<<x; printf -v 'a[i]' y
       test -v 'a[i*2]' && [[ -v a[-1] ]] && echo set
       test -v 'a[i+4]' || echo unset
       printf -v 'a[-9]' z; echo "$?"; read 'a[-9]' <<<z; echo "$?"
       declare -p a
+      wc -l <errors; rm errors
 
   - name: "read stops at the first name that's invalid"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       declare -A m
       read x 'm[]' y <<<"1 2 3"; echo "$? $x ${y-unset}"
       read x 1y z <<<"4 5 6"; echo "$? $x ${z-unset}"
       read 'm[@]' <<<7; echo "$? ${#m[@]}"
+      wc -l <errors; rm errors
 
   - name: "An at sign or a star is a key of an associative array to the commands that assign or test"
     stdin: |
@@ -59,3 +63,59 @@ cases:
       declare -A m=(["a b"]=1 [c]=2)
       k='a b' r='m[$k]'; echo "${!r}"
       a=(x y z) i=1 r='a[i+1]'; echo "${!r}"
+
+  - name: "Marks of operands that read the same aren't mixed up"
+    stdin: |
+      exec 2>errors
+      shopt -s assoc_expand_once
+      declare -A m
+      k='a]b'
+      read m[$k] "m[$k]" <<<"1 2"; echo "$?"; declare -p m; m=()
+      printf -v "m[$k]" %s m[$k]; echo "$?"; declare -p m
+      printf -v m[$k] %s "m[$k]"; echo "$?"; declare -p m
+      wc -l <errors; rm errors
+
+  - name: "Unsetting elements of a variable that's declared but unset"
+    stdin: |
+      exec 2>errors
+      f() {
+        local x; unset "x[$1]"; echo "$?"; declare -p x
+        local -a y; unset "y[$1]"; echo "$?"; declare -p y
+      }
+      f 0; f 1; f @; f -1
+      wc -l <errors; rm errors
+
+  - name: "The length of an element of a variable that's unset"
+    stdin: |
+      declare -a a
+      echo "${#a[-1]} ${#x[-1]} ${#x[i++]} $((i))"
+      set -u
+      (echo "${#x[1]}") 2>/dev/null; echo "$?"
+
+  - name: "test -v and [[ -v ]] with quotes and brackets in a subscript"
+    stdin: |
+      exec 2>errors
+      a=(1 2)
+      [[ -v 'a[~]' ]]; echo "$?"
+      [[ -v 'a[a[0]]' ]]; echo "$?"
+      test -v 'a[a[0]]'; echo "$?"
+      s=x; test -v 's[-1]'; echo "$?"; echo "${s[-1]}"
+      unset 'a[a[0]]'; declare -p a
+      wc -l <errors; rm errors
+
+  - name: "A readonly element makes the array readonly"
+    stdin: |
+      exec 2>errors
+      declare -r a[1]=x; declare -p a
+      a[2]=y; echo "not reached"
+      declare -p a
+      wc -l <errors; rm errors
+
+  - name: "printf -v tells an invalid name from one that can't be assigned"
+    stdin: |
+      exec 2>errors
+      printf -v 1x y; echo "$?"
+      printf -v 'a[' y; echo "$?"
+      printf -v 'a[]' y; echo "$?"
+      a=(1); printf -v 'a[@]' y; echo "$?"
+      wc -l <errors; rm errors

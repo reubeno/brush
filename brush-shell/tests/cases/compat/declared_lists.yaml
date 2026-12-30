@@ -6,19 +6,21 @@ cases:
       f() { local a=(4 5) "b=${a[1]}"; declare -p a b; }; f; declare -p a
 
   - name: "A list is assigned even if the command is refused"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       declare -Z a=(1); echo "$?"; declare -p a
       local b=(2); echo "$?"; declare -p b
       declare -p c=(3); echo "$?"; declare -p c
+      wc -l <errors; rm errors
 
   - name: "An option for the kind of array counts wherever it is before the list"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       declare x -A m=([k]=v); declare -p m
       declare -- -A n=([1+1]=v); declare -p n
       declare a=(1+1) -i b=(1+1); declare -p a b
       o=-A; declare $o p; declare "-A" q=([1+1]=v); declare -p q
+      wc -l <errors; rm errors
 
   - name: "The variables for a command aren't set for its lists"
     stdin: |
@@ -38,18 +40,21 @@ cases:
       echo last >/dev/null; declare c=($_); declare -p c
 
   - name: "A list that fails runs no ERR trap for the builtin and leaves the lists before it"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
+      trap 'echo ERR' ERR
       readonly r=1
       declare a=(1) r=(2) c=(3); echo "not reached"
       echo "$?"; declare -p a r; declare -p c
+      wc -l <errors; rm errors
 
   - name: "A list for a local variable that can't be had doesn't end the function"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       readonly r=1
       f() { local r=(2) a=(3); echo "$?"; declare -p a; }; f
       g() { declare -A m=([k]=v); declare -a m=(1); echo "$?"; declare -p m; }; g
+      wc -l <errors; rm errors
 
   - name: "A key with a closing bracket in a list"
     stdin: |
@@ -65,8 +70,8 @@ cases:
       declare b=([$k]=x); declare -p b
 
   - name: "The subscript of an element in a list isn't expanded again with assoc_expand_once"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       shopt -s assoc_expand_once
       i=3 k='$i+1'
       a=([$k]=y); echo "not reached"
@@ -74,14 +79,16 @@ cases:
       declare b=([$k]=x); echo "not reached"
       echo "$?"
       f() { local c=([$k]=x); declare -p c; }; f
+      wc -l <errors; rm errors
 
   - name: "The value of an element in a list of integers is evaluated when it's assigned"
-    ignore_stderr: true # error wording differs
     stdin: |
+      exec 2>errors
       declare -ai a=(1 2)
       a=(5 a[0]+1 a[1]*2); declare -p a
       a=(7 1/0 8); echo "not reached"
       declare -p a
+      wc -l <errors; rm errors
 
   - name: "A tilde in the value of a declaration that's quoted in part"
     env:
@@ -89,3 +96,79 @@ cases:
     stdin: |
       \declare m=a:~; echo "$m"
       echo x=~ x=a:~/b x+=~ a[1]=~ 1x=~ -x=~
+
+  - name: "A bracket that ends a key early in a list for a variable that's associative already"
+    stdin: |
+      exec 2>errors
+      # Read for an indexed array, the first has no key, and the last not even brackets.
+      k=']q' q="']"
+      try() { declare -A a=([o]=1); eval "$1"; echo "$?"; declare -p a; }
+      try 'declare a=([$k]=x)'
+      try 'declare a=([n]=2 [$k]=x [z]=3)'
+      try 'declare a+=([$k]=x)'
+      try 'declare a=([$q]=x)'
+      try 'declare a=(p [$k]=x)'
+      declare -a b=([$k]=x [$q]=y); declare -p b
+      wc -l <errors; rm errors
+
+  - name: "A list that a variable can't take ends the line, but not in a function"
+    stdin: |
+      exec 2>errors
+      m=(1)
+      f() { declare -gA m=([k]=1); echo "in $?"; }; f; echo "out $?"
+      g() { declare -A m=([k]=1); declare -a m=(1); echo "in $?"; }; g; echo "out $?"
+      h() { export -A m=([k]=1); echo "not reached"; }; h
+      declare -A m=([k]=1); echo "not reached"
+      echo "$?"; declare -p m
+      wc -l <errors; rm errors
+
+  - name: "A bad index in a list leaves an array without elements"
+    stdin: |
+      exec 2>errors
+      declare a=([-1]=x)
+      declare -p a
+      b=(1); b=([]=x)
+      declare -p b
+      declare -A m=([]=x)
+      declare -p m
+      wc -l <errors; rm errors
+
+  - name: "A plus option wins in a declaration with a list"
+    stdin: |
+      declare -i +i a=(1+1); declare +i -i b=(1+1); declare -p a b
+
+  - name: "Tildes in the values of lists"
+    env:
+      HOME: "/home/me"
+    stdin: |
+      a=([1]=a:~ a:~ x=~); declare -p a
+      declare -A m; m=(k a:~); declare -p m; m=([k]=a:~); declare -p m
+      declare -A n=(k a:~); declare -p n; declare -A n=([k]=a:~); declare -p n
+      set -o posix
+      a=([1]=a:~ [2]=~); declare -p a
+
+  - name: "An appended element without a key starts with the first element"
+    stdin: |
+      k=']q'
+      a=(5 6); a+=([$k]=x y); declare -p a
+      a=(5 6); a=([$k]=x y); declare -p a
+
+  - name: "Nothing in a list for a readonly array is expanded"
+    stdin: |
+      exec 2>errors
+      readonly a=(1)
+      a=($(echo expanded >&3)) 3>&1
+      echo "$?"
+      wc -l <errors; rm errors
+
+  - name: "Words of declarations that are expanded like any other"
+    ignore_stderr: true # error wording differs
+    env:
+      HOME: "/home/me"
+    stdin: |
+      declare {a,b}=~; echo "$a $b"
+      declare x={1,2}; echo "$x"
+      k='a b'; declare -A m; declare m[$k]=v x=$k; declare -p m x
+      n='q=~'; declare $n; echo "$q"
+      n='z=(1 2)'; declare -a $n; declare -p z
+      v='[1]=x'; declare w$v; declare -p w

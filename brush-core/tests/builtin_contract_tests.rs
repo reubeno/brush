@@ -12,7 +12,7 @@ use brush_core::builtins::{
     UsageError,
 };
 use brush_core::commands::WrittenAs;
-use brush_core::declarations::DeclarationScope;
+use brush_core::declarations::Declaration;
 use brush_core::openfiles::OpenFiles;
 use brush_core::{CommandArg, ExecutionContext, ExecutionResult, ShellExtensions};
 
@@ -39,7 +39,11 @@ struct Show<const DECLARATION: bool, const REFERENCES: bool = false> {
 
 impl<const DECLARATION: bool, const REFERENCES: bool> ParseArgs for Show<DECLARATION, REFERENCES> {
     const OPERAND_ROLE: OperandRole = if DECLARATION {
-        OperandRole::Declarations(DeclarationScope::Local)
+        OperandRole::Declarations(|words| {
+            let mut declaration = Declaration::default();
+            declaration.changes.integer = words.contains(&"-i").then_some(true);
+            declaration
+        })
     } else if REFERENCES {
         OperandRole::References
     } else {
@@ -468,7 +472,7 @@ const SPECIAL_SHOW: Registration<brush_core::extensions::DefaultShellExtensions>
 #[test]
 fn a_registration_can_be_made_at_compile_time() {
     assert!(SPECIAL_SHOW.is_special());
-    assert_eq!(SPECIAL_SHOW.operand_role(), OperandRole::Plain);
+    assert!(matches!(SPECIAL_SHOW.operand_role(), OperandRole::Plain));
 }
 
 #[test]
@@ -478,24 +482,24 @@ fn a_registration_records_what_it_was_given() {
     let plain = Registration::<SE>::of::<Show<false>>();
     assert!(plain.is_enabled());
     assert!(!plain.is_special());
-    assert_eq!(plain.operand_role(), OperandRole::Plain);
+    assert!(matches!(plain.operand_role(), OperandRole::Plain));
 
     // A builtin that doesn't say is not a declaration utility.
     let picky = Registration::<SE>::of::<Picky>();
-    assert_eq!(picky.operand_role(), OperandRole::Plain);
+    assert!(matches!(picky.operand_role(), OperandRole::Plain));
 
     let declaration = Registration::<SE>::of::<Show<true>>();
-    assert_eq!(
+    assert!(matches!(
         declaration.operand_role(),
-        OperandRole::Declarations(DeclarationScope::Local)
-    );
+        OperandRole::Declarations(_)
+    ));
 
     let mut special = Registration::<SE>::of::<Show<true>>().special();
     assert!(special.is_special() && special.is_enabled());
-    assert_eq!(
+    assert!(matches!(
         special.operand_role(),
-        OperandRole::Declarations(DeclarationScope::Local)
-    );
+        OperandRole::Declarations(_)
+    ));
 
     special.set_enabled(false);
     let copy = special.clone();

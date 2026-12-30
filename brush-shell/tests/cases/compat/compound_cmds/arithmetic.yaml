@@ -34,7 +34,6 @@ cases:
       rm script.sh
 
   - name: "An error in an arithmetic command fails only that command"
-    known_failure: true # TODO(arithmetic): an error in (( )) drops the rest of the line
     ignore_stderr: true
     stdin: |
       x=2

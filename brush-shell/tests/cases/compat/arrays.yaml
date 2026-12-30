@@ -1231,3 +1231,29 @@ cases:
       declare -i n=5
       n+=n
       echo "${a[*]} $n"
+
+  - name: "Compound assignment finds the key and the += of an append in what's written"
+    stdin: |
+      declare -A m=([k]=1 ["a[0]"]=2 ["x]+=y"]=3)
+      # The key ends at the bracket that pairs with the first.
+      m+=([a[0]]+=A); echo "${m['a[0]']}"
+      m+=(["x]+=y"]+=B); echo "${m['x]+=y']}"
+      m+=(["k"]\
+      +\
+      =C); echo "${m[k]}"
+      # The value is what's after the first +=, and isn't split.
+      v='p  q'
+      m=([k]+==); echo "${m[k]}"
+      m=([k]=); m+=([k]+=[j]+=$v{1,2}); echo "${m[k]}"
+
+  - name: "Compound assignment with elements that only look like an append"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1 2)
+      a+=([0]+ x [0] +=x [0]+x [0]++=x [0]-=x [0]b]+=x)
+      # Neither the brackets nor the += can be quoted.
+      a+=([0]"+="x [0]\+=x [0]+"="x "[0]"+=x \[0]+=x)
+      declare -p a
+      declare -A m=([k]=1)
+      m+=([k]"+="x); echo "not reached"
+      echo "$?"; declare -p m

@@ -75,13 +75,13 @@ async fn is_set(
     };
 
     let operand = CommandArg::new(text, written);
-    let Ok(reference) = Reference::read(shell, &operand, ReferenceSyntax::ExtendedTest) else {
+    let Ok(reference) = Reference::read(shell, &operand, ReferenceSyntax::EXTENDED_TEST) else {
         return Ok(false);
     };
     let is_associative = |var: &ShellVariable| var.value().is_associative_array();
-    if let Some(Subscript::Final(subscript)) = &reference.subscript
+    if let Some(Subscript::Final(subscript)) = reference.subscript()
         && subscript.contains(['[', ']', '~'])
-        && !shell.env_var(&reference.name).is_some_and(is_associative)
+        && !shell.env_var(reference.name()).is_some_and(is_associative)
     {
         // As in bash, these are errors in such an index, though not elsewhere.
         return Err(EvalError::ParseError(subscript.clone()).into());
@@ -95,7 +95,7 @@ async fn apply_unary_predicate(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
-    let expanded_operand = expansion::basic_expand_word(shell, params, operand).await?;
+    let expanded_operand = expansion::basic_expand_tested_word(shell, params, operand).await?;
 
     if shell.options().print_commands_and_arguments {
         shell
@@ -243,7 +243,7 @@ pub(crate) async fn apply_unary_predicate_to_str(
             }
         }
         ast::UnaryPredicate::ShellVariableIsSetAndAssigned => {
-            match Reference::read(shell, &operand.into(), ReferenceSyntax::Test) {
+            match Reference::read(shell, &operand.into(), ReferenceSyntax::TEST) {
                 Ok(reference) => reference.is_set(shell, params).await,
                 Err(_) => Ok(false),
             }
@@ -253,6 +253,27 @@ pub(crate) async fn apply_unary_predicate_to_str(
             None => Ok(false),
         },
     }
+}
+
+/// Evaluates the operands of an arithmetic comparison. If that fails, it's reported, and there are none.
+async fn eval_numbers(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    left: &ast::Word,
+    right: &ast::Word,
+) -> Result<Option<(i64, i64)>, error::Error> {
+    let mut numbers = (0, 0);
+    for (number, operand) in [(&mut numbers.0, left), (&mut numbers.1, right)] {
+        match arithmetic::expand_and_eval(shell, params, &operand.value, false).await {
+            Ok(value) => *number = value,
+            Err(err) if err.only_fails_command() => {
+                shell.display_error(&mut params.stderr(shell), &err.into())?;
+                return Ok(None);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(Some(numbers))
 }
 
 #[expect(clippy::too_many_lines)]
@@ -265,7 +286,7 @@ async fn apply_binary_predicate(
 ) -> Result<bool, error::Error> {
     match op {
         ast::BinaryPredicate::StringMatchesRegex => {
-            let s = expansion::basic_expand_word(shell, params, left).await?;
+            let s = expansion::basic_expand_tested_word(shell, params, left).await?;
             let regex = expansion::basic_expand_regex(shell, params, right)
                 .await?
                 .set_multiline(true);
@@ -305,8 +326,8 @@ async fn apply_binary_predicate(
             Ok(matches)
         }
         ast::BinaryPredicate::StringExactlyMatchesString => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -317,8 +338,8 @@ async fn apply_binary_predicate(
             Ok(left == right)
         }
         ast::BinaryPredicate::StringDoesNotExactlyMatchString => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -329,8 +350,8 @@ async fn apply_binary_predicate(
             Ok(left != right)
         }
         ast::BinaryPredicate::StringContainsSubstring => {
-            let s = expansion::basic_expand_word(shell, params, left).await?;
-            let substring = expansion::basic_expand_word(shell, params, right).await?;
+            let s = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let substring = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -341,8 +362,8 @@ async fn apply_binary_predicate(
             Ok(s.contains(substring.as_str()))
         }
         ast::BinaryPredicate::FilesReferToSameDeviceAndInodeNumbers => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -353,8 +374,8 @@ async fn apply_binary_predicate(
             files_refer_to_same_device_and_inode_numbers(shell, left, right)
         }
         ast::BinaryPredicate::LeftFileIsNewerOrExistsWhenRightDoesNot => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -365,8 +386,8 @@ async fn apply_binary_predicate(
             left_file_is_newer_or_exists_when_right_does_not(shell, left, right)
         }
         ast::BinaryPredicate::LeftFileIsOlderOrDoesNotExistWhenRightDoes => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -377,8 +398,8 @@ async fn apply_binary_predicate(
             left_file_is_older_or_does_not_exist_when_right_does(shell, left, right)
         }
         ast::BinaryPredicate::LeftSortsBeforeRight => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -390,8 +411,8 @@ async fn apply_binary_predicate(
             Ok(left < right)
         }
         ast::BinaryPredicate::LeftSortsAfterRight => {
-            let left = expansion::basic_expand_word(shell, params, left).await?;
-            let right = expansion::basic_expand_word(shell, params, right).await?;
+            let left = expansion::basic_expand_tested_word(shell, params, left).await?;
+            let right = expansion::basic_expand_tested_word(shell, params, right).await?;
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -403,10 +424,9 @@ async fn apply_binary_predicate(
             Ok(left > right)
         }
         ast::BinaryPredicate::ArithmeticEqualTo => {
-            let left =
-                arithmetic::expand_and_eval(shell, params, left.value.as_str(), false).await?;
-            let right =
-                arithmetic::expand_and_eval(shell, params, right.value.as_str(), false).await?;
+            let Some((left, right)) = eval_numbers(shell, params, left, right).await? else {
+                return Ok(false);
+            };
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -417,10 +437,9 @@ async fn apply_binary_predicate(
             Ok(left == right)
         }
         ast::BinaryPredicate::ArithmeticNotEqualTo => {
-            let left =
-                arithmetic::expand_and_eval(shell, params, left.value.as_str(), false).await?;
-            let right =
-                arithmetic::expand_and_eval(shell, params, right.value.as_str(), false).await?;
+            let Some((left, right)) = eval_numbers(shell, params, left, right).await? else {
+                return Ok(false);
+            };
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -431,10 +450,9 @@ async fn apply_binary_predicate(
             Ok(left != right)
         }
         ast::BinaryPredicate::ArithmeticLessThan => {
-            let left =
-                arithmetic::expand_and_eval(shell, params, left.value.as_str(), false).await?;
-            let right =
-                arithmetic::expand_and_eval(shell, params, right.value.as_str(), false).await?;
+            let Some((left, right)) = eval_numbers(shell, params, left, right).await? else {
+                return Ok(false);
+            };
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -445,10 +463,9 @@ async fn apply_binary_predicate(
             Ok(left < right)
         }
         ast::BinaryPredicate::ArithmeticLessThanOrEqualTo => {
-            let left =
-                arithmetic::expand_and_eval(shell, params, left.value.as_str(), false).await?;
-            let right =
-                arithmetic::expand_and_eval(shell, params, right.value.as_str(), false).await?;
+            let Some((left, right)) = eval_numbers(shell, params, left, right).await? else {
+                return Ok(false);
+            };
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -459,10 +476,9 @@ async fn apply_binary_predicate(
             Ok(left <= right)
         }
         ast::BinaryPredicate::ArithmeticGreaterThan => {
-            let left =
-                arithmetic::expand_and_eval(shell, params, left.value.as_str(), false).await?;
-            let right =
-                arithmetic::expand_and_eval(shell, params, right.value.as_str(), false).await?;
+            let Some((left, right)) = eval_numbers(shell, params, left, right).await? else {
+                return Ok(false);
+            };
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -473,10 +489,9 @@ async fn apply_binary_predicate(
             Ok(left > right)
         }
         ast::BinaryPredicate::ArithmeticGreaterThanOrEqualTo => {
-            let left =
-                arithmetic::expand_and_eval(shell, params, left.value.as_str(), false).await?;
-            let right =
-                arithmetic::expand_and_eval(shell, params, right.value.as_str(), false).await?;
+            let Some((left, right)) = eval_numbers(shell, params, left, right).await? else {
+                return Ok(false);
+            };
 
             if shell.options().print_commands_and_arguments {
                 shell
@@ -492,14 +507,15 @@ async fn apply_binary_predicate(
         // TODO(test): implement case-insensitive matching if relevant via shopt options
         // (nocasematch).
         ast::BinaryPredicate::StringExactlyMatchesPattern => {
-            let s = expansion::basic_expand_word(shell, params, left).await?;
+            let s = expansion::basic_expand_tested_word(shell, params, left).await?;
             let pattern = expansion::basic_expand_pattern(shell, params, right)
                 .await?
                 .set_extended_globbing(shell.options().extended_globbing)
                 .set_case_insensitive(shell.options().case_insensitive_conditionals);
 
             if shell.options().print_commands_and_arguments {
-                let expanded_right = expansion::basic_expand_word(shell, params, right).await?;
+                let expanded_right =
+                    expansion::basic_expand_tested_word(shell, params, right).await?;
                 // Like bash, leave a `~` as is.
                 let escaped_right = escape::quote(
                     expanded_right.as_str(),
@@ -517,14 +533,15 @@ async fn apply_binary_predicate(
             pattern.exactly_matches(s.as_str())
         }
         ast::BinaryPredicate::StringDoesNotExactlyMatchPattern => {
-            let s = expansion::basic_expand_word(shell, params, left).await?;
+            let s = expansion::basic_expand_tested_word(shell, params, left).await?;
             let pattern = expansion::basic_expand_pattern(shell, params, right)
                 .await?
                 .set_extended_globbing(shell.options().extended_globbing)
                 .set_case_insensitive(shell.options().case_insensitive_conditionals);
 
             if shell.options().print_commands_and_arguments {
-                let expanded_right = expansion::basic_expand_word(shell, params, right).await?;
+                let expanded_right =
+                    expansion::basic_expand_tested_word(shell, params, right).await?;
                 // Like bash, leave a `~` as is.
                 let escaped_right = escape::quote(
                     expanded_right.as_str(),

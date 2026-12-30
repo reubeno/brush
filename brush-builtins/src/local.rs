@@ -1,6 +1,6 @@
 use brush_core::{CommandArg, ExecutionResult, builtins};
 
-use crate::declare::{DeclareError, DeclareOptions, DeclareVerb};
+use crate::declare::{DeclareError, DeclareOptions, DeclareVerb, LOCAL_DECLARATIONS};
 
 /// Declare variables local to the current function, or display them.
 #[derive(winnow_args::Args)]
@@ -22,8 +22,8 @@ pub(crate) struct LocalCommand {
 
 brush_winnow_args_adapter::impl_parse_args!(
     LocalCommand,
-    declarations = declarations,
-    scope = Local
+    operands = declarations,
+    role = LOCAL_DECLARATIONS
 );
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for LocalCommand {

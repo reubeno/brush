@@ -14,14 +14,14 @@ pub use futures::future::BoxFuture;
 use std::io::Write;
 
 use crate::{
-    BuiltinError, CommandArg, commands, declarations::DeclarationScope, error, extensions, results,
+    BuiltinError, CommandArg, commands, declarations::ReadDeclaration, error, extensions, results,
 };
 
 mod args;
 mod registry;
 mod state;
 
-pub use args::{Invocation, ParseArgs, UsageError};
+pub use args::{Invocation, ParseArgs, SplitArgs, UsageError};
 pub use registry::Registry;
 pub(crate) use state::BuiltinStates;
 
@@ -52,7 +52,7 @@ pub struct ContentOptions {
 /// [How operands name variables][design].
 ///
 /// [design]: https://github.com/reubeno/brush/blob/main/docs/explanation/design/operand-references.md
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub enum OperandRole {
     /// Text like any other.
@@ -66,10 +66,10 @@ pub enum OperandRole {
     /// and it's marked as a [`WrittenAs::Assignment`](crate::commands::WrittenAs::Assignment).
     ///
     /// The shell itself assigns a list, as in `x=(a b)`, and the builtin gets only the name. That's
-    /// done as a step of its own, while the command's words are expanded, in the scope given here.
-    /// It minds the options `-a`, `-A`, `-c`, `-g`, `-I`, `-i`, `-l`, `-t` and `-u`, as `declare`
-    /// does; any others are left to the builtin.
-    Declarations(DeclarationScope),
+    /// done as a step of its own, while the command's words are expanded, so before the builtin runs.
+    /// What the words before the list ask of the variable, by their options, is for the given function
+    /// to say.
+    Declarations(ReadDeclaration),
 }
 
 /// The common shape of a builtin: a type that is its own parsed arguments.

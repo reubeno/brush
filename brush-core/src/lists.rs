@@ -16,7 +16,7 @@ use crate::{
     ErrorKind, ExecutionParameters, Shell, ShellVariable,
     env::AssignmentOptions,
     error, escape, expansion, extensions,
-    references::{Reference, Subscript},
+    references::Subscript,
     variables::{ArrayKind, ArrayLiteral, Key, ShellValue, ShellValueLiteral},
 };
 
@@ -72,8 +72,12 @@ pub(crate) async fn assign_words(
     let is_paired = is_paired(words);
     let mut list = AssociativeList::new(target, params, is_paired);
     for (i, word) in words.iter().enumerate() {
-        let position = is_paired.then_some(i);
-        let element = expand_associative_word(shell, params, word, position).await?;
+        let paired_as = is_paired.then_some(if i % 2 == 0 {
+            expansion::WordKind::Scalar
+        } else {
+            expansion::WordKind::AssignmentValue
+        });
+        let element = expand_associative_word(shell, params, word, paired_as).await?;
         list.push(shell, element)?;
     }
     list.finish(shell)
@@ -126,25 +130,28 @@ impl DeclaredList {
         kind: Option<ArrayKind>,
     ) -> Result<Self, error::Error> {
         if kind != Some(ArrayKind::Associative) {
-            let elements = expand_words(shell, params, words).await?;
-            return Ok(Self::new(elements));
+            let mut elements = expand_words(shell, params, words).await?;
+            // An element whose subscript doesn't even end is a value like any other.
+            let options = shell.parser_options();
+            for element in &mut elements {
+                if let Element::Unkeyed(text) = element
+                    && word::split_subscript(text, &options).is_none()
+                {
+                    *element = Element::Value(std::mem::take(text));
+                }
+            }
+            return Ok(Self(elements));
         }
         let is_paired = is_paired(words);
         let mut elements = Vec::with_capacity(words.len());
-        for (i, word) in words.iter().enumerate() {
-            let position = is_paired.then_some(i);
-            elements.push(expand_associative_word(shell, params, word, position).await?);
+        for word in words {
+            // As in bash, a value of a pair isn't one of an assignment here: a tilde after a colon
+            // isn't expanded.
+            let paired_as = is_paired.then_some(expansion::WordKind::Scalar);
+            let element = expand_associative_word(shell, params, word, paired_as).await?;
+            elements.push(element.or_value());
         }
-        Ok(Self::new(elements))
-    }
-
-    /// Returns the list. An element in which no key was found is a value like any other then.
-    fn new(elements: Vec<Element>) -> Self {
-        let elements = elements.into_iter().map(|element| match element {
-            Element::Unkeyed(text) => Element::Value(text),
-            element => element,
-        });
-        Self(elements.collect())
+        Ok(Self(elements))
     }
 
     /// Assigns the elements to the variable that's declared.
@@ -173,8 +180,9 @@ impl DeclaredList {
         }
         // As in bash, a function's declarations don't mind the option.
         let expands_subscripts = !shell.options().array_expand_once || shell.in_function();
+        let elements = self.0.into_iter().map(Element::or_value).collect();
         target
-            .assign_indexed(shell, params, self.0, expands_subscripts)
+            .assign_indexed(shell, params, elements, expands_subscripts)
             .await
     }
 }
@@ -226,6 +234,15 @@ impl Target<'_> {
             .is_some_and(|var| var.value().is_associative_array())
     }
 
+    /// Assigns a list without elements.
+    fn assign_nothing(
+        &self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+    ) -> Result<(), error::Error> {
+        let nothing = ShellValueLiteral::Array(ArrayLiteral::new(vec![]));
+        shell.assign_env_var(self.name, None, nothing, self.options)
+    }
+
     /// Stores elements in an indexed array, or in a variable that becomes one.
     async fn assign_indexed(
         &self,
@@ -261,8 +278,7 @@ impl Target<'_> {
         if let Some(var) = unset {
             var.convert_to_array_kind(ArrayKind::Indexed)?;
         } else {
-            let nothing = ShellValueLiteral::Array(ArrayLiteral::new(vec![]));
-            shell.assign_env_var(self.name, None, nothing, self.options)?;
+            self.assign_nothing(shell)?;
         }
 
         let mut next_index = self
@@ -286,12 +302,23 @@ impl Target<'_> {
                     } else {
                         Subscript::Final(subscript)
                     };
-                    let element = Reference {
-                        name: self.name.to_owned(),
-                        subscript: Some(subscript),
+                    let Some(key) = subscript.index(shell, params, self.name, lookup).await? else {
+                        // As in bash, the array isn't unset any more then.
+                        if self
+                            .variable(shell)
+                            .is_some_and(|var| !var.value().is_set())
+                        {
+                            self.assign_nothing(shell)?;
+                        }
+                        let subscript = subscript.into_text();
+                        let element = Element::Keyed {
+                            subscript,
+                            append,
+                            value,
+                        };
+                        return Err(ErrorKind::BadArraySubscript(element.into_text()).into());
                     };
-                    let key = element.resolve(shell, params, lookup).await?;
-                    (key.unwrap_or(Key::Index(0)), value)
+                    (key, value)
                 }
                 Element::Value(value) | Element::Unkeyed(value) => {
                     // The largest index possible has none after it.
@@ -439,6 +466,14 @@ impl<'a> AssociativeList<'a> {
 }
 
 impl Element {
+    /// Takes an element in which no key was found for a value like any other.
+    fn or_value(self) -> Self {
+        match self {
+            Self::Unkeyed(text) => Self::Value(text),
+            element => element,
+        }
+    }
+
     /// Returns the text of the element's word, expanded.
     fn into_text(self) -> String {
         match self {
@@ -479,20 +514,31 @@ async fn expand_words(
 ) -> Result<Vec<Element>, error::Error> {
     let mut elements = Vec::with_capacity(words.len());
     for word in words {
-        let Some((_, _, value)) = split_element(shell, &word.value) else {
+        let Some((subscript, append, value)) = split_element(shell, &word.value) else {
             let fields = expansion::full_expand_and_split_word(shell, params, word).await?;
             elements.extend(fields.into_iter().map(Element::Value));
             continue;
         };
 
-        // The word is expanded as a whole, with the tildes of an assignment. (Not in POSIX mode.)
-        let before_value = word.value.strip_suffix(value).unwrap_or_default();
-        let mut text = expansion::basic_expand_word(shell, params, before_value).await?;
+        // The value is expanded with the tildes of an assignment. (Not in POSIX mode.)
         let kind = if shell.options().posix_mode {
             expansion::WordKind::ArithmeticExpression
         } else {
             expansion::WordKind::AssignmentValue
         };
+        if !expansion::may_expand(subscript) {
+            let value = expand_as(shell, params, value, kind).await?;
+            elements.push(Element::Keyed {
+                subscript: subscript.to_owned(),
+                append,
+                value,
+            });
+            continue;
+        }
+
+        // The subscript is found again once the word is expanded.
+        let before_value = word.value.strip_suffix(value).unwrap_or_default();
+        let mut text = expansion::basic_expand_word(shell, params, before_value).await?;
         text.push_str(&expand_as(shell, params, value, kind).await?);
 
         elements.push(match split_element(shell, &text) {
@@ -519,19 +565,14 @@ fn is_paired(words: &[ast::Word]) -> bool {
 /// # Arguments
 ///
 /// * `word` - The word, as it's written.
-/// * `pair_position` - The position of the word if the words are keys and values in turn.
+/// * `paired_as` - What kind of word it is, if the words are keys and values in turn.
 async fn expand_associative_word(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     word: &ast::Word,
-    pair_position: Option<usize>,
+    paired_as: Option<expansion::WordKind>,
 ) -> Result<Element, error::Error> {
-    if let Some(position) = pair_position {
-        let kind = if position % 2 == 0 {
-            expansion::WordKind::Scalar
-        } else {
-            expansion::WordKind::AssignmentValue
-        };
+    if let Some(kind) = paired_as {
         let text = expand_as(shell, params, &word.value, kind).await?;
         return Ok(Element::Value(text));
     }
@@ -554,6 +595,9 @@ async fn expand_as(
     word: &str,
     kind: expansion::WordKind,
 ) -> Result<String, error::Error> {
+    if !expansion::may_expand(word) {
+        return Ok(word.to_owned());
+    }
     let options = expansion::ExpanderOptions {
         kind,
         ..Default::default()

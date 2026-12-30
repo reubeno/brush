@@ -3,8 +3,7 @@
 use std::fmt::Write as _;
 
 use brush_core::CommandArg;
-use brush_core::builtins::{ContentOptions, ContentType, Invocation, UsageError};
-use brush_core::commands::WrittenAs;
+use brush_core::builtins::{ContentOptions, ContentType, Invocation, SplitArgs, UsageError};
 use winnow_args::BStr;
 use winnow_args::color::{Ansi, Depth, Paint, Palette};
 use winnow_args::{Args, Error, ErrorKind, help};
@@ -49,14 +48,11 @@ pub fn parse_with_double_dash<T: Args>(
     Ok((parse_words(name, &words)?, trailing))
 }
 
-/// Parses a builtin's options, and returns the rest of its arguments, the
-/// operands, as they arrived.
+/// Parses a builtin's options, and returns its operands as they arrived.
 ///
-/// The options are the words that start with `-` (or `+`, for a builtin
-/// that takes `+` options), and aren't only that, up to the first word that
-/// doesn't or to `--`, which is dropped. To any other builtin (`export`) a
-/// `+x` word is an operand, which it rejects as an invalid name, as a shell
-/// does. No option may take its value as a separate word.
+/// Where the options end is up to [`Invocation::split_options`]. To a builtin
+/// that takes no `+` options (`export`), a `+x` word is an operand, which it
+/// rejects as an invalid name, as a shell does.
 ///
 /// # Errors
 ///
@@ -65,41 +61,36 @@ pub fn parse_options<T: Args>(
     invocation: Invocation<'_>,
 ) -> Result<(T, Vec<CommandArg>), UsageError> {
     let name = invocation.name();
-    let mut args = invocation.into_args();
-    let takes_plus = T::HELP.items.iter().any(|item| item.plus.is_some());
-    let end = args
-        .iter()
-        .map(CommandArg::text)
-        .position(|s| {
-            s == "--"
-                || !(s.len() > 1 && (s.starts_with('-') || (takes_plus && s.starts_with('+'))))
-        })
-        .unwrap_or(args.len());
-
-    let mut operands = args.split_off(end);
-    if operands.first().is_some_and(|arg| arg.text() == "--") {
-        operands.remove(0);
-    }
-
-    Ok((parse_words(name, &into_words(args))?, operands))
+    let split = split_options::<T>(invocation);
+    Ok((
+        parse_words(name, &into_words(split.options))?,
+        split.operands,
+    ))
 }
 
-/// Like [`parse`], but also returns those arguments that were written as references to elements of
-/// arrays (`a[$i]`), as they arrived.
+/// Like [`parse`], but also returns the values of one option as they arrived.
 ///
 /// # Errors
 ///
 /// Returns the same errors as [`parse`].
-pub fn parse_with_references<T: Args>(
+pub fn parse_with_option_values<T: Args>(
     invocation: Invocation<'_>,
+    option: char,
 ) -> Result<(T, Vec<CommandArg>), UsageError> {
-    let references = invocation
-        .args()
-        .iter()
-        .filter(|arg| arg.written() == WrittenAs::Reference)
-        .cloned()
-        .collect();
-    Ok((parse(invocation)?, references))
+    let this = parse(invocation.clone())?;
+    let values = split_options::<T>(invocation).values.into_iter();
+    let values = values.filter(|(letter, _)| *letter == option);
+    Ok((this, values.map(|(_, value)| value).collect()))
+}
+
+fn split_options<T: Args>(invocation: Invocation<'_>) -> SplitArgs {
+    let takes_plus = T::HELP.items.iter().any(|item| item.plus.is_some());
+    invocation.split_options(takes_plus, |letter| {
+        T::HELP.items.iter().any(|item| {
+            let is_option = item.short == Some(letter) || item.more_shorts.contains(&letter);
+            is_option && item.value_name.is_some() && !item.optional_value
+        })
+    })
 }
 
 /// Flattens arguments into words.
@@ -254,7 +245,7 @@ mod tests {
     use brush_core::{
         builtins::{OperandRole, ParseArgs},
         commands::WrittenAs,
-        declarations::DeclarationScope,
+        declarations::Declaration,
     };
 
     /// Echo-shaped: unknown flags are operands, and `--` stays in the tail.
@@ -285,7 +276,11 @@ mod tests {
         declarations: Vec<CommandArg>,
     }
 
-    crate::impl_parse_args!(ExportLike, declarations = declarations, scope = Visible);
+    crate::impl_parse_args!(
+        ExportLike,
+        operands = declarations,
+        role = OperandRole::Declarations(|_words| Declaration::default())
+    );
 
     /// Unset-shaped: operands name variables and elements of arrays.
     #[derive(Debug, winnow_args::Args)]
@@ -304,23 +299,29 @@ mod tests {
         operands: Vec<CommandArg>,
     }
 
-    crate::impl_parse_args!(UnsetLike, operands = operands, role = References);
+    crate::impl_parse_args!(
+        UnsetLike,
+        operands = operands,
+        role = OperandRole::References
+    );
 
     /// Printf-shaped: the value of an option names a variable.
     #[derive(Debug, winnow_args::Args)]
     #[arg(disable_help_flag, disable_version_flag)]
     struct PrintfLike {
-        #[arg(short = 'v')]
-        variable: Option<String>,
-        #[arg(positional)]
+        #[arg(short = 'v', from_str)]
+        variables: Vec<CommandArg>,
+        #[arg(short = 'q')]
+        quiet: bool,
+        #[arg(positional, stop_flags)]
         words: Vec<String>,
-
-        /// Filled by the adapter.
-        #[arg(skip)]
-        references: Vec<CommandArg>,
     }
 
-    crate::impl_parse_args!(PrintfLike, references = references);
+    crate::impl_parse_args!(
+        PrintfLike,
+        values_of('v') = variables,
+        role = OperandRole::References
+    );
 
     /// Set-shaped: `+x` disables what `-x` enables, including in a cluster.
     #[derive(Debug, winnow_args::Args)]
@@ -399,10 +400,10 @@ mod tests {
             <ExportLike as ParseArgs>::parse(Invocation::new("export", ["-n", "FOO", "-p"]))
                 .unwrap();
         assert!(parsed.unexport);
-        assert_eq!(
+        assert!(matches!(
             ExportLike::OPERAND_ROLE,
-            OperandRole::Declarations(DeclarationScope::Visible)
-        );
+            OperandRole::Declarations(_)
+        ));
         assert_eq!(words(parsed.declarations), ["FOO", "-p"]);
     }
 
@@ -412,18 +413,27 @@ mod tests {
         let args = ["-f".into(), element.clone(), "-f".into()];
         let parsed = <UnsetLike as ParseArgs>::parse(Invocation::new("unset", args)).unwrap();
         assert!(parsed.functions);
-        assert_eq!(UnsetLike::OPERAND_ROLE, OperandRole::References);
+        assert!(matches!(UnsetLike::OPERAND_ROLE, OperandRole::References));
         assert_eq!(parsed.operands, [element, "-f".into()]);
     }
 
     #[test]
-    fn references_are_also_kept_as_they_arrived() {
+    fn an_option_s_values_are_kept_as_they_arrived() {
         let element = CommandArg::new("a[1]", WrittenAs::Reference);
-        let args = ["-v".into(), element.clone(), "b[1]".into()];
+        let args = [
+            "-qv".into(),
+            element.clone(),
+            "-v".into(),
+            "a[1]".into(),
+            "-vb".into(),
+            "x".into(),
+            "-v".into(),
+            element.clone(),
+        ];
         let parsed = <PrintfLike as ParseArgs>::parse(Invocation::new("printf", args)).unwrap();
-        assert_eq!(parsed.variable.as_deref(), Some("a[1]"));
-        assert_eq!(parsed.words, ["b[1]"]);
-        assert_eq!(parsed.references, [element]);
+        assert!(parsed.quiet);
+        assert_eq!(parsed.variables, [element, "a[1]".into(), "b".into()]);
+        assert_eq!(parsed.words, ["x", "-v", "a[1]"]);
     }
 
     #[test]

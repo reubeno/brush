@@ -32,9 +32,9 @@ A reference takes these forms on its way to the variable:
 | `Key` | an index or a text. That's final. |
 
 * `Reference::read` turns the first into the second. The rules by which a command does that are
-  a `ReferenceSyntax`. They're all in one table, `ReferenceSyntax::split_subscript`.
-* `Reference::resolve` turns the second into the third. It expands and evaluates, so it needs
-  the shell and is asynchronous.
+  a `ReferenceSyntax`. They're all in one table, in `references.rs`.
+* `Reference::key_to_assign` and `Reference::key_to_read` turn the second into the third. They
+  expand and evaluate, so they need the shell and are asynchronous.
 * `Shell::assign_env_var`, `Shell::unset_env_element` and `ShellValue::get_at` take only keys.
   They expand nothing, and can't be given text that still has to be.
 
@@ -44,15 +44,21 @@ A builtin states what its operands are, with its `OperandRole`:
 |---|---|---|
 | `Plain` | passes on text | most |
 | `References` | marks words like `a[$i]` | `unset`, `read`, `printf` |
-| `Declarations(scope)` | marks assignments, doesn't split them, and assigns lists | `declare`, `export`, `local`, `readonly`, `typeset` |
+| `Declarations(read)` | marks assignments, doesn't split them, and assigns lists | `declare`, `export`, `local`, `readonly`, `typeset` |
+
+An argument keeps its mark through argument parsing: `Invocation::split_options` tells the options
+from the operands, and an adapter gives a builtin its operands, or the values of an option such as
+`-v` of `printf`, as `CommandArg`s.
 
 ## Lists in declarations
 
 In `declare -i a=(1 2) b=$a`, the shell assigns the list by itself, and `declare` gets
-`-i a b=1`. For that, the shell reads the options that are written before the list. It
-doesn't ask the builtin, because in bash these mean the same for all of these commands, even
-where the builtin then refuses them: `export -i a=(1+1)` evaluates the value. The one thing
-that differs is where the variable is, so that's part of the role, as a `DeclarationScope`.
+`-i a b=1`. For that, the shell has to know what the words before the list ask of the variable.
+What an option means is up to the builtin, so its role has a function for that, a
+`ReadDeclaration`: it's given these words as they're written, and returns a `Declaration`. In
+bash, an option before a list means the same for all of the commands that take declarations, even
+where the command then refuses it: `export -i a=(1+1)` evaluates the value. So the five builtins
+share one function, `declare/options.rs` in `brush-builtins`; only the scope differs.
 
 A `Declaration` says what to do with a variable (its scope, and the attributes to change).
 Both the shell and the builtin use it, so that `a=(1 2)` and `a='(1 2)'` follow the same rules.
@@ -64,7 +70,7 @@ only place that looks for their keys. The parser only finds the words.
 
 * **The parser** says what a word looks like, and where a subscript ends
   (`word::split_subscript`). It knows no builtins and no variables.
-* **The interpreter** chooses the marks, and runs the step for a list. The command has to name
+* **The interpreter** chooses the marks, and runs the step for a list. It knows no options. The command has to name
   the builtin plainly: `declare` but not `"declare"`. `OperandWords` in `interp.rs` has this
   rule.
 * **`Reference`** decides whether a subscript is expanded again.
@@ -73,10 +79,15 @@ only place that looks for their keys. The parser only finds the words.
 
 ## Differences from bash
 
-`declare a=([$k]=x)` is written down as text and read again by bash, with one character of the
-key left without quotes if there's a `]` in it. That character can open a quote and so have a
-command in the key run, even with `assoc_expand_once`. In brush it's text. This only changes
-results that are garbage anyway.
+In `declare a=([$k]=x)`, a `]` in the value of `k` can end the key early. If the characters after
+that `]` include one that's special to the shell (a blank, a newline, a quote, a backslash, or one
+of ``$ ` ; & | ( ) < >``), bash takes it for syntax: it can open a quote, end the word, or start a
+command substitution that's then run, even with `assoc_expand_once`. In brush it's text, as it is
+to both shells in a plain `a=([$k]=x)`.
+
+This is on purpose. It only affects keys that are cut short anyway, no script can rely on the
+result, and following bash would run text from a variable as a command. For all else in a list,
+brush follows bash.
 
 ## Alternatives
 
@@ -89,6 +100,8 @@ results that are garbage anyway.
   on has to handle it.
 * **Have `CommandArg` hold the parts**, such as the name and the subscript. Commands
   disagree on where the subscript ends, so the parts would be right for only some of them.
+* **Have the shell know the options.** It worked, but then the letters of `declare` are in
+  `brush-core`, and a builtin with other options can't take lists.
 * **Turn off the second expansion.** Then `unset 'a[$i]'` doesn't work. There's the option
   for those who want that.
 

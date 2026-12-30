@@ -1,16 +1,19 @@
 mod display;
+mod options;
 
 use std::io::Write;
 
 use brush_core::{
     CommandArg, Error, ErrorKind, ExecutionContext, ExecutionExitCode, ExecutionResult,
     ShellExtensions,
-    declarations::{AttributeChanges, Declaration, DeclarationScope, DeclaredValue},
+    declarations::{AttributeChanges, Declaration, DeclarationScope},
     env::AssignmentOptions,
     escape, lists,
     references::{Reference, ReferenceSyntax},
     variables::{Key, ShellValueLiteral, ShellVariable},
 };
+
+pub(crate) use options::{LOCAL_DECLARATIONS, VISIBLE_DECLARATIONS};
 
 #[cfg(feature = "builtin.declare")]
 /// Display or update variables and their attributes.
@@ -34,8 +37,8 @@ pub(crate) struct DeclareCommand {
 #[cfg(feature = "builtin.declare")]
 brush_winnow_args_adapter::impl_parse_args!(
     DeclareCommand,
-    declarations = declarations,
-    scope = Local
+    operands = declarations,
+    role = LOCAL_DECLARATIONS
 );
 
 #[cfg(feature = "builtin.declare")]
@@ -393,7 +396,7 @@ impl Request {
     ) -> Result<Operand<'a>, String> {
         let text = || arg.to_string();
         let (reference, rest) =
-            Reference::read_prefix(context.shell, arg, ReferenceSyntax::Declare)
+            Reference::read_prefix(context.shell, arg, ReferenceSyntax::DECLARE)
                 .map_err(|_| text())?;
         let (append, value) = match (rest.strip_prefix("+="), rest.strip_prefix('=')) {
             (Some(value), _) => (true, Some(value)),
@@ -403,14 +406,14 @@ impl Request {
         };
         // An empty subscript is another error if there's a value.
         let is_empty = |reference: &Reference| {
-            let subscript = reference.subscript.as_ref();
+            let subscript = reference.subscript();
             subscript.is_some_and(|subscript| subscript.text().is_empty())
         };
         if value.is_none() && is_empty(&reference) {
             return Err(text());
         }
         // `readonly` and `export` take no elements.
-        if self.verb.implies_attribute() && reference.subscript.is_some() {
+        if self.verb.implies_attribute() && reference.subscript().is_some() {
             return Err(reference.to_string());
         }
 
@@ -445,8 +448,8 @@ impl Request {
             value,
             ..
         } = operand;
-        let name = reference.name.as_str();
-        let is_element = reference.subscript.is_some();
+        let name = reference.name();
+        let is_element = reference.subscript().is_some();
         let target = declaration.target(context.shell, is_element);
 
         // `export -n` has nothing to do for a variable that doesn't exist.
@@ -458,11 +461,8 @@ impl Request {
             return Ok(());
         }
 
-        let form = match value {
-            Some(_) => DeclaredValue::Text,
-            None => DeclaredValue::None,
-        };
-        if let Err(reason) = declaration.place(context.shell, name, is_element, form) {
+        let has_value = value.is_some();
+        if let Err(reason) = declaration.place(context.shell, name, is_element, has_value) {
             // Bash still gives the attribute that the builtin is for, but no others.
             if self.verb.implies_attribute()
                 && let Some(var) = target.variable_mut(context.shell, name)
@@ -523,8 +523,8 @@ impl Request {
             ..
         } = operand;
         let ExecutionContext { shell, params, .. } = context;
-        let name = reference.name.as_str();
-        let is_element = reference.subscript.is_some();
+        let name = reference.name();
+        let is_element = reference.subscript().is_some();
         let target = declaration.target(shell, is_element);
         let options = AssignmentOptions::builder()
             .append(operand.append)
@@ -543,7 +543,7 @@ impl Request {
             return Ok(lists::assign_text(shell, params, name, value, options).await?);
         }
 
-        let key = match reference.resolve(shell, params, target.lookup).await {
+        let key = match reference.key_to_assign(shell, params, target.lookup).await {
             // As in bash, text for an array goes to its first element, and that isn't subject to
             // `set -a`, except with `readonly` and `export`.
             Ok(None) if is_array && !self.verb.implies_attribute() => Some(Key::Index(0)),

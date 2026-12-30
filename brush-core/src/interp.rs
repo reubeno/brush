@@ -3,12 +3,13 @@ use itertools::Itertools;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use crate::arithmetic::ExpandAndEvaluate;
+use crate::arithmetic::{EvalError, ExpandAndEvaluate};
 use crate::builtins::{OperandRole, Registration};
 use crate::commands::{self, CommandArg, WrittenAs};
-use crate::declarations::DeclarationWords;
+use crate::declarations::ReadDeclaration;
 use crate::env::{AssignmentOptions, EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
 use crate::openfiles::{OpenFile, OpenFiles};
@@ -19,8 +20,8 @@ use crate::results::{
 use crate::shell::Shell;
 use crate::variables::{ShellValue, ShellValueLiteral, ShellVariable};
 use crate::{
-    ShellFd, error, escape, expansion, extendedtests, extensions, ioutils, jobs, lists, openfiles,
-    sys, tasks, timing,
+    ErrorKind, ShellFd, error, escape, expansion, extendedtests, extensions, ioutils, jobs, lists,
+    openfiles, sys, tasks, timing,
 };
 
 /// Encapsulates the context of execution in a command pipeline.
@@ -222,7 +223,11 @@ impl Execute for ast::Program {
                 Err(err) => {
                     // Display the error and convert to an execution result.
                     let _ = shell.display_error(&mut params.stderr(shell), &err);
+                    let minds_errexit = minds_errexit(&err);
                     result = err.into_result(shell);
+                    if minds_errexit && !params.suppress_errexit {
+                        shell.apply_errexit_if_enabled(&mut result);
+                    }
                 }
             }
 
@@ -237,6 +242,29 @@ impl Execute for ast::Program {
 
         Ok(result)
     }
+}
+
+/// Returns whether `errexit` ends the shell for an error that abandons a line. As in bash, it doesn't
+/// for bad arithmetic, a bad substring, or an array that can't be converted.
+fn minds_errexit(err: &error::Error) -> bool {
+    let is_exempt = matches!(
+        err.kind(),
+        ErrorKind::ConvertingAssociativeArrayToIndexedArray
+            | ErrorKind::ConvertingIndexedArrayToAssociativeArray
+            | ErrorKind::CheckedExpansionError(_)
+    );
+    !is_exempt && !is_bad_arithmetic(err)
+}
+
+/// Returns whether an error comes down to an arithmetic expression that can't be evaluated.
+fn is_bad_arithmetic(err: &error::Error) -> bool {
+    let err: &(dyn std::error::Error + 'static) = match err.kind() {
+        ErrorKind::BuiltinError(err, _) => &**err,
+        _ => err,
+    };
+    std::iter::successors(Some(err), |err| err.source())
+        .find_map(|err| err.downcast_ref::<EvalError>())
+        .is_some_and(EvalError::is_arithmetic)
 }
 
 #[async_trait::async_trait]
@@ -421,6 +449,23 @@ impl Execute for ast::Pipeline {
         // Update exit status.
         shell.set_last_exit_status(result.exit_code.into());
 
+        // The commands within a loop or a group have been checked already.
+        let is_checked = self.bang
+            || matches!(
+                self.seq.as_slice(),
+                [ast::Command::Compound(
+                    ast::CompoundCommand::BraceGroup(_)
+                        | ast::CompoundCommand::ForClause(_)
+                        | ast::CompoundCommand::ArithmeticForClause(_)
+                        | ast::CompoundCommand::CaseClause(_)
+                        | ast::CompoundCommand::IfClause(_)
+                        | ast::CompoundCommand::WhileClause(_)
+                        | ast::CompoundCommand::UntilClause(_),
+                    _
+                )]
+            );
+        let can_fail = !params.suppress_errexit && !is_checked;
+
         // Fire the ERR trap if the pipeline failed in a non-conditional context.
         // We reuse `suppress_errexit` here because bash suppresses the ERR trap in
         // exactly the same contexts it suppresses errexit (conditionals, `!`-prefixed
@@ -428,8 +473,7 @@ impl Execute for ast::Pipeline {
         // hasn't failed; its status is the one it leaves with. Only a stage run in this
         // shell can leave it: a stage in a shell of its own ended as a subshell, so
         // `: | exit 3` comes back here as a plain failed status.
-        if !result.is_success() && result.is_normal_flow() && !params.suppress_errexit && !self.bang
-        {
+        if can_fail && !result.is_success() && result.is_normal_flow() {
             if shell.traps().handles(crate::traps::TrapSignal::Err) {
                 let trap_result = shell
                     .invoke_trap_handler(crate::traps::TrapSignal::Err, &params)
@@ -438,9 +482,8 @@ impl Execute for ast::Pipeline {
                 // An `exit` or `return` in the handler takes effect here, with its own status.
                 //
                 // TODO(traps): so should a `break` or `continue`, keeping the failed pipeline's
-                // status, but the ERR trap also fires for the compound command around the
-                // pipeline, where it would break again. Tracked by the compat case "trap ERR -
-                // break in the handler ends the loop".
+                // status. Tracked by the compat case "trap ERR - break in the handler ends the
+                // loop".
                 if trap_result.is_return_or_exit() {
                     result = trap_result;
                     shell.set_last_exit_status(result.exit_code.into());
@@ -448,8 +491,7 @@ impl Execute for ast::Pipeline {
             }
         }
 
-        // Apply errexit if not suppressed (and not negated)
-        if !params.suppress_errexit && !self.bang {
+        if can_fail {
             shell.apply_errexit_if_enabled(&mut result);
         }
 
@@ -683,7 +725,15 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
-                        setup_redirect(&mut pipeline_context.shell, &mut params, redirect).await?;
+                        let shell = &mut pipeline_context.shell;
+                        if let Err(e) = setup_redirect(shell, &mut params, redirect).await {
+                            writeln!(params.stderr(shell), "error: {e}")?;
+                            let mut result = ExecutionResult::general_error();
+                            if !params.suppress_errexit {
+                                shell.apply_errexit_if_enabled(&mut result);
+                            }
+                            return Ok(result.into());
+                        }
                     }
                 }
 
@@ -919,7 +969,8 @@ impl Execute for ast::CaseClauseCommand {
                 .await;
         }
 
-        let expanded_value = expansion::basic_expand_word(shell, params, &self.value).await?;
+        let expanded_value =
+            expansion::basic_expand_tested_word(shell, params, &self.value).await?;
         let mut result: ExecutionResult = ExecutionResult::success();
         let mut force_execute_next_case = false;
 
@@ -1082,6 +1133,26 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
     }
 }
 
+/// Checks the evaluation of an expression of an arithmetic command. If it failed, that's reported, and
+/// the command ends with the result returned.
+fn check_evaluation(
+    evaluated: Result<i64, EvalError>,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Result<ControlFlow<ExecutionResult, i64>, error::Error> {
+    let err = match evaluated {
+        Ok(value) => return Ok(ControlFlow::Continue(value)),
+        Err(err) if err.only_fails_command() => err,
+        Err(err) => return Err(err.into()),
+    };
+    let mut result = ExecutionResult::general_error();
+    if !err.is_arithmetic() && !params.suppress_errexit {
+        shell.apply_errexit_if_enabled(&mut result);
+    }
+    shell.display_error(&mut params.stderr(shell), &err.into())?;
+    Ok(ControlFlow::Break(result))
+}
+
 #[async_trait::async_trait]
 impl Execute for ast::ArithmeticCommand {
     async fn execute(
@@ -1089,12 +1160,12 @@ impl Execute for ast::ArithmeticCommand {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let value = self.expr.eval(shell, params, true).await?;
-        let result = if value != 0 {
-            ExecutionResult::success()
-        } else {
-            ExecutionResult::general_error()
-        };
+        let result =
+            match check_evaluation(self.expr.eval(shell, params, true).await, shell, params)? {
+                ControlFlow::Break(result) => result,
+                ControlFlow::Continue(0) => ExecutionResult::general_error(),
+                ControlFlow::Continue(_) => ExecutionResult::success(),
+            };
 
         shell.set_last_exit_status(result.exit_code.into());
 
@@ -1110,15 +1181,26 @@ impl Execute for ast::ArithmeticForClauseCommand {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
-        if let Some(initializer) = &self.initializer {
-            initializer.eval(shell, params, true).await?;
+        if let Some(initializer) = &self.initializer
+            && let evaluated = initializer.eval(shell, params, true).await
+            && let ControlFlow::Break(result) = check_evaluation(evaluated, shell, params)?
+        {
+            return Ok(result);
         }
 
         loop {
             if let Some(condition) = &self.condition {
                 // An empty condition (e.g., `for (( ; ; ))`) means "always true".
-                if !condition.value.is_empty() && condition.eval(shell, params, true).await? == 0 {
-                    break;
+                if !condition.value.is_empty() {
+                    match check_evaluation(
+                        condition.eval(shell, params, true).await,
+                        shell,
+                        params,
+                    )? {
+                        ControlFlow::Break(result) => return Ok(result),
+                        ControlFlow::Continue(0) => break,
+                        ControlFlow::Continue(_) => (),
+                    }
                 }
             }
 
@@ -1135,8 +1217,11 @@ impl Execute for ast::ArithmeticForClauseCommand {
                 break;
             }
 
-            if let Some(updater) = &self.updater {
-                updater.eval(shell, params, true).await?;
+            if let Some(updater) = &self.updater
+                && let evaluated = updater.eval(shell, params, true).await
+                && let ControlFlow::Break(result) = check_evaluation(evaluated, shell, params)?
+            {
+                return Ok(result);
             }
         }
 
@@ -1349,6 +1434,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 Err(err) if in_owned_shell => {
                     Ok(parent_shell.end_subshell(Err(err), || Some(stderr)).into())
                 }
+                // As in bash, bad arithmetic isn't a failure of the builtin or function it's in.
+                Err(err) if !err.is_fatal() && is_bad_arithmetic(&err) => Err(err),
                 Err(err) => {
                     let _ = parent_shell.display_error(&mut stderr, &err);
 
@@ -1468,7 +1555,7 @@ async fn expand_words(
     // N.B. Expansion needs `&mut shell`, so the words have to be expanded in sequence.
     let mut fields = vec![];
     for word in words {
-        fields.extend(expansion::full_expand_and_split_word(shell, params, word).await?);
+        fields.extend(expansion::expand_command_word(shell, params, word).await?);
     }
     Ok(fields)
 }
@@ -1490,7 +1577,11 @@ enum OperandWords {
     /// Those of a builtin that takes [references](OperandRole::References).
     References,
     /// Those of a builtin that takes [declarations](OperandRole::Declarations).
-    Declarations(DeclarationWords),
+    Declarations {
+        read: ReadDeclaration,
+        /// The words so far, as they're written.
+        words: Vec<String>,
+    },
 }
 
 impl OperandWords {
@@ -1507,7 +1598,7 @@ impl OperandWords {
     /// * `word` - The word, as it's written.
     fn note(&mut self, shell: &Shell<impl extensions::ShellExtensions>, word: &str) {
         let after_command = match self {
-            Self::Declarations(words) => return words.note(word),
+            Self::Declarations { words, .. } => return words.push(word.to_owned()),
             Self::Plain | Self::References => return,
             Self::Undecided { after_command } => *after_command,
         };
@@ -1524,10 +1615,13 @@ impl OperandWords {
             .map(Registration::operand_role);
         *self = match role {
             Some(OperandRole::References) => Self::References,
-            Some(OperandRole::Declarations(scope))
+            Some(OperandRole::Declarations(read))
                 if !after_command || shell.options().posix_mode =>
             {
-                Self::Declarations(DeclarationWords::new(scope))
+                Self::Declarations {
+                    read,
+                    words: vec![],
+                }
             }
             _ => Self::Plain,
         };
@@ -1549,7 +1643,7 @@ async fn expand_argument(
     let is_reference = matches!(words, OperandWords::References) && is_element(shell, word);
     words.note(shell, word);
     if is_reference {
-        let mut expanded = expansion::expand_operand(shell, params, word, None).await?;
+        let mut expanded = expansion::expand_operand(shell, params, word).await?;
         // (Why these quotes matter to bash isn't clear.)
         if expanded.is_whole && !(expanded.has_empty_quotes && expanded.has_unquoted_expansion) {
             let text = expanded.fields.remove(0);
@@ -1557,7 +1651,7 @@ async fn expand_argument(
         }
         return Ok(expanded.fields.into_iter().map(Into::into).collect());
     }
-    let fields = expansion::full_expand_and_split_word(shell, params, word).await?;
+    let fields = expansion::expand_command_word(shell, params, word).await?;
     Ok(fields.into_iter().map(Into::into).collect())
 }
 
@@ -1587,12 +1681,15 @@ async fn expand_assignment_argument(
     words: &mut OperandWords,
 ) -> Result<Vec<CommandArg>, error::Error> {
     let arg = match (&assignment.value, &*words) {
-        (ast::AssignmentValue::Array(list), OperandWords::Declarations(words)) => {
-            words.assign_list(shell, params, assignment, list).await?;
+        (ast::AssignmentValue::Array(list), OperandWords::Declarations { read, words }) => {
+            let declaration = read(&words.iter().map(String::as_str).collect::<Vec<_>>());
+            declaration
+                .assign_list(shell, params, assignment, list)
+                .await?;
             CommandArg::from(assignment.name.to_string())
         }
         // (With braces, it's a word like any other.)
-        (ast::AssignmentValue::Scalar(value), OperandWords::Declarations(_))
+        (ast::AssignmentValue::Scalar(value), OperandWords::Declarations { .. })
             if !expansion::has_braces(shell, &word.value) =>
         {
             let written = word.value.as_str();
@@ -1608,14 +1705,7 @@ async fn expand_assignment_argument(
         }
         _ => {
             words.note(shell, &word.value);
-            // As in bash, it's expanded like an assignment outside of POSIX mode.
-            let value = match &assignment.value {
-                ast::AssignmentValue::Scalar(value) if !shell.options().posix_mode => {
-                    Some(value.value.as_str())
-                }
-                _ => None,
-            };
-            let expanded = expansion::expand_operand(shell, params, &word.value, value).await?;
+            let expanded = expansion::expand_operand(shell, params, &word.value).await?;
             let written = if expanded.is_whole && !expanded.has_unquoted_expansion {
                 WrittenAs::Assignment
             } else {

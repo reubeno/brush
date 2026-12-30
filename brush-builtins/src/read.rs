@@ -2,7 +2,11 @@ use itertools::Itertools;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use brush_core::{CommandArg, ErrorKind, builtins, env, error, variables};
+use brush_core::{
+    CommandArg, ErrorKind, builtins, env, error,
+    references::{Reference, ReferenceSyntax},
+    variables,
+};
 
 use std::io::{Read, Write};
 use utf8_chars::BufReadCharsExt;
@@ -24,7 +28,12 @@ const NUL_DELIMITER: char = '\0';
 
 /// Parse standard input.
 #[derive(winnow_args::Args)]
-#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
+#[arg(
+    usage = "read [OPTIONS] [VARIABLES]...",
+    disable_help_short,
+    disable_version_flag,
+    disable_help_subcommand
+)]
 pub(crate) struct ReadCommand {
     /// Use readline-like input.
     #[arg(short = 'e')]
@@ -73,16 +82,17 @@ pub(crate) struct ReadCommand {
     #[arg(short = 'u', value_name = "FD")]
     fd_num_to_read: Vec<u8>,
 
-    /// Optionally, names of variables to receive read input.
-    #[arg(positional)]
-    variable_names: Vec<String>,
-
-    // Skipped by winnow-args, and filled in by `impl_parse_args!`.
+    // Names of variables to receive read input. Skipped by winnow-args, and filled in by
+    // `impl_parse_args!`.
     #[arg(skip)]
-    references: Vec<CommandArg>,
+    variables: Vec<CommandArg>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(ReadCommand, references = references);
+brush_winnow_args_adapter::impl_parse_args!(
+    ReadCommand,
+    operands = variables,
+    role = builtins::OperandRole::References
+);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
     type Error = brush_core::Error;
@@ -191,8 +201,8 @@ impl ReadCommand {
                 fields.into(),
                 env::AssignmentOptions::default(),
             )?;
-        } else if !self.variable_names.is_empty() {
-            let count = self.variable_names.len();
+        } else if !self.variables.is_empty() {
+            let count = self.variables.len();
             let fields = build_variable_fields(input_line, ifs, skip_ifs_splitting, count);
             return self.assign_fields(context, fields).await;
         } else {
@@ -218,8 +228,8 @@ impl ReadCommand {
         context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
         mut fields: VecDeque<String>,
     ) -> Result<bool, brush_core::Error> {
-        for (i, name) in self.variable_names.iter().enumerate() {
-            let is_last = i == self.variable_names.len() - 1;
+        for (i, operand) in self.variables.iter().enumerate() {
+            let is_last = i == self.variables.len() - 1;
             let value = if is_last {
                 // Last variable gets all remaining fields joined by space.
                 std::mem::take(&mut fields).into_iter().join(" ")
@@ -227,9 +237,9 @@ impl ReadCommand {
                 fields.pop_front().unwrap_or_default()
             };
 
-            let Ok(variable) = crate::references::read(context.shell, name, &self.references)
+            let Ok(variable) = Reference::read(context.shell, operand, ReferenceSyntax::ASSIGN)
             else {
-                report_invalid_name(context, name)?;
+                report_invalid_name(context, operand.text())?;
                 return Ok(false);
             };
             variable

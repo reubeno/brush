@@ -46,18 +46,24 @@ pub(crate) enum UnquotedBackslashHandling {
 /// sets those by hand.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum WordKind {
-    /// A word of a command: braces are expanded and a leading tilde expands. With full
-    /// expansion, the result is also split into fields and globbed.
+    /// A word that can yield any number of strings, such as an element of a list: braces are
+    /// expanded and a leading tilde expands. With full expansion, the result is also split
+    /// into fields and globbed.
     #[default]
+    Fields,
+    /// A word of a command or of a `for` loop: as [`Self::Fields`], except that in a word that
+    /// reads like an assignment (`x=~`), a tilde also expands where it does in an assignment.
     Command,
-    /// A word that yields one string: a `[[ ]]` operand, a `case` subject, a
-    /// redirection target, a subscript, the body of a here doc or a prompt. Bash
+    /// A word that yields one string: a subscript, the body of a here doc or a prompt. Bash
     /// performs no brace expansion on such a word.
     Scalar,
+    /// A word that `[[ ]]` or `case` tests: as a scalar, except for a word that reads like an
+    /// assignment, as in [`Self::Command`].
+    Tested,
     /// The value of an assignment: as a scalar, except that a tilde after a colon also
     /// expands.
     AssignmentValue,
-    /// A pattern as written in `[[ ]]` or `case`: as a scalar, except that an unquoted
+    /// A pattern as written in `[[ ]]` or `case`: as [`Self::Tested`], except that an unquoted
     /// backslash is kept, with what it escapes, for the matcher.
     Pattern,
     /// An arithmetic expression: no tilde is expanded.
@@ -67,7 +73,12 @@ pub(crate) enum WordKind {
 impl WordKind {
     /// Whether brace expansion applies to a word of this kind.
     const fn brace_expands(self) -> bool {
-        matches!(self, Self::Command)
+        matches!(self, Self::Fields | Self::Command)
+    }
+
+    /// Whether a word of this kind that reads like an assignment has tildes expanded like one.
+    const fn can_read_as_assignment(self) -> bool {
+        matches!(self, Self::Command | Self::Tested | Self::Pattern)
     }
 
     /// What to do with `\X` in unquoted text of a word of this kind.
@@ -585,10 +596,8 @@ pub(crate) async fn basic_expand_pattern(
 ) -> Result<patterns::Pattern, error::Error> {
     let mut expander = WordExpander::new(shell, params, WordKind::Pattern);
 
-    let context = expander.top_level_context();
-    expander
-        .basic_expand_pattern(word_str.as_ref(), context)
-        .await
+    let expansion = expander.expand_word(word_str.as_ref()).await?;
+    Ok(expansion_to_pattern(expansion))
 }
 
 /// Applies all basic expansion to the given word, yielding a regex.
@@ -603,7 +612,7 @@ pub(crate) async fn basic_expand_regex(
     params: &ExecutionParameters,
     word_str: impl AsRef<str>,
 ) -> Result<crate::regex::Regex, error::Error> {
-    let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
+    let mut expander = WordExpander::new(shell, params, WordKind::Tested);
     expander.basic_expand_regex(word_str.as_ref()).await
 }
 
@@ -620,6 +629,22 @@ pub(crate) async fn basic_expand_word(
     word_str: impl AsRef<str>,
 ) -> Result<String, error::Error> {
     let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
+    expander.basic_expand_to_str(word_str.as_ref()).await
+}
+
+/// Like [`basic_expand_word`], for a word that `[[ ]]` or `case` tests.
+///
+/// # Arguments
+///
+/// * `shell` - The shell in which to perform expansion.
+/// * `params` - The execution parameters to use during expansion.
+/// * `word_str` - The word to expand, as a string.
+pub(crate) async fn basic_expand_tested_word(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word_str: impl AsRef<str>,
+) -> Result<String, error::Error> {
+    let mut expander = WordExpander::new(shell, params, WordKind::Tested);
     expander.basic_expand_to_str(word_str.as_ref()).await
 }
 
@@ -728,6 +753,22 @@ pub(crate) async fn full_expand_and_split_word(
     params: &ExecutionParameters,
     word_str: impl AsRef<str>,
 ) -> Result<Vec<String>, error::Error> {
+    let mut expander = WordExpander::new(shell, params, WordKind::Fields);
+    expander.full_expand_with_splitting(word_str.as_ref()).await
+}
+
+/// Like [`full_expand_and_split_word`], for a word of a command or of a `for` loop.
+///
+/// # Arguments
+///
+/// * `shell` - The shell in which to perform expansion.
+/// * `params` - The execution parameters to use during expansion.
+/// * `word_str` - The word to expand, as a string.
+pub(crate) async fn expand_command_word(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word_str: impl AsRef<str>,
+) -> Result<Vec<String>, error::Error> {
     let mut expander = WordExpander::new(shell, params, WordKind::Command);
     expander.full_expand_with_splitting(word_str.as_ref()).await
 }
@@ -794,38 +835,21 @@ pub(crate) struct ExpandedOperand {
     pub has_empty_quotes: bool,
 }
 
-/// Like [`full_expand_and_split_word`], but also tells how the word was written.
+/// Like [`expand_command_word`], but also tells how the word was written.
 ///
 /// # Arguments
 ///
 /// * `shell` - The shell.
 /// * `params` - The execution parameters to expand with.
 /// * `word` - The word, as it's written.
-/// * `value` - The part at its end that's the value of an assignment, if it looks like one. A tilde
-///   is expanded in it as it is in an assignment.
 pub(crate) async fn expand_operand(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     word: &str,
-    value: Option<&str>,
 ) -> Result<ExpandedOperand, error::Error> {
     let is_one_word = !has_braces(shell, word);
     let mut expander = WordExpander::new(shell, params, WordKind::Command);
-    let before_value = value.and_then(|value| word.strip_suffix(value));
-    let expansion = match (before_value, value) {
-        (Some(before_value), Some(value)) if is_one_word => {
-            let context = expander.top_level_context();
-            let value_context = WordContext {
-                tilde_after_colon: true,
-                ..context
-            };
-            coalesce_expansions(vec![
-                expander.basic_expand(before_value, context).await?,
-                expander.basic_expand(value, value_context).await?,
-            ])
-        }
-        _ => expander.expand_word(word).await?,
-    };
+    let expansion = expander.expand_word(word).await?;
 
     let pieces = || expansion.fields.iter().flat_map(|field| &field.0);
     let has_unquoted_expansion =
@@ -872,6 +896,33 @@ pub(crate) async fn expand_subscript(
         ..Default::default()
     };
     basic_expand_word_with_options(shell, params, subscript, &options).await
+}
+
+fn expansion_to_pattern(expansion: Expansion) -> patterns::Pattern {
+    // TODO(IFS): Use IFS instead for separator?
+    #[expect(unstable_name_collisions)]
+    let pattern_pieces: Vec<_> = expansion
+        .fields
+        .into_iter()
+        .map(|field| {
+            field
+                .0
+                .into_iter()
+                .map(patterns::PatternPiece::from)
+                .collect::<Vec<_>>()
+        })
+        .intersperse(vec![patterns::PatternPiece::Literal(String::from(" "))])
+        .flatten()
+        .collect();
+
+    patterns::Pattern::from(pattern_pieces)
+}
+
+/// Returns whether something in a word may have to be expanded or unquoted, apart from braces and
+/// patterns. If not, the word is its own text.
+#[inline]
+pub(crate) fn may_expand(word: &str) -> bool {
+    word.contains(['$', '`', '\\', '\'', '"', '~'])
 }
 
 struct WordExpander<'a, SE: extensions::ShellExtensions> {
@@ -1039,27 +1090,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         context: WordContext,
     ) -> Result<patterns::Pattern, error::Error> {
         let expansion = self.basic_expand(word, context).await?;
-        Ok(Self::expansion_to_pattern(expansion))
-    }
-
-    fn expansion_to_pattern(expansion: Expansion) -> patterns::Pattern {
-        // TODO(IFS): Use IFS instead for separator?
-        #[expect(unstable_name_collisions)]
-        let pattern_pieces: Vec<_> = expansion
-            .fields
-            .into_iter()
-            .map(|field| {
-                field
-                    .0
-                    .into_iter()
-                    .map(patterns::PatternPiece::from)
-                    .collect::<Vec<_>>()
-            })
-            .intersperse(vec![patterns::PatternPiece::Literal(String::from(" "))])
-            .flatten()
-            .collect();
-
-        patterns::Pattern::from(pattern_pieces)
+        Ok(expansion_to_pattern(expansion))
     }
 
     async fn basic_expand_regex(
@@ -1094,10 +1125,26 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     /// IFS lacks a space. Only the word as a whole is brace-expanded, never a word
     /// nested in it.
     async fn expand_word(&mut self, word: &str) -> Result<Expansion, error::Error> {
+        if !may_expand(word) && !word.contains('{') {
+            return Ok(Expansion::from(ExpansionPiece::UnquotedLiteral(
+                word.to_owned(),
+            )));
+        }
+
         let context = self.top_level_context();
 
         let Some(brace_words) = self.brace_expand_if_needed(word) else {
-            return self.basic_expand(word, context).await;
+            let Some((before_value, value)) = self.split_assignment(word) else {
+                return self.basic_expand(word, context).await;
+            };
+            let value_context = WordContext {
+                tilde_after_colon: true,
+                ..context
+            };
+            return Ok(coalesce_expansions(vec![
+                self.basic_expand(before_value, context).await?,
+                self.basic_expand(value, value_context).await?,
+            ]));
         };
 
         tracing::debug!(target: trace_categories::EXPANSION, "  => brace expanded to {brace_words:?}");
@@ -1120,6 +1167,42 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         })
     }
 
+    /// Splits a word that reads like an assignment, as in `x=~` or `x[1]=~`, before its value, if
+    /// tildes are to be expanded in that. As in bash, a subscript with an unquoted `=` isn't one,
+    /// and in POSIX mode, only an assignment is like one.
+    fn split_assignment<'w>(&self, word: &'w str) -> Option<(&'w str, &'w str)> {
+        if !self.kind.can_read_as_assignment()
+            || !word.contains('~')
+            || self.shell.options().posix_mode
+        {
+            return None;
+        }
+        let name_end = word.find(['[', '+', '='])?;
+        let (name, rest) = word.split_at_checked(name_end)?;
+        if !env::valid_variable_name(name) {
+            return None;
+        }
+        let rest = if rest.starts_with('[') {
+            let (subscript, rest) =
+                brush_parser::word::split_subscript(rest, &self.parser_options)?;
+            let has_unquoted_equals = subscript.contains('=')
+                && brush_parser::word::parse(subscript, &self.parser_options)
+                    .ok()?
+                    .iter()
+                    .any(|piece| {
+                        matches!(&piece.piece, brush_parser::word::WordPiece::Text(text) if text.contains('='))
+                    });
+            if has_unquoted_equals {
+                return None;
+            }
+            rest
+        } else {
+            rest
+        };
+        let value = rest.strip_prefix('+').unwrap_or(rest).strip_prefix('=')?;
+        Some((word.strip_suffix(value)?, value))
+    }
+
     /// Apply tilde-expansion, parameter expansion, command substitution and arithmetic
     /// expansion to a word (the word as written, one result of brace-expanding it, or a
     /// word nested in another); yield pieces that could be further processed.
@@ -1130,11 +1213,8 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     ) -> Result<Expansion, error::Error> {
         tracing::debug!(target: trace_categories::EXPANSION, "Basic expanding: '{word}'");
 
-        // Quick short circuit to avoid more expensive parsing. The characters below are
-        // understood to be the *only* ones indicative of *possible* expansion. There's
-        // still a possibility no expansion needs to be done, but that's okay; we'll still
-        // yield a correct result.
-        if !word.contains(['$', '`', '\\', '\'', '\"', '~']) {
+        // Quick short circuit to avoid more expensive parsing.
+        if !may_expand(word) {
             return Ok(Expansion::from(ExpansionPiece::UnquotedLiteral(
                 word.to_owned(),
             )));
@@ -1688,6 +1768,30 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 parameter,
                 indirect,
             } => {
+                if let brush_parser::word::Parameter::NamedWithIndex { name, index } = &parameter
+                    && !indirect
+                    && !index.is_empty()
+                {
+                    // As in bash, nothing in the subscript of a variable without a value is evaluated,
+                    // and a bad one is an error.
+                    let is_set = |shell: &Shell<SE>| {
+                        let var = shell.env_var(name);
+                        var.is_some_and(|var| var.value().is_set())
+                    };
+                    if is_set(self.shell) {
+                        let reference = self.expand_reference(name, index, context).await?;
+                        let key = reference.key_to_read(self.shell, self.params).await?;
+                        let value = key
+                            .zip(self.shell.env_var(name))
+                            .and_then(|(key, var)| var.value().get_at(&key, self.shell));
+                        let length = value.map_or(0, |value| value.chars().count());
+                        return Ok(Expansion::from(length.to_string()));
+                    }
+                    if !self.shell.options().treat_unset_variables_as_error {
+                        return Ok(Expansion::from("0".to_owned()));
+                    }
+                }
+
                 // In bash, ${#arr[i]} returns 0 for unset elements of a
                 // declared array even with `set -u`. But ${#unset_var} still
                 // errors. Allow unset only for array element/all-indices
@@ -1888,7 +1992,9 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     let key = match &index {
                         Some(index) => {
                             let reference = self.expand_reference(&name, index, context).await?;
-                            reference.resolve_or_report(self.shell, self.params).await?
+                            reference
+                                .key_to_read_or_report(self.shell, self.params)
+                                .await?
                         }
                         None => None,
                     };
@@ -2134,10 +2240,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         context: WordContext,
     ) -> Result<(), error::Error> {
         let reference = match parameter {
-            brush_parser::word::Parameter::Named(name) => Reference {
-                name: name.clone(),
-                subscript: None,
-            },
+            brush_parser::word::Parameter::Named(name) => Reference::new(name, None),
             brush_parser::word::Parameter::NamedWithIndex { name, index } => {
                 self.expand_reference(name, index, context).await?
             }
@@ -2185,10 +2288,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 expanded
             }
         };
-        Ok(Reference {
-            name: name.to_owned(),
-            subscript: Some(Subscript::Final(subscript)),
-        })
+        Ok(Reference::new(name, Some(Subscript::Final(subscript))))
     }
 
     async fn try_resolve_parameter_to_variable(
@@ -2332,7 +2432,9 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     return Err(error::ErrorKind::BadSubstitution(written).into());
                 }
                 let reference = self.expand_reference(name, index, context).await?;
-                let key = reference.resolve_or_report(self.shell, self.params).await?;
+                let key = reference
+                    .key_to_read_or_report(self.shell, self.params)
+                    .await?;
                 let var = self.shell.env_var(name);
                 let value = key
                     .zip(var)

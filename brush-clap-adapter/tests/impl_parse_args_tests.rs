@@ -9,7 +9,7 @@ use brush_core::builtins::{
     ContentOptions, ContentType, Invocation, OperandRole, ParseArgs, UsageError,
 };
 use brush_core::commands::WrittenAs;
-use brush_core::declarations::DeclarationScope;
+use brush_core::declarations::Declaration;
 use clap::Parser;
 
 /// Parses `args`, as the builtin `T` invoked under `name`.
@@ -64,7 +64,7 @@ brush_clap_adapter::impl_parse_args!(Plain);
 
 #[test]
 fn plain_form_is_not_a_declaration_utility() {
-    assert_eq!(Plain::OPERAND_ROLE, OperandRole::Plain);
+    assert!(matches!(Plain::OPERAND_ROLE, OperandRole::Plain));
 }
 
 #[test]
@@ -117,7 +117,7 @@ brush_clap_adapter::impl_parse_args!(PlusOptions, plus_options,);
 
 #[test]
 fn plus_options_form_is_not_a_declaration_utility() {
-    assert_eq!(PlusOptions::OPERAND_ROLE, OperandRole::Plain);
+    assert!(matches!(PlusOptions::OPERAND_ROLE, OperandRole::Plain));
 }
 
 #[test]
@@ -159,7 +159,7 @@ brush_clap_adapter::impl_parse_args!(KeepDoubleDash, keep_double_dash = args);
 
 #[test]
 fn keep_double_dash_form_is_not_a_declaration_utility() {
-    assert_eq!(KeepDoubleDash::OPERAND_ROLE, OperandRole::Plain);
+    assert!(matches!(KeepDoubleDash::OPERAND_ROLE, OperandRole::Plain));
 }
 
 #[test]
@@ -190,52 +190,59 @@ fn keep_double_dash_form_rejects_a_bad_option_before_the_double_dash_only() {
 }
 
 //
-// impl_parse_args!(Type, declarations = field[, plus_options])
+// impl_parse_args!(Type, operands = field, role = role[, plus_options])
 //
 
 #[derive(Parser, Debug)]
-struct DeclarationUtility {
+struct Names {
     #[arg(short = 'i')]
     integer: bool,
     #[arg(long = "+i")]
     plus_integer: bool,
+    #[arg(short = 'n', long = "count", allow_hyphen_values = true)]
+    count: Option<i32>,
     #[arg(skip)]
-    declarations: Vec<CommandArg>,
+    operands: Vec<CommandArg>,
 }
 
-brush_clap_adapter::impl_parse_args!(DeclarationUtility, declarations = declarations);
+brush_clap_adapter::impl_parse_args!(Names, operands = operands, role = OperandRole::References);
+
+/// The role of a builtin whose declarations are all of integers.
+const INTEGERS: OperandRole = OperandRole::Declarations(|_words| {
+    let mut declaration = Declaration::default();
+    declaration.changes.integer = Some(true);
+    declaration
+});
 
 #[derive(Parser, Debug)]
-struct PlusDeclarationUtility {
+struct PlusNames {
     #[arg(short = 'i')]
     integer: bool,
     #[arg(long = "+i")]
     plus_integer: bool,
     #[arg(skip)]
-    declarations: Vec<CommandArg>,
+    operands: Vec<CommandArg>,
 }
 
 brush_clap_adapter::impl_parse_args!(
-    PlusDeclarationUtility,
-    declarations = declarations,
+    PlusNames,
+    operands = operands,
+    role = INTEGERS,
     plus_options,
 );
 
 #[test]
-fn declarations_forms_are_declaration_utilities() {
-    assert_eq!(
-        DeclarationUtility::OPERAND_ROLE,
-        OperandRole::Declarations(DeclarationScope::Local)
-    );
-    assert_eq!(
-        PlusDeclarationUtility::OPERAND_ROLE,
-        OperandRole::Declarations(DeclarationScope::Local)
-    );
+fn operands_forms_have_the_given_role() {
+    assert!(matches!(Names::OPERAND_ROLE, OperandRole::References));
+    assert!(matches!(
+        PlusNames::OPERAND_ROLE,
+        OperandRole::Declarations(read) if read(&[]).changes.integer == Some(true)
+    ));
 }
 
 #[test]
-fn declarations_form_keeps_each_declaration_as_it_arrived() {
-    let parsed: DeclarationUtility = parse(
+fn operands_form_keeps_each_operand_as_it_arrived() {
+    let parsed: Names = parse(
         "d",
         [
             "-i".into(),
@@ -248,44 +255,103 @@ fn declarations_form_keeps_each_declaration_as_it_arrived() {
     .unwrap();
     assert!(parsed.integer);
     assert_eq!(
-        describe(&parsed.declarations),
+        describe(&parsed.operands),
         ["a=1 2 (assignment)", "b", "-", "+"]
     );
 }
 
 #[test]
-fn declarations_form_takes_options_only_before_the_first_declaration() {
-    let parsed: DeclarationUtility = parse("d", words(["a", "-i", "b"])).unwrap();
+fn operands_form_takes_options_only_before_the_first_operand() {
+    let parsed: Names = parse("d", words(["a", "-i", "b"])).unwrap();
     assert!(!parsed.integer);
-    assert_eq!(describe(&parsed.declarations), ["a", "-i", "b"]);
+    assert_eq!(describe(&parsed.operands), ["a", "-i", "b"]);
 }
 
 #[test]
-fn declarations_form_takes_what_follows_a_double_dash_as_declarations() {
-    let parsed: DeclarationUtility = parse("d", words(["-i", "--", "-i"])).unwrap();
+fn operands_form_takes_what_follows_a_double_dash_as_operands() {
+    let parsed: Names = parse("d", words(["-i", "--", "-i"])).unwrap();
     assert!(parsed.integer);
-    assert_eq!(describe(&parsed.declarations), ["-i"]);
+    assert_eq!(describe(&parsed.operands), ["-i"]);
 }
 
 #[test]
-fn declarations_form_without_plus_options_rejects_a_plus_option() {
-    assert!(parse::<DeclarationUtility>("d", words(["+i"])).is_err());
+fn operands_form_without_plus_options_takes_a_plus_word_as_an_operand() {
+    let parsed: Names = parse("d", words(["+i"])).unwrap();
+    assert!(!parsed.plus_integer);
+    assert_eq!(describe(&parsed.operands), ["+i"]);
 }
 
 #[test]
-fn declarations_form_rejects_an_unknown_option() {
-    assert!(parse::<DeclarationUtility>("d", words(["-z", "a"])).is_err());
+fn operands_form_rejects_an_unknown_option() {
+    assert!(parse::<Names>("d", words(["-z", "a"])).is_err());
 }
 
 #[test]
-fn declarations_form_with_plus_options_takes_them() {
-    let parsed: PlusDeclarationUtility = parse("d", words(["+i", "a"])).unwrap();
+fn operands_form_with_plus_options_takes_them() {
+    let parsed: PlusNames = parse("d", words(["+i", "a"])).unwrap();
     assert!(parsed.plus_integer && !parsed.integer);
-    assert_eq!(describe(&parsed.declarations), ["a"]);
+    assert_eq!(describe(&parsed.operands), ["a"]);
+}
+
+#[test]
+fn operands_form_tells_an_option_s_value_from_an_operand() {
+    for args in [
+        ["-n", "-1", "a"].as_slice(),
+        &["-in", "-1", "a"],
+        &["-n-1", "a"],
+        &["--count=-1", "a"],
+    ] {
+        let parsed: Names = parse("d", args.iter().map(|arg| (*arg).into())).unwrap();
+        assert_eq!(parsed.count, Some(-1));
+        assert_eq!(describe(&parsed.operands), ["a"]);
+    }
 }
 
 //
-// impl_parse_args!(Type, parse = parser[, declaration_utility])
+// impl_parse_args!(Type, values_of('x') = field, role = role)
+//
+
+#[derive(Parser, Debug)]
+struct OptionValues {
+    #[arg(short = 'v')]
+    names: Vec<CommandArg>,
+    #[arg(short = 'q')]
+    quiet: bool,
+    #[arg(trailing_var_arg = true)]
+    args: Vec<String>,
+}
+
+brush_clap_adapter::impl_parse_args!(
+    OptionValues,
+    values_of('v') = names,
+    role = OperandRole::References
+);
+
+#[test]
+fn values_of_form_keeps_each_value_as_it_arrived() {
+    assert!(matches!(
+        OptionValues::OPERAND_ROLE,
+        OperandRole::References
+    ));
+    let marked = CommandArg::new("m[a]", WrittenAs::Reference);
+    let args = [
+        "-qv".into(),
+        marked.clone(),
+        "-v".into(),
+        "m[a]".into(),
+        "-vb".into(),
+        "x".into(),
+        "-v".into(),
+        marked,
+    ];
+    let parsed: OptionValues = parse("p", args).unwrap();
+    assert!(parsed.quiet);
+    assert_eq!(describe(&parsed.names), ["m[a] (reference)", "m[a]", "b"]);
+    assert_eq!(parsed.args, ["x", "-v", "m[a]"]);
+}
+
+//
+// impl_parse_args!(Type, parse = parser[, role = role])
 //
 
 /// Parses by hand.
@@ -309,7 +375,7 @@ impl Custom {
 
 brush_clap_adapter::impl_parse_args!(Custom, parse = Custom::parse_args);
 
-/// Parses by hand, as a declaration utility.
+/// Parses by hand, with a role.
 #[derive(Parser, Debug)]
 struct CustomDeclarations {
     #[arg(skip)]
@@ -321,16 +387,16 @@ brush_clap_adapter::impl_parse_args!(
     parse = |invocation: Invocation<'_>| Ok(Self {
         args: invocation.into_args()
     }),
-    declaration_utility,
+    role = INTEGERS,
 );
 
 #[test]
-fn parse_form_role_follows_declaration_utility() {
-    assert_eq!(Custom::OPERAND_ROLE, OperandRole::Plain);
-    assert_eq!(
+fn parse_form_has_the_given_role() {
+    assert!(matches!(Custom::OPERAND_ROLE, OperandRole::Plain));
+    assert!(matches!(
         CustomDeclarations::OPERAND_ROLE,
-        OperandRole::Declarations(DeclarationScope::Local)
-    );
+        OperandRole::Declarations(_)
+    ));
 }
 
 #[test]

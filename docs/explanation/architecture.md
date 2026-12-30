@@ -63,6 +63,12 @@ without its front end. Keep that in mind when deciding what to export.
   register them, or enable and disable them. How it stores them is private, so
   that can change (to share them between a shell and its subshells, say) without
   changing the API.
+- An operand that names a variable or an element of an array takes the same way in every
+  builtin. The builtin states what its operands are (`builtins::OperandRole`), the shell
+  marks them as it expands them (`CommandArg`), and `references` reads the marked text and
+  finds the element. The shell itself assigns the lists in declarations, as `declarations`
+  and `lists` have it, but what a builtin's options mean stays with the builtin.
+  [How operands name variables](design/operand-references.md) has the reasons.
 - State a builtin keeps between invocations (as `getopts`'s place in its arguments)
   lives in the shell, kept by its type (`ExecutionContext::state_mut`), and is cloned
   with the shell, so it follows subshell rules as a variable does. A program embedding

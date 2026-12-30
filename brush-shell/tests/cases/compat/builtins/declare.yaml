@@ -1888,3 +1888,11 @@ cases:
         declare "a[$subscript]"; echo "$subscript: $?"
         declare -p a
       done
+
+  - name: "Displaying a function that appends to array elements"
+    stdin: |
+      f() { a+=([0]+=x [b[1]]\
+      +="y z" [2]+ [3]=+=); }
+      declare -f f
+      eval "$(declare -f f)"
+      declare -f f

@@ -527,7 +527,6 @@ cases:
       echo end
 
   - name: "The list goes on after an arithmetic command fails to parse"
-    known_failure: true # TODO(arithmetic): brush abandons the rest of the list
     ignore_stderr: true # error wording differs
     stdin: |
       (( 1 + )) || echo "or-ran"

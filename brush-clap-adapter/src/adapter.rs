@@ -2,7 +2,7 @@
 //! [`crate::impl_parse_args`] expands to.
 
 use brush_core::CommandArg;
-use brush_core::builtins::{ContentOptions, ContentType, Invocation, UsageError};
+use brush_core::builtins::{ContentOptions, ContentType, Invocation, SplitArgs, UsageError};
 use clap::builder::styling;
 
 /// Converts a clap failure into a usage error, whose message is clap's
@@ -66,11 +66,8 @@ pub fn parse_with_double_dash<T: clap::Parser>(
     try_parse_before_double_dash::<T>(argv(invocation)).map_err(|e| to_usage_error(&e))
 }
 
-/// Parses a declaration utility's arguments: its options with clap, and the
-/// rest as declarations, which it returns as they arrived.
-///
-/// The options are the words that start with `-` or `+`, and aren't only
-/// that, up to the first word that doesn't or to `--`, which is dropped.
+/// Parses a builtin's options with clap, and returns its operands as they
+/// arrived. Where the options end is up to [`Invocation::split_options`].
 ///
 /// # Arguments
 ///
@@ -81,34 +78,50 @@ pub fn parse_with_double_dash<T: clap::Parser>(
 /// # Errors
 ///
 /// Returns the same errors as [`parse`], for the options.
-pub fn parse_declarations<T: clap::Parser>(
+pub fn parse_options<T: clap::Parser>(
     invocation: Invocation<'_>,
     plus_options: bool,
 ) -> Result<(T, Vec<CommandArg>), UsageError> {
-    let mut options = vec![invocation.name().to_owned()];
-    let mut declarations = vec![];
-
-    let mut args = invocation.into_args().into_iter();
-    for arg in args.by_ref() {
-        match arg.text() {
-            "--" => break,
-            s if s.len() > 1 && s.starts_with(['-', '+']) => options.push(arg.into()),
-            _ => {
-                declarations.push(arg);
-                break;
-            }
-        }
-    }
-    declarations.extend(args);
-
-    let options = if plus_options {
-        rewrite_plus_options(options)
+    let name = invocation.name();
+    let split = split_options::<T>(invocation, plus_options);
+    let options = Invocation::new(name, split.options);
+    let this = if plus_options {
+        parse_with_plus_options(options)?
     } else {
-        options
+        parse(options)?
     };
+    Ok((this, split.operands))
+}
 
-    let this = T::try_parse_from(options).map_err(|e| to_usage_error(&e))?;
-    Ok((this, declarations))
+/// Like [`parse`], but also returns the values of one option as they arrived.
+///
+/// # Arguments
+///
+/// * `invocation` - The invocation.
+/// * `option` - The letter of the option.
+///
+/// # Errors
+///
+/// Returns the same errors as [`parse`].
+pub fn parse_with_option_values<T: clap::Parser>(
+    invocation: Invocation<'_>,
+    option: char,
+) -> Result<(T, Vec<CommandArg>), UsageError> {
+    let this = parse(invocation.clone())?;
+    let values = split_options::<T>(invocation, false).values.into_iter();
+    let values = values.filter(|(letter, _)| *letter == option);
+    Ok((this, values.map(|(_, value)| value).collect()))
+}
+
+fn split_options<T: clap::Parser>(invocation: Invocation<'_>, plus_options: bool) -> SplitArgs {
+    let command = std::cell::OnceCell::new();
+    invocation.split_options(plus_options, |letter| {
+        let mut options = command.get_or_init(T::command).get_arguments();
+        options.any(|option| {
+            let letters = option.get_short_and_visible_aliases().unwrap_or_default();
+            letters.contains(&letter) && option.get_action().takes_values()
+        })
+    })
 }
 
 /// Returns the invocation's name, followed by its arguments as strings: what
@@ -341,9 +354,9 @@ mod tests {
     }
 
     #[test]
-    fn declaration_utilities_get_their_options_parsed_and_the_rest_as_given() {
+    fn options_are_parsed_and_operands_are_kept_as_given() {
         let (flags, declarations): (Flags, _) =
-            parse_declarations(Invocation::new("f", ["-x", "+x", "a=1", "-"]), true).unwrap();
+            parse_options(Invocation::new("f", ["-x", "+x", "a=1", "-"]), true).unwrap();
         assert!(flags.x && flags.plus_x);
         let declarations: Vec<_> = declarations.into_iter().map(String::from).collect();
         assert_eq!(declarations, ["a=1", "-"]);
@@ -352,7 +365,7 @@ mod tests {
     #[test]
     fn options_end_at_the_first_declaration() {
         let (flags, declarations): (Flags, _) =
-            parse_declarations(Invocation::new("f", ["a=1", "-x", "+x"]), true).unwrap();
+            parse_options(Invocation::new("f", ["a=1", "-x", "+x"]), true).unwrap();
         assert!(!flags.x && !flags.plus_x);
         let declarations: Vec<_> = declarations.into_iter().map(String::from).collect();
         assert_eq!(declarations, ["a=1", "-x", "+x"]);
@@ -361,7 +374,7 @@ mod tests {
     #[test]
     fn options_end_at_a_double_dash_which_is_dropped() {
         let (flags, declarations): (Flags, _) =
-            parse_declarations(Invocation::new("f", ["-x", "--", "-x", "--"]), true).unwrap();
+            parse_options(Invocation::new("f", ["-x", "--", "-x", "--"]), true).unwrap();
         assert!(flags.x && !flags.plus_x);
         let declarations: Vec<_> = declarations.into_iter().map(String::from).collect();
         assert_eq!(declarations, ["-x", "--"]);
@@ -456,7 +469,7 @@ mod tests {
 
     #[test]
     fn declarations_are_told_apart_from_options_by_their_first_character() {
-        let (flags, declarations): (Flags, _) = parse_declarations(
+        let (flags, declarations): (Flags, _) = parse_options(
             Invocation::new("f", ["-x", "+x", "a", "-", "+", "--", "b"]),
             true,
         )

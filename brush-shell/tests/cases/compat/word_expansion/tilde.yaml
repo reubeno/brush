@@ -255,3 +255,16 @@ cases:
       echo "[${var/a/~;~}] [${var/a/~,~}] [${var/a/~ ~}] [${var/a/~x}]"
       echo [${var/a/~;~}]
       echo "[${var/a/~:~}] [${var/a/~/;}]"
+
+  - name: "Tildes in words that read like assignments"
+    env:
+      HOME: "/home/me"
+    stdin: |
+      for w in x=~ x[1]=a:~ x+=~ 1x=~ x="a":~ x=a\:~ x[a=b]=~ x["a=b"]=~; do echo "$w"; done
+      case x=~ in x=/home/me) echo match;; esac
+      case x=/home/me in x=~) echo match;; esac
+      [[ x=~ == x=/home/me && x=/home/me =~ ^x=/ ]] && echo match
+      [[ x=/home/me == x=~ && -n x=~ ]] && echo match
+      a=(x=~); echo "${a[0]}" "${u-x=~}"; cat <<<x=~
+      set -o posix
+      for w in x=~ x=a:~ ~; do echo "$w"; done; echo x=~

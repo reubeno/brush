@@ -796,9 +796,9 @@ impl From<Vec<String>> for ShellValueLiteral {
 /// What an element of an array is stored under. Nothing in it is expanded or evaluated any more.
 ///
 /// Each kind of array has its own keys. An associative array takes an index for the text of its
-/// number, but an indexed array takes no text. ([`Reference::resolve`] returns the right one.)
+/// number, but an indexed array takes no text. ([`Reference::key_to_assign`] returns the right one.)
 ///
-/// [`Reference::resolve`]: crate::references::Reference::resolve
+/// [`Reference::key_to_assign`]: crate::references::Reference::key_to_assign
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
     /// The index of an element of an indexed array, counted from the start.
@@ -857,11 +857,6 @@ impl ArrayLiteral {
     /// * `elements` - The elements, each an optional key and a value.
     pub const fn new(elements: Vec<(Option<Key>, String)>) -> Self {
         Self(elements)
-    }
-
-    /// Returns the elements, as they're given to [`Self::new`].
-    pub fn into_elements(self) -> Vec<(Option<Key>, String)> {
-        self.0
     }
 }
 
@@ -1112,7 +1107,7 @@ impl ShellValue {
     ///
     /// * `index` - What the subscript evaluates to.
     /// * `shell` - The shell in which a dynamic value is being resolved.
-    pub fn key_at(
+    pub(crate) fn key_at(
         &self,
         index: i64,
         shell: &Shell<impl extensions::ShellExtensions>,
@@ -1124,7 +1119,7 @@ impl ShellValue {
             _ if index >= 0 => return Some(Key::Index(index.unsigned_abs())),
             Self::Dynamic { getter, .. } => return getter(shell).key_at(index, shell),
             Self::IndexedArray(values) => *values.last_key_value()?.0,
-            Self::String(_) => 0,
+            Self::String(_) | Self::Unset(ShellValueUnsetType::Untyped) => 0,
             Self::Unset(_) => return None,
         };
         // This relies on the largest index, and not on the number of elements, which differs for a
@@ -1281,7 +1276,12 @@ mod tests {
             (ShellValue::from("x"), -1, Some(0)),
             (ShellValue::from("x"), -2, None),
             (ShellValue::IndexedArray(BTreeMap::new()), -1, None),
-            (ShellValue::Unset(ShellValueUnsetType::Untyped), -1, None),
+            (ShellValue::Unset(ShellValueUnsetType::Untyped), -1, Some(0)),
+            (
+                ShellValue::Unset(ShellValueUnsetType::IndexedArray),
+                -1,
+                None,
+            ),
             // Such indices are out of bash's range, but array literals can still hold them.
             (array(1 << 63), i64::MIN + 1, Some(2)),
             (array(u64::MAX), -1, Some(u64::MAX)),

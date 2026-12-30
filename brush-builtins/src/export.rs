@@ -1,6 +1,6 @@
 use brush_core::{CommandArg, ExecutionResult, builtins};
 
-use crate::declare::{DeclareError, DeclareVerb, Request};
+use crate::declare::{DeclareError, DeclareVerb, Request, VISIBLE_DECLARATIONS};
 
 /// Add or update exported shell variables.
 #[derive(winnow_args::Args)]
@@ -38,8 +38,8 @@ pub(crate) struct ExportCommand {
 
 brush_winnow_args_adapter::impl_parse_args!(
     ExportCommand,
-    declarations = declarations,
-    scope = Visible
+    operands = declarations,
+    role = VISIBLE_DECLARATIONS
 );
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExportCommand {

@@ -48,6 +48,32 @@ pub enum EvalError {
     /// Expression recursion level exceeded.
     #[error("expression recursion level exceeded")]
     RecursionLimitExceeded,
+
+    /// Failed to evaluate the subscript of an array.
+    #[error(transparent)]
+    InSubscript(Box<Self>),
+}
+
+impl EvalError {
+    /// Returns whether an arithmetic command, such as `((…))`, only fails with this error. As in
+    /// bash, one in an expansion or a subscript instead abandons the line that the command is on.
+    pub const fn only_fails_command(&self) -> bool {
+        !matches!(
+            self,
+            Self::InSubscript(_)
+                | Self::FailedToExpandExpression(_)
+                | Self::ExpandingUnsetVariable(_)
+        )
+    }
+
+    /// Returns whether it's the arithmetic itself that's wrong, and not a variable in it.
+    pub(crate) fn is_arithmetic(&self) -> bool {
+        match self {
+            Self::InSubscript(err) => err.is_arithmetic(),
+            Self::FailedToUpdateEnvironment(_) | Self::ExpandingUnsetVariable(_) => false,
+            _ => true,
+        }
+    }
 }
 
 /// Trait implemented by arithmetic expressions that can be evaluated.
@@ -250,6 +276,14 @@ fn eval_expr_impl(
     Ok(value)
 }
 
+fn eval_subscript(
+    subscript: &ast::ArithmeticExpr,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    depth: u32,
+) -> Result<i64, EvalError> {
+    eval_expr_impl(subscript, shell, depth).map_err(|err| EvalError::InSubscript(Box::new(err)))
+}
+
 fn get_var_value<'a>(
     shell: &'a Shell<impl extensions::ShellExtensions>,
     name: &str,
@@ -277,7 +311,7 @@ fn deref_lvalue(
     let value_str: Cow<'_, str> = match lvalue {
         ast::ArithmeticTarget::Variable(name) => get_var_value(shell, name.as_str())?,
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index = eval_expr_impl(index_expr, shell, depth)?;
+            let index = eval_subscript(index_expr, shell, depth)?;
             match shell.env_var(name).map(ShellVariable::value) {
                 Some(value) => {
                     let key = value
@@ -452,8 +486,8 @@ fn assign(
             (name, is_indexed_array.then_some(Key::Index(0)))
         }
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index = eval_expr_impl(index_expr, shell, depth)?;
-            let unset = ShellValue::Unset(ShellValueUnsetType::Untyped);
+            let index = eval_subscript(index_expr, shell, depth)?;
+            let unset = ShellValue::Unset(ShellValueUnsetType::IndexedArray);
             let value = shell.env_var(name).map_or(&unset, ShellVariable::value);
             let key = value.key_at(index, shell);
             (name, Some(key.ok_or(EvalError::FailedToAccessArray)?))

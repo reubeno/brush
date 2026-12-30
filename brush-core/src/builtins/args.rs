@@ -56,6 +56,71 @@ impl<'a> Invocation<'a> {
     pub fn into_args(self) -> Vec<CommandArg> {
         self.args
     }
+
+    /// Takes the arguments, split where the options end: before the first word that isn't one, or at
+    /// a `--`, which is dropped. An option is a word that starts with `-` and isn't only that, or the
+    /// value that comes after one as a word of its own.
+    ///
+    /// That's for a parser that keeps operands as they arrived, though its engine only knows strings.
+    ///
+    /// # Arguments
+    ///
+    /// * `plus_options` - Whether words that start with `+` are options too.
+    /// * `takes_value` - Tells whether an option, given its letter, has a value.
+    pub fn split_options(
+        self,
+        plus_options: bool,
+        takes_value: impl Fn(char) -> bool,
+    ) -> SplitArgs {
+        let mut split = SplitArgs::default();
+        let mut args = self.args.into_iter();
+        while let Some(arg) = args.next() {
+            let text = arg.text();
+            if text == "--" {
+                break;
+            }
+            let letters = match text.strip_prefix('-') {
+                None if plus_options => text.strip_prefix('+'),
+                letters => letters,
+            };
+            let Some(letters) = letters.filter(|letters| !letters.is_empty()) else {
+                split.operands.push(arg);
+                break;
+            };
+            // (A long option has its value in the same word, if any.)
+            let valued = letters
+                .char_indices()
+                .take_while(|_| !letters.starts_with('-'))
+                .find(|(_, letter)| takes_value(*letter));
+            let Some((at, letter)) = valued else {
+                split.options.push(arg);
+                continue;
+            };
+            let value = letters.get(at + letter.len_utf8()..).unwrap_or_default();
+            let value = (!value.is_empty()).then(|| CommandArg::from(value));
+            split.options.push(arg);
+            if let Some(value) = value.or_else(|| {
+                let value = args.next()?;
+                split.options.push(value.clone());
+                Some(value)
+            }) {
+                split.values.push((letter, value));
+            }
+        }
+        split.operands.extend(args);
+        split
+    }
+}
+
+/// The arguments of an invocation, as [`Invocation::split_options`] returns them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SplitArgs {
+    /// The options, with their values.
+    pub options: Vec<CommandArg>,
+    /// The values among the options, each with the letter of its option.
+    pub values: Vec<(char, CommandArg)>,
+    /// The operands.
+    pub operands: Vec<CommandArg>,
 }
 
 /// Misuse of a builtin: a problem with how it was invoked.

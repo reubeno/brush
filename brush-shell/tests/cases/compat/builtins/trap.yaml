@@ -958,7 +958,6 @@ cases:
       trap - EXIT
 
   - name: "ERR trap runs once for a failing brace group"
-    known_failure: true # TODO(trap): the ERR trap runs for the group and again for its last command
     stdin: |
       trap 'echo err' ERR
       { false; }

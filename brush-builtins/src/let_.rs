@@ -38,7 +38,14 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for LetCommand {
 
         for expr in &self.exprs {
             let parsed = brush_parser::arithmetic::parse(expr.as_str())?;
-            let evaluated = parsed.eval(context.shell)?;
+            let evaluated = match parsed.eval(context.shell) {
+                Ok(value) => value,
+                Err(err) if err.only_fails_command() => {
+                    writeln!(context.stderr(), "{}: {err}", context.command_name)?;
+                    return Ok(ExecutionResult::general_error());
+                }
+                Err(err) => return Err(err.into()),
+            };
 
             if evaluated == 0 {
                 result = ExecutionResult::general_error();

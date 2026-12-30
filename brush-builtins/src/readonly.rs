@@ -1,6 +1,6 @@
 use brush_core::{CommandArg, ExecutionResult, builtins};
 
-use crate::declare::{DeclareError, DeclareVerb, Request};
+use crate::declare::{DeclareError, DeclareVerb, Request, VISIBLE_DECLARATIONS};
 
 /// Mark shell variables as read-only, or display those that are.
 #[derive(winnow_args::Args)]
@@ -34,8 +34,8 @@ pub(crate) struct ReadonlyCommand {
 
 brush_winnow_args_adapter::impl_parse_args!(
     ReadonlyCommand,
-    declarations = declarations,
-    scope = Visible
+    operands = declarations,
+    role = VISIBLE_DECLARATIONS
 );
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadonlyCommand {

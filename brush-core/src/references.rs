@@ -29,10 +29,10 @@ use crate::{
 /// A variable, or an element of one, that's named in an operand or an assignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
-    /// The name of the variable.
-    pub name: String,
+    /// The name of the variable, which is valid.
+    name: String,
     /// The subscript of the element, if it's one.
-    pub subscript: Option<Subscript>,
+    subscript: Option<Subscript>,
 }
 
 /// The text between the brackets of a reference. It's not evaluated: whether it's a key or arithmetic
@@ -53,6 +53,13 @@ impl Subscript {
         }
     }
 
+    /// Returns the text, expanded or not.
+    pub(crate) fn into_text(self) -> String {
+        match self {
+            Self::Source(text) | Self::Final(text) => text,
+        }
+    }
+
     /// Returns whether it's a `@` or `*`, which can stand for all elements.
     pub fn is_all(&self) -> bool {
         matches!(self.text(), "@" | "*")
@@ -63,19 +70,29 @@ impl Subscript {
 /// expanded once more. (It has been expanded with the rest of the command.)
 ///
 /// By default, the subscript ends at the `]` that pairs with its `[`, and is expanded. The commands
-/// only differ if the shell's `assoc_expand_once` option is on. The exception is [`Self::Unset`].
+/// only differ if the shell's `assoc_expand_once` option is on. The exception is [`Self::UNSET`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ReferenceSyntax {
+pub struct ReferenceSyntax(Syntax);
+
+impl ReferenceSyntax {
     /// For a command that assigns to the variable, like `read` and `printf -v`.
-    Assign,
+    pub const ASSIGN: Self = Self(Syntax::Assign);
     /// For a declaration, like those of `declare`, which may go on with a value.
-    Declare,
+    pub const DECLARE: Self = Self(Syntax::Declare);
     /// For `unset`. It never expands a subscript that's written without quotes.
-    Unset,
+    pub const UNSET: Self = Self(Syntax::Unset);
     /// For `test -v`.
-    Test,
+    pub(crate) const TEST: Self = Self(Syntax::Test);
     /// For `[[ -v ]]`. If the word itself has the brackets, nothing in them is expanded again.
+    pub(crate) const EXTENDED_TEST: Self = Self(Syntax::ExtendedTest);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Syntax {
+    Assign,
+    Declare,
+    Unset,
+    Test,
     ExtendedTest,
 }
 
@@ -89,6 +106,29 @@ pub enum InvalidReference {
 }
 
 impl Reference {
+    /// Returns a reference, for a name that's known to be valid.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of the variable.
+    /// * `subscript` - The subscript, for an element.
+    pub(crate) fn new(name: &str, subscript: Option<Subscript>) -> Self {
+        Self {
+            name: name.to_owned(),
+            subscript,
+        }
+    }
+
+    /// Returns the name of the variable.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the subscript, if this names an element.
+    pub const fn subscript(&self) -> Option<&Subscript> {
+        self.subscript.as_ref()
+    }
+
     /// Reads the reference that an operand starts with. Returns it with the text after it.
     ///
     /// # Arguments
@@ -112,9 +152,9 @@ impl Reference {
 
         let (subscript, rest) = if rest.starts_with('[') {
             let is_reference = operand.written() != WrittenAs::Text;
-            let (subscript, rest) = syntax.split_subscript(shell, name, rest, is_reference)?;
+            let (subscript, rest) = syntax.0.split_subscript(shell, name, rest, is_reference)?;
             // `declare` has a message of its own for an empty one.
-            if subscript.text().is_empty() && syntax != ReferenceSyntax::Declare {
+            if subscript.text().is_empty() && syntax != ReferenceSyntax::DECLARE {
                 return Err(InvalidReference::NotAReference);
             }
             (Some(subscript), rest)
@@ -144,7 +184,7 @@ impl Reference {
     }
 
     /// Returns the key of the element that this names, to assign to it, or `None` if it names a whole
-    /// variable. That expands the subscript, if it's still to be done, and evaluates it, if the
+    /// variable. The subscript is expanded, if that's still to be done, and evaluated, if the
     /// variable isn't an associative array.
     ///
     /// It's an error if the subscript is empty, or if a negative index is before the start of the
@@ -156,7 +196,7 @@ impl Reference {
     /// * `shell` - The shell.
     /// * `params` - The execution parameters to expand with.
     /// * `lookup` - Where to look for the variable.
-    pub async fn resolve(
+    pub async fn key_to_assign(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
@@ -169,36 +209,28 @@ impl Reference {
             .env()
             .get_using_policy(&self.name, lookup)
             .and_then(|var| var.value().array_kind());
-        if kind == Some(ArrayKind::Associative) {
+        let key = if kind == Some(ArrayKind::Associative) {
             let key = match subscript {
                 Subscript::Final(text) => text.clone(),
                 Subscript::Source(text) => {
                     expansion::expand_subscript(shell, params, text, ArrayKind::Associative).await?
                 }
             };
-            if key.is_empty() {
-                return Err(self.bad_subscript());
-            }
-            return Ok(Some(Key::Text(key)));
-        }
-
-        let index = self.evaluate(shell, params, subscript).await?;
-        // Evaluating it may have changed the variable, so look for it only now.
-        let key = match shell.env().get_using_policy(&self.name, lookup) {
-            Some(var) => var.value().key_at(index, shell),
-            None => ShellValue::Unset(ShellValueUnsetType::Untyped).key_at(index, shell),
+            (!key.is_empty()).then_some(Key::Text(key))
+        } else {
+            subscript.index(shell, params, &self.name, lookup).await?
         };
         key.map(Some).ok_or_else(|| self.bad_subscript())
     }
 
-    /// Like [`Self::resolve`], but to read or unset what's there. The one difference is that text
-    /// has no end to count back from.
+    /// Like [`Self::key_to_assign`], but to read or unset what's there. The one difference is that a
+    /// variable that isn't an array has no end to count back from.
     ///
     /// # Arguments
     ///
     /// * `shell` - The shell.
     /// * `params` - The execution parameters to expand with.
-    pub async fn resolve_existing(
+    pub async fn key_to_read(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
@@ -206,16 +238,17 @@ impl Reference {
         if let Some(subscript) = &self.subscript
             && matches!(
                 shell.env_var(&self.name).map(ShellVariable::value),
-                Some(ShellValue::String(_))
+                Some(ShellValue::String(_) | ShellValue::Unset(ShellValueUnsetType::Untyped))
             )
         {
-            let index = self.evaluate(shell, params, subscript).await?;
-            return match u64::try_from(index) {
-                Ok(index) => Ok(Some(Key::Index(index))),
-                Err(_) => Err(ErrorKind::BadArraySubscript(self.name.clone()).into()),
+            let index = subscript.evaluate(shell, params).await?;
+            return match index.map(u64::try_from) {
+                Some(Ok(index)) => Ok(Some(Key::Index(index))),
+                Some(Err(_)) => Err(ErrorKind::BadArraySubscript(self.name.clone()).into()),
+                None => Err(self.bad_subscript()),
             };
         }
-        self.resolve(shell, params, EnvironmentLookup::Anywhere)
+        self.key_to_assign(shell, params, EnvironmentLookup::Anywhere)
             .await
     }
 
@@ -236,7 +269,7 @@ impl Reference {
         let Some(var) = shell.env_var(&self.name) else {
             // The subscript could still be bad, or assign to variables.
             if self.subscript.as_ref().is_some_and(|s| !s.is_all()) {
-                self.resolve_or_report(shell, params).await?;
+                self.key_to_read_or_report(shell, params).await?;
             }
             return Ok(false);
         };
@@ -245,7 +278,7 @@ impl Reference {
         {
             return Ok(!var.value().element_values(shell).is_empty());
         }
-        let Some(key) = self.resolve_or_report(shell, params).await? else {
+        let Some(key) = self.key_to_read_or_report(shell, params).await? else {
             return Ok(false);
         };
         let var = shell.env_var(&self.name);
@@ -259,12 +292,12 @@ impl Reference {
     ///
     /// * `shell` - The shell.
     /// * `params` - The execution parameters to expand with.
-    pub(crate) async fn resolve_or_report(
+    pub(crate) async fn key_to_read_or_report(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<Option<Key>, error::Error> {
-        match self.resolve_existing(shell, params).await {
+        match self.key_to_read(shell, params).await {
             Ok(key) => Ok(Some(key.unwrap_or(Key::Index(0)))),
             Err(err) if matches!(err.kind(), ErrorKind::BadArraySubscript(_)) => {
                 writeln!(params.stderr(shell), "{err}")?;
@@ -290,34 +323,66 @@ impl Reference {
         append: bool,
     ) -> Result<(), error::Error> {
         let options = AssignmentOptions::builder().append(append).build();
-        let key = self.resolve(shell, params, options.lookup_policy).await?;
+        let key = self
+            .key_to_assign(shell, params, options.lookup_policy)
+            .await?;
         shell.assign_env_var(&self.name, key, ShellValueLiteral::Scalar(value), options)
     }
 
-    /// Evaluates the subscript as arithmetic.
+    fn bad_subscript(&self) -> error::Error {
+        ErrorKind::BadArraySubscript(self.to_string()).into()
+    }
+}
+
+impl Subscript {
+    /// Returns the key that this is in an indexed array, or in a variable that becomes one, or `None`
+    /// if it's bad.
+    ///
+    /// # Arguments
+    ///
+    /// * `shell` - The shell.
+    /// * `params` - The execution parameters to expand with.
+    /// * `name` - The name of the variable.
+    /// * `lookup` - Where to look for the variable.
+    pub(crate) async fn index(
+        &self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &ExecutionParameters,
+        name: &str,
+        lookup: EnvironmentLookup,
+    ) -> Result<Option<Key>, error::Error> {
+        let Some(index) = self.evaluate(shell, params).await? else {
+            return Ok(None);
+        };
+        if let Ok(index) = u64::try_from(index) {
+            return Ok(Some(Key::Index(index)));
+        }
+        // Evaluating it may have changed the variable, so look for it only now.
+        Ok(match shell.env().get_using_policy(name, lookup) {
+            Some(var) => var.value().key_at(index, shell),
+            None => None,
+        })
+    }
+
+    /// Evaluates this as arithmetic. Returns `None` if it can't be an index.
     async fn evaluate(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
-        subscript: &Subscript,
-    ) -> Result<i64, error::Error> {
+    ) -> Result<Option<i64>, error::Error> {
         // It's not refused if it's only empty once it's expanded; then it's 0.
-        if subscript.text().is_empty() || subscript.is_all() {
-            return Err(self.bad_subscript());
+        if self.text().is_empty() || self.is_all() {
+            return Ok(None);
         }
-        let index = match subscript {
-            Subscript::Final(text) => arithmetic::eval_expanded(shell, text)?,
-            Subscript::Source(text) => {
+        let index = match self {
+            Self::Final(text) => arithmetic::eval_expanded(shell, text)?,
+            Self::Source(text) => {
                 let text =
                     expansion::expand_subscript(shell, params, text, ArrayKind::Indexed).await?;
                 arithmetic::eval_expanded(shell, &text)?
             }
         };
-        Ok(index)
-    }
-
-    fn bad_subscript(&self) -> error::Error {
-        ErrorKind::BadArraySubscript(self.to_string()).into()
+        Ok(Some(index))
     }
 }
 
@@ -338,14 +403,11 @@ impl From<&brush_parser::ast::AssignmentName> for Reference {
             VariableName(name) => (name, None),
             ArrayElementName(name, subscript) => (name, Some(Subscript::Source(subscript.clone()))),
         };
-        Self {
-            name: name.clone(),
-            subscript,
-        }
+        Self::new(name, subscript)
     }
 }
 
-impl ReferenceSyntax {
+impl Syntax {
     /// Splits text that starts with a subscript into that and the rest. This is the one place for
     /// what differs between commands.
     ///
@@ -454,7 +516,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscript_ends_where_the_command_says() -> Result<(), error::Error> {
         use InvalidReference::{AmbiguousSubscript, NotAReference};
-        use ReferenceSyntax::{Assign, Declare, ExtendedTest, Test, Unset};
+        use Syntax::{Assign, Declare, ExtendedTest, Test, Unset};
         use WrittenAs::{Reference as Marked, Text};
 
         for (expands_once, syntax, written, text, expected) in [
@@ -473,7 +535,7 @@ mod tests {
         ] {
             let shell = shell(expands_once).await?;
             let operand = CommandArg::new(text, written);
-            let subscript = Reference::read(&shell, &operand, syntax)
+            let subscript = Reference::read(&shell, &operand, ReferenceSyntax(syntax))
                 .map(|reference| reference.subscript.unwrap_or_else(|| source("none")));
             assert_eq!(subscript, expected, "{syntax:?} {written:?} {text}");
         }
@@ -483,7 +545,7 @@ mod tests {
     #[tokio::test]
     async fn only_names_and_elements_are_references() -> Result<(), error::Error> {
         let shell = shell(false).await?;
-        let read = |text: &str| Reference::read(&shell, &text.into(), ReferenceSyntax::Assign);
+        let read = |text: &str| Reference::read(&shell, &text.into(), ReferenceSyntax::ASSIGN);
         assert_eq!(read("x").map(|r| r.to_string()).as_deref(), Ok("x"));
         assert_eq!(read("x[1]").map(|r| r.to_string()).as_deref(), Ok("x[1]"));
         for text in ["", "1x", "x[", "x[]", "x[1]y", "x=1", "[1]"] {
@@ -491,7 +553,7 @@ mod tests {
         }
         let declaration = "x[1]+=y".into();
         let (reference, rest) =
-            Reference::read_prefix(&shell, &declaration, ReferenceSyntax::Declare)
+            Reference::read_prefix(&shell, &declaration, ReferenceSyntax::DECLARE)
                 .map_err(|_| ErrorKind::InvalidArrayLiteral(String::new()))?;
         assert_eq!((reference.name.as_str(), rest), ("x", "+=y"));
         Ok(())
@@ -502,12 +564,8 @@ mod tests {
         let mut shell = shell(false).await?;
         let params = shell.default_exec_params();
         for (name, expected) in [("m", Key::Text("1+1".into())), ("a", Key::Index(2))] {
-            let reference = Reference {
-                name: name.to_owned(),
-                subscript: Some(source("1+1")),
-            };
-            let key = reference
-                .resolve(&mut shell, &params, EnvironmentLookup::Anywhere)
+            let key = Reference::new(name, Some(source("1+1")))
+                .key_to_assign(&mut shell, &params, EnvironmentLookup::Anywhere)
                 .await?;
             assert_eq!(key, Some(expected));
         }

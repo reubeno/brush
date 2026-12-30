@@ -161,7 +161,6 @@ cases:
       echo "after &&"
 
   - name: "Error on left side of && as the last command of a for loop"
-    known_failure: true # TODO(errexit): brush exits once the loop's status is the && list's
     stdin: |
       set -e
       for x in a; do false && true; done
@@ -1059,7 +1058,6 @@ cases:
 
   - name: "Division by zero in (( ))"
     ignore_stderr: true
-    known_failure: true # TODO(arithmetic): Division by zero should trigger errexit
     stdin: |
       set -e
       echo "before"
@@ -1329,3 +1327,41 @@ cases:
       echo "before"
       if false; then echo hi; done
       echo "after"
+
+  - name: "Errors that end the line and those that also end a shell with errexit"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      run() { "$BASH" <<<"trap 'echo ERR' ERR; set -e; $1"$'\n''echo "goes on: $?"'; echo "$1: $?"; }
+      # Arithmetic that can't be evaluated, wherever it's in, and substrings.
+      for cmd in 'x=$((1/0))' 'a[1/0]=x' 'a=([1/0]=x)' 'declare -i i=1+' 'declare -ia a=(1/0)' \
+        'printf -v "a[1/0]" x' 'unset "a[1/0]"' 'let "a[1/0]"' '[[ -v a[1/0] ]]' \
+        'f() { echo $((1/0)); echo no; }; f' 'echo $((1/0)) || echo no' 's=x; echo ${s:0:-9}'; do
+        run "$cmd; echo no"
+      done
+      # Others.
+      for cmd in 'a=([]=x)' 'a[]=x' 'a[-1]=x' 'readonly r=1; r=2' 'a=(); a[1]=(x)' 'echo ${!e}'; do
+        run "$cmd; echo no"
+      done
+
+  - name: "Arithmetic commands that fail to evaluate"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      run() { "$BASH" <<<"trap 'echo ERR' ERR; set -e; $1"$'\n''echo "goes on: $?"'; echo "$1: $?"; }
+      for cmd in '((1/0))' 'let 1/0' '[[ 1/0 -eq 1 ]]' '((1/0)) || echo or' 'let 1/0 || echo or' \
+        '[[ 1+ -lt 1 ]] || echo or' 'for ((1/0;;)); do :; done' '((a[1/0])) || echo no' \
+        '(($((1/0)))) || echo no' 'readonly r=1; ((r=2))'; do
+        run "$cmd; echo next"
+      done
+
+  - name: "A failure in a compound command is only counted once"
+    stdin: |
+      trap 'echo "ERR $?"' ERR
+      for i in 1 2; do false; done
+      while true; do false; break; done
+      case x in x) false;; esac
+      for ((i = 0; i < 1; i++)); do false && true; done
+      (false); { (exit 3); }
+      set -e
+      if true; then false && true; fi
+      { false && true; }
+      echo "goes on"

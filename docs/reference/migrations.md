@@ -12,6 +12,8 @@ transitions; the aggregate shell changelog is not a crate version map.
 |---|---|
 | `brush-parser` | [API migration guide](../../brush-parser/MIGRATIONS.md) |
 | `brush-core` | [API migration guide](../../brush-core/MIGRATIONS.md) |
+| `brush-clap-adapter` | [API migration guide](../../brush-clap-adapter/MIGRATIONS.md) |
+| `brush-winnow-args-adapter` | [API migration guide](../../brush-winnow-args-adapter/MIGRATIONS.md) |
 
 Each transition links to the API documentation for its specific published
 baseline; those historical links should not be updated to newer versions.

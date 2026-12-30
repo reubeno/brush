@@ -47,7 +47,11 @@ impl UnsetNameInterpretation {
     }
 }
 
-brush_winnow_args_adapter::impl_parse_args!(UnsetCommand, operands = operands, role = References);
+brush_winnow_args_adapter::impl_parse_args!(
+    UnsetCommand,
+    operands = operands,
+    role = builtins::OperandRole::References
+);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
     type Error = UnsetError;
@@ -145,10 +149,10 @@ async fn unset_variable(
     operand: &CommandArg,
 ) -> Result<bool, UnsetError> {
     let ExecutionContext { shell, params, .. } = context;
-    let reference = Reference::read(shell, operand, ReferenceSyntax::Unset)
+    let reference = Reference::read(shell, operand, ReferenceSyntax::UNSET)
         .map_err(|_| UnsetError::InvalidName(operand.to_string()))?;
-    let name = reference.name.as_str();
-    let Some(subscript) = &reference.subscript else {
+    let name = reference.name();
+    let Some(subscript) = reference.subscript() else {
         return Ok(shell.env_mut().unset(name)?.is_some());
     };
 
@@ -164,18 +168,19 @@ async fn unset_variable(
     if subscript.is_all() && !var.value().is_associative_array() {
         // All elements of an indexed array: it's empty then.
         return match var.value() {
-            ShellValue::Dynamic { .. } | ShellValue::Unset(_) => Ok(false),
-            ShellValue::String(_) => {
+            ShellValue::Dynamic { .. } => Ok(false),
+            value if value.array_kind().is_none() => {
                 Err(Error::from(ErrorKind::NotArray).for_variable(name).into())
             }
-            ShellValue::IndexedArray(_) | ShellValue::AssociativeArray(_) => {
+            ShellValue::Unset(_) => Ok(false),
+            _ => {
                 let nothing = ShellValueLiteral::Array(ArrayLiteral::new(vec![]));
                 shell.assign_env_var(name, None, nothing, AssignmentOptions::default())?;
                 Ok(true)
             }
         };
     }
-    match reference.resolve_existing(shell, params).await? {
+    match reference.key_to_read(shell, params).await? {
         Some(key) => Ok(shell.unset_env_element(name, &key)?),
         None => Ok(false),
     }
