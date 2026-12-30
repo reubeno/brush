@@ -1,0 +1,61 @@
+name: "References to variables and elements"
+cases:
+  - name: "Commands expand the subscript in an operand again"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      for k in 'a b' 'x]' '$HOME' '$(echo y)' '~' "'q'"; do
+        HOME=/home/me
+        read "m[$k]" <<<1; read m[$k] <<<2; read 'm[$k]' <<<3
+        printf -v "m[$k]" 4; printf -v 'm[$k]' 5
+        test -v "m[$k]"; echo "$?"; test -v 'm[$k]'; echo "$?"; [[ -v m[$k] ]]; echo "$?"
+        for key in "${!m[@]}"; do echo "$k: <$key> ${m[$key]}"; done | sort
+        m=()
+      done
+
+  - name: "Commands don't expand the subscript in an operand again with assoc_expand_once"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      shopt -s assoc_expand_once
+      declare -A m
+      for k in 'a b' 'x]' '$HOME' '$(echo y)' '~' "'q'"; do
+        read m["$k"] <<<1; echo "$?"
+        read "m[$k]" <<<2; echo "$?"
+        printf -v m["$k"] 3; echo "$?"
+        test -v m["$k"]; echo "$?"
+        unset m["$k"]; echo "${#m[@]}"
+        m=()
+      done
+
+  - name: "Commands evaluate the subscript in an operand for an indexed array"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=1 a=(p q r)
+      read 'a[i+1]' <<<x; printf -v 'a[i]' y
+      test -v 'a[i*2]' && [[ -v a[-1] ]] && echo set
+      test -v 'a[i+4]' || echo unset
+      printf -v 'a[-9]' z; echo "$?"; read 'a[-9]' <<<z; echo "$?"
+      declare -p a
+
+  - name: "read stops at the first name that's invalid"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      read x 'm[]' y <<<"1 2 3"; echo "$? $x ${y-unset}"
+      read x 1y z <<<"4 5 6"; echo "$? $x ${z-unset}"
+      read 'm[@]' <<<7; echo "$? ${#m[@]}"
+
+  - name: "An at sign or a star is a key of an associative array to the commands that assign or test"
+    stdin: |
+      declare -A m
+      test -v 'm[@]'; echo "$?"
+      printf -v 'm[*]' x; echo "${#m[@]}"
+      [[ -v m[@] ]]; echo "$?"
+      a=(1)
+      test -v 'a[@]'; echo "$?"
+
+  - name: "An indirect reference to an element with an expansion in its subscript"
+    stdin: |
+      declare -A m=(["a b"]=1 [c]=2)
+      k='a b' r='m[$k]'; echo "${!r}"
+      a=(x y z) i=1 r='a[i+1]'; echo "${!r}"

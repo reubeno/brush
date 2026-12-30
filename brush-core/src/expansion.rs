@@ -874,30 +874,6 @@ pub(crate) async fn expand_subscript(
     basic_expand_word_with_options(shell, params, subscript, &options).await
 }
 
-/// Assigns a value to a named parameter.
-///
-/// # Arguments
-///
-/// * `shell` - The shell in which to perform the assignment.
-/// * `params` - The execution parameters to use during the assignment.
-/// * `name` - The name of the parameter to assign to. May be a variable name, or a more complex,
-///   assignable parameter expression (e.g., an array element).
-/// * `value` - The value to assign to the parameter.
-pub async fn assign_to_named_parameter(
-    shell: &mut Shell<impl extensions::ShellExtensions>,
-    params: &ExecutionParameters,
-    name: &str,
-    value: String,
-) -> Result<(), error::Error> {
-    let parser_options = shell.parser_options();
-    let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
-    let parameter = brush_parser::word::parse_parameter(name, &parser_options)?;
-    let context = expander.top_level_context();
-    expander
-        .assign_to_parameter(&parameter, value, context)
-        .await
-}
-
 struct WordExpander<'a, SE: extensions::ShellExtensions> {
     /// The shell in which to perform expansion.
     shell: &'a mut Shell<SE>,

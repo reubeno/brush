@@ -2,7 +2,7 @@ use itertools::Itertools;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use brush_core::{ErrorKind, builtins, env, error, variables};
+use brush_core::{CommandArg, ErrorKind, builtins, env, error, variables};
 
 use std::io::{Read, Write};
 use utf8_chars::BufReadCharsExt;
@@ -76,16 +76,20 @@ pub(crate) struct ReadCommand {
     /// Optionally, names of variables to receive read input.
     #[arg(positional)]
     variable_names: Vec<String>,
+
+    // Skipped by winnow-args, and filled in by `impl_parse_args!`.
+    #[arg(skip)]
+    references: Vec<CommandArg>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(ReadCommand);
+brush_winnow_args_adapter::impl_parse_args!(ReadCommand, references = references);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
     type Error = brush_core::Error;
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         if self.use_readline {
             return error::unimp("read -e");
@@ -131,9 +135,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
             .read_line(input_stream, context.stderr(), timeout)
             .await?;
 
-        // Determine whether to skip IFS splitting (for -N option).
-        let skip_ifs_splitting = self.return_after_n_chars_no_delimiter.is_some();
-
         // Extract the input line and determine exit code based on result.
         let (input_line, result) = match &read_result {
             ReadResult::Line(line) => (Some(line.clone()), brush_core::ExecutionResult::success()),
@@ -152,93 +153,102 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
         };
 
         // Assign input to variables based on options.
-        assign_input_to_variables(
-            context.shell,
-            input_line.as_deref(),
-            &ifs,
-            skip_ifs_splitting,
-            self.array_variable.as_deref(),
-            &self.variable_names,
-        )?;
-
-        Ok(result)
-    }
-}
-
-/// Assigns read input to shell variables based on the specified options.
-///
-/// This handles three modes:
-/// - Array mode (`-a`): Split input by IFS and assign to array elements
-/// - Named variables: Split input by IFS and assign to each variable, with remainder to last
-/// - Default (`REPLY`): Assign entire input line to the `REPLY` variable
-fn assign_input_to_variables(
-    shell: &mut brush_core::Shell<impl brush_core::ShellExtensions>,
-    input_line: Option<&str>,
-    ifs: &str,
-    skip_ifs_splitting: bool,
-    array_variable: Option<&str>,
-    variable_names: &[String],
-) -> Result<(), brush_core::Error> {
-    if let Some(array_variable) = array_variable {
-        let literal_fields = build_array_fields(input_line, ifs, skip_ifs_splitting);
-        shell.assign_env_var(
-            array_variable,
-            None,
-            variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(literal_fields)),
-            env::AssignmentOptions::default(),
-        )?;
-    } else if !variable_names.is_empty() {
-        assign_to_named_variables(shell, input_line, ifs, skip_ifs_splitting, variable_names)?;
-    } else {
-        shell.assign_env_var(
-            "REPLY",
-            None,
-            variables::ShellValueLiteral::Scalar(input_line.unwrap_or_default().to_owned()),
-            env::AssignmentOptions::default(),
-        )?;
-    }
-    Ok(())
-}
-
-/// Assigns split fields to named variables.
-///
-/// Fields are assigned one per variable, with any remaining fields joined by space
-/// and assigned to the last variable. If there are more variables than fields,
-/// the extra variables are set to empty strings.
-fn assign_to_named_variables(
-    shell: &mut brush_core::Shell<impl brush_core::ShellExtensions>,
-    input_line: Option<&str>,
-    ifs: &str,
-    skip_ifs_splitting: bool,
-    variable_names: &[String],
-) -> Result<(), brush_core::Error> {
-    let mut fields =
-        build_variable_fields(input_line, ifs, skip_ifs_splitting, variable_names.len());
-
-    for (i, name) in variable_names.iter().enumerate() {
-        let is_last = i == variable_names.len() - 1;
-
-        let value = if fields.is_empty() {
-            String::new()
-        } else if is_last {
-            // Last variable gets all remaining fields joined by space.
-            std::mem::take(&mut fields).into_iter().join(" ")
+        let assigned = self
+            .assign_input(&mut context, input_line.as_deref(), &ifs)
+            .await?;
+        if assigned {
+            Ok(result)
         } else {
-            fields.pop_front().unwrap_or_default()
-        };
-
-        shell.assign_env_var(
-            name,
-            None,
-            variables::ShellValueLiteral::Scalar(value),
-            env::AssignmentOptions::default(),
-        )?;
-
-        if is_last {
-            break;
+            Ok(brush_core::ExecutionResult::general_error())
         }
     }
-    Ok(())
+}
+
+impl ReadCommand {
+    /// Assigns read input to shell variables based on the options:
+    /// - Array mode (`-a`): Split input by IFS and assign to array elements
+    /// - Named variables: Split input by IFS and assign to each variable, with remainder to last
+    /// - Default (`REPLY`): Assign entire input line to the `REPLY` variable
+    ///
+    /// Returns whether all names are valid.
+    async fn assign_input(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+        input_line: Option<&str>,
+        ifs: &str,
+    ) -> Result<bool, brush_core::Error> {
+        // With -N, the input isn't split.
+        let skip_ifs_splitting = self.return_after_n_chars_no_delimiter.is_some();
+        if let Some(array_variable) = &self.array_variable {
+            if !env::valid_variable_name(array_variable) {
+                report_invalid_name(context, array_variable)?;
+                return Ok(false);
+            }
+            let fields = build_array_fields(input_line, ifs, skip_ifs_splitting);
+            context.shell.assign_env_var(
+                array_variable,
+                None,
+                fields.into(),
+                env::AssignmentOptions::default(),
+            )?;
+        } else if !self.variable_names.is_empty() {
+            let count = self.variable_names.len();
+            let fields = build_variable_fields(input_line, ifs, skip_ifs_splitting, count);
+            return self.assign_fields(context, fields).await;
+        } else {
+            context.shell.assign_env_var(
+                "REPLY",
+                None,
+                variables::ShellValueLiteral::Scalar(input_line.unwrap_or_default().to_owned()),
+                env::AssignmentOptions::default(),
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Assigns split fields to the named variables.
+    ///
+    /// Fields are assigned one per variable, with any remaining fields joined by space
+    /// and assigned to the last variable. If there are more variables than fields,
+    /// the extra variables are set to empty strings.
+    ///
+    /// Like bash, this ends at the first name that isn't valid. Returns whether all are.
+    async fn assign_fields(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+        mut fields: VecDeque<String>,
+    ) -> Result<bool, brush_core::Error> {
+        for (i, name) in self.variable_names.iter().enumerate() {
+            let is_last = i == self.variable_names.len() - 1;
+            let value = if is_last {
+                // Last variable gets all remaining fields joined by space.
+                std::mem::take(&mut fields).into_iter().join(" ")
+            } else {
+                fields.pop_front().unwrap_or_default()
+            };
+
+            let Ok(variable) = crate::references::read(context.shell, name, &self.references)
+            else {
+                report_invalid_name(context, name)?;
+                return Ok(false);
+            };
+            variable
+                .assign(context.shell, &context.params, value, false)
+                .await?;
+        }
+        Ok(true)
+    }
+}
+
+fn report_invalid_name(
+    context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+    name: &str,
+) -> Result<(), std::io::Error> {
+    writeln!(
+        context.stderr(),
+        "{}: `{name}': not a valid identifier",
+        context.command_name
+    )
 }
 
 /// Builds array field values from input, optionally splitting by IFS.
@@ -246,15 +256,15 @@ fn build_array_fields(
     input_line: Option<&str>,
     ifs: &str,
     skip_ifs_splitting: bool,
-) -> Vec<(Option<variables::Key>, String)> {
+) -> Vec<String> {
     match input_line {
         Some(line) if skip_ifs_splitting => {
             // With -N, don't split - put entire input as single element.
-            vec![(None, line.to_string())]
+            vec![line.to_string()]
         }
         Some(line) => {
             let fields: VecDeque<_> = split_line_by_ifs(ifs, line, None /* max_fields */);
-            fields.into_iter().map(|f| (None, f)).collect()
+            fields.into()
         }
         None => vec![],
     }
@@ -899,11 +909,7 @@ mod tests {
         let result = build_array_fields(Some("a b c"), " ", false);
         assert_eq!(
             result,
-            vec![
-                (None, "a".to_string()),
-                (None, "b".to_string()),
-                (None, "c".to_string())
-            ]
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
         );
     }
 
@@ -911,13 +917,13 @@ mod tests {
     fn test_build_array_fields_skip_splitting() {
         // With -N option, entire input goes as single element.
         let result = build_array_fields(Some("a b c"), " ", true);
-        assert_eq!(result, vec![(None, "a b c".to_string())]);
+        assert_eq!(result, vec!["a b c".to_string()]);
     }
 
     #[test]
     fn test_build_array_fields_none_input() {
         let result = build_array_fields(None, " ", false);
-        assert_eq!(result, Vec::<(Option<variables::Key>, String)>::new());
+        assert_eq!(result, Vec::<String>::new());
     }
 
     // ==================== build_variable_fields tests ====================

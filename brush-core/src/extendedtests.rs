@@ -1,9 +1,13 @@
 use brush_parser::ast;
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::{
-    ExecutionParameters, Shell, ShellFd, arithmetic, env, error, escape, expansion, extensions,
-    namedoptions, patterns,
+    CommandArg, ExecutionParameters, Shell, ShellFd, ShellVariable, arithmetic,
+    arithmetic::EvalError,
+    commands::WrittenAs,
+    env, error, escape, expansion, extensions, interp, namedoptions, patterns,
+    references::{Reference, ReferenceSyntax, Subscript},
     sys::{
         fs::{MetadataExt, PathExt},
         users,
@@ -45,6 +49,46 @@ pub(crate) async fn eval_extended_test_expr(
     }
 }
 
+/// Returns whether the variable or element is set that an operand of `-v` names.
+///
+/// # Arguments
+///
+/// * `word` - The operand, as it's written.
+/// * `text` - What it expanded to.
+async fn is_set(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word: &ast::Word,
+    text: &str,
+) -> Result<bool, error::Error> {
+    // Double quotes, around the name or the word, make no difference to whether the word is written as
+    // an element.
+    let word = word.value.as_str();
+    let unquoted = word.strip_prefix('"').and_then(|rest| {
+        let whole = rest.strip_suffix('"').map(Cow::from);
+        whole.or_else(|| Some(rest.replacen('"', "", 1).into()))
+    });
+    let written = if interp::is_element(shell, &unquoted.unwrap_or_else(|| word.into())) {
+        WrittenAs::Reference
+    } else {
+        WrittenAs::Text
+    };
+
+    let operand = CommandArg::new(text, written);
+    let Ok(reference) = Reference::read(shell, &operand, ReferenceSyntax::ExtendedTest) else {
+        return Ok(false);
+    };
+    let is_associative = |var: &ShellVariable| var.value().is_associative_array();
+    if let Some(Subscript::Final(subscript)) = &reference.subscript
+        && subscript.contains(['[', ']', '~'])
+        && !shell.env_var(&reference.name).is_some_and(is_associative)
+    {
+        // As in bash, these are errors in such an index, though not elsewhere.
+        return Err(EvalError::ParseError(subscript.clone()).into());
+    }
+    reference.is_set(shell, params).await
+}
+
 async fn apply_unary_predicate(
     op: &ast::UnaryPredicate,
     operand: &ast::Word,
@@ -74,14 +118,18 @@ async fn apply_unary_predicate(
             .await;
     }
 
-    apply_unary_predicate_to_str(op, expanded_operand.as_str(), shell, params)
+    if matches!(op, ast::UnaryPredicate::ShellVariableIsSetAndAssigned) {
+        return is_set(shell, params, operand, &expanded_operand).await;
+    }
+
+    apply_unary_predicate_to_str(op, expanded_operand.as_str(), shell, params).await
 }
 
 #[expect(clippy::too_many_lines)]
-pub(crate) fn apply_unary_predicate_to_str(
+pub(crate) async fn apply_unary_predicate_to_str(
     op: &ast::UnaryPredicate,
     operand: &str,
-    shell: &Shell<impl extensions::ShellExtensions>,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
     match op {
@@ -194,7 +242,12 @@ pub(crate) fn apply_unary_predicate_to_str(
                 Ok(false)
             }
         }
-        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => Ok(shell.env().is_set(operand)),
+        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => {
+            match Reference::read(shell, &operand.into(), ReferenceSyntax::Test) {
+                Ok(reference) => reference.is_set(shell, params).await,
+                Err(_) => Ok(false),
+            }
+        }
         ast::UnaryPredicate::ShellVariableIsSetAndNameRef => match shell.env().get(operand) {
             Some((_, reffed)) => Ok(reffed.value().is_set() && reffed.is_treated_as_nameref()),
             None => Ok(false),

@@ -387,7 +387,6 @@ cases:
       [[ -v not_set ]] || echo "3. Not set"
 
   - name: "Variable set checks on array elements"
-    known_failure: true # TODO(extended-tests): -v with a subscript always reports an array element as unset
     stdin: |
       indexed=(x y)
       [[ -v indexed[1] ]] && echo "1. Indexed element set"
