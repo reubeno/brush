@@ -289,6 +289,8 @@ pub struct CallStack {
     script_source_depth: usize,
     active_trap_signals: HashSet<traps::TrapSignal>,
     trap_delivery_suppress_count: usize,
+    // Only meaningful while a loop runs, so a restored shell starts outside any loop.
+    #[cfg_attr(feature = "serde", serde(skip_deserializing))]
     loop_depth: usize,
 }
 
@@ -680,6 +682,18 @@ mod tests {
     use super::*;
     use crate::SourceInfo;
     use pretty_assertions::assert_matches;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn test_loop_depth_is_not_restored() -> Result<(), serde_json::Error> {
+        let mut stack = CallStack::new();
+        stack.set_loop_depth(2);
+
+        let restored: CallStack = serde_json::from_str(&serde_json::to_string(&stack)?)?;
+        assert_eq!(restored.loop_depth(), 0);
+        Ok(())
+    }
 
     #[test]
     fn test_call_stack_new() {

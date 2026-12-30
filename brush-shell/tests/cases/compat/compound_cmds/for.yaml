@@ -355,3 +355,17 @@ cases:
 
   - name: "for loop with its body in braces in posix mode"
     args: ["--posix", "-c", "for f in 1 2; { echo $f; }"]
+
+  - name: "break and continue warn outside a loop, but not in posix mode"
+    ignore_stderr: true
+    stdin: |
+      break 2>err.txt; echo "break: $?"
+      [[ -s err.txt ]] && echo "break reported"
+      continue 2>err.txt; echo "continue: $?"
+      [[ -s err.txt ]] && echo "continue reported"
+      set -o posix
+      break 2>err.txt; echo "posix break: $?"
+      [[ -s err.txt ]] || echo "posix break silent"
+      continue 2>err.txt; echo "posix continue: $?"
+      [[ -s err.txt ]] || echo "posix continue silent"
+      rm err.txt

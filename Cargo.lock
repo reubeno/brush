@@ -457,6 +457,7 @@ dependencies = [
  "rpds",
  "rustix",
  "serde",
+ "serde_json",
  "strum",
  "strum_macros",
  "tempfile",

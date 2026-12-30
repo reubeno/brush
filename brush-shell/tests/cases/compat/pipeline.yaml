@@ -203,3 +203,12 @@ cases:
       echo "status: $?"
       time (exec 2>/dev/null; true)
       echo "status: $?"
+
+  - name: "A compound pipeline stage starts outside the caller's loops"
+    ignore_stderr: true
+    stdin: |
+      for i in 1 2; do
+        true | { break; echo "stage after break $i"; }
+        true | { continue; echo "stage after continue $i"; }
+        echo "parent $i"
+      done
