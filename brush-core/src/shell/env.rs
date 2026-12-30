@@ -100,7 +100,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         &mut self,
         name: &str,
         key: Option<Key>,
-        value: String,
+        mut value: String,
         options: AssignmentOptions,
     ) -> Result<(), error::Error> {
         let AssignmentOptions {
@@ -109,9 +109,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             ignore_allexport,
         } = options;
 
-        let value = self.evaluate_for_variable(name, lookup_policy, value)?;
         let export = self.options.export_variables_on_modification && !ignore_allexport;
-        let assign = |var: &mut ShellVariable| {
+        let assign = |var: &mut ShellVariable, value| {
             if let Some(key) = key {
                 return var.assign_at_key(key, value, append);
             }
@@ -123,13 +122,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         if let Some(var) = self.env.get_mut_using_policy(name, lookup_policy) {
-            return assign(var);
+            if !var.is_treated_as_integer() {
+                return assign(var, value);
+            }
+            // Evaluating the value needs the shell, and may change the variable.
+            value = arithmetic::eval_expanded(self, &value)?.to_string();
+            if let Some(var) = self.env.get_mut_using_policy(name, lookup_policy) {
+                return assign(var, value);
+            }
         }
         if !lookup_policy.scope_filter()(EnvironmentScope::Global) {
             return Err(error::ErrorKind::MissingScopeForNewVariable.into());
         }
         let mut var = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
-        assign(&mut var)?;
+        assign(&mut var, value)?;
         self.env.add(name, var, EnvironmentScope::Global)
     }
 
