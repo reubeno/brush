@@ -117,12 +117,28 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         self.call_stack.push_function(name, function, args);
         self.env.push_scope(env::EnvironmentScope::Local);
+        // Loops around the call don't enclose the function body.
+        let loop_depth = self.call_stack.set_loop_depth(0);
         let leave = Leave::Function {
+            loop_depth,
             frames: self.call_stack.depth(),
             scopes: self.env.scope_depth(),
         };
 
         Ok(ShellGuard::new(self, leave))
+    }
+
+    /// Enters a `for`, `while` or `until` loop, until the returned guard is dropped.
+    pub(crate) const fn enter_loop(&mut self) -> ShellGuard<'_, SE> {
+        let loop_depth = self.call_stack.loop_depth();
+        self.call_stack.set_loop_depth(loop_depth + 1);
+        ShellGuard::new(self, Leave::Loop { loop_depth })
+    }
+
+    /// Puts this shell inside the same loops as `parent`.
+    pub(crate) const fn inherit_loop_depth(&mut self, parent: &Self) {
+        self.call_stack
+            .set_loop_depth(parent.call_stack.loop_depth());
     }
 
     /// Enters a new variable scope on the shell, until the returned guard is dropped.
@@ -202,6 +218,10 @@ enum Leave {
     Function {
         frames: usize,
         scopes: usize,
+        loop_depth: usize,
+    },
+    Loop {
+        loop_depth: usize,
     },
     Script {
         frames: usize,
@@ -280,7 +300,12 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
         // entered is on top. If it isn't, report that and pop nothing, rather than risk
         // popping something else.
         let left = match self.leave {
-            Leave::Function { frames, scopes } => {
+            Leave::Function {
+                frames,
+                scopes,
+                loop_depth,
+            } => {
+                self.shell.call_stack.set_loop_depth(loop_depth);
                 // Pop the frame and its scope together, or neither.
                 let left = self.frame_on_top(frames, callstack::FrameType::is_function)
                     && self.pop_scope(scopes, env::EnvironmentScope::Local);
@@ -294,6 +319,10 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
                     tracing::debug!(target: trace_categories::FUNCTIONS, "Exiting func  [depth={depth}]: {prefix}{}", call.function_name);
                 }
                 left
+            }
+            Leave::Loop { loop_depth } => {
+                self.shell.call_stack.set_loop_depth(loop_depth);
+                true
             }
             Leave::Script { frames } => self.pop_frame(frames, callstack::FrameType::is_script),
             Leave::TrapHandler {

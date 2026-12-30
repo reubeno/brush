@@ -544,9 +544,16 @@ async fn spawn_pipeline_processes(
                 cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
             }
 
+            // As in bash, a simple command stays inside the caller's loops, so
+            // `true | break` says nothing; a compound stage starts outside them.
+            let mut stage_shell = shell.clone();
+            if matches!(command, ast::Command::Simple(_)) {
+                stage_shell.inherit_loop_depth(shell);
+            }
+
             PipelineExecutionContext {
                 shell: commands::ShellForCommand::OwnedShell {
-                    target: Box::new(shell.clone()),
+                    target: Box::new(stage_shell),
                     parent: shell,
                 },
                 process_group_id,
@@ -730,13 +737,21 @@ impl Execute for ast::CompoundCommand {
                 let result = list.execute(&mut subshell, params).await;
                 Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
             }
-            Self::ForClause(f) => f.execute(shell, params).await,
+            Self::ForClause(f) => f.execute(&mut shell.enter_loop(), params).await,
             Self::CaseClause(c) => c.execute(shell, params).await,
             Self::IfClause(i) => i.execute(shell, params).await,
-            Self::WhileClause(w) => (WhileOrUntil::While, w).execute(shell, params).await,
-            Self::UntilClause(u) => (WhileOrUntil::Until, u).execute(shell, params).await,
+            Self::WhileClause(w) => {
+                (WhileOrUntil::While, w)
+                    .execute(&mut shell.enter_loop(), params)
+                    .await
+            }
+            Self::UntilClause(u) => {
+                (WhileOrUntil::Until, u)
+                    .execute(&mut shell.enter_loop(), params)
+                    .await
+            }
             Self::Arithmetic(a) => a.execute(shell, params).await,
-            Self::ArithmeticForClause(a) => a.execute(shell, params).await,
+            Self::ArithmeticForClause(a) => a.execute(&mut shell.enter_loop(), params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
                 let result =
@@ -2011,6 +2026,8 @@ fn setup_process_substitution(
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
     let mut subshell = shell.clone();
+    // Like a command substitution, it stays inside its caller's loops.
+    subshell.inherit_loop_depth(shell);
 
     // Set up execution parameters for the child execution.
     let mut child_params = params.clone();

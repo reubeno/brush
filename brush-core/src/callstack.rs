@@ -289,6 +289,7 @@ pub struct CallStack {
     script_source_depth: usize,
     active_trap_signals: HashSet<traps::TrapSignal>,
     trap_delivery_suppress_count: usize,
+    loop_depth: usize,
 }
 
 impl CallStack {
@@ -613,6 +614,17 @@ impl CallStack {
     /// independent of the parent shell's currently-executing traps.
     pub fn clear_active_trap_signals(&mut self) {
         self.active_trap_signals.clear();
+    }
+
+    /// Returns how many loops enclose the current command, within the current function and
+    /// subshell. `break` and `continue` mean nothing when this is 0.
+    pub const fn loop_depth(&self) -> usize {
+        self.loop_depth
+    }
+
+    /// Sets the loop depth, returning the previous one.
+    pub(crate) const fn set_loop_depth(&mut self, depth: usize) -> usize {
+        std::mem::replace(&mut self.loop_depth, depth)
     }
 
     /// Returns whether the given trap signal is currently suppressed.

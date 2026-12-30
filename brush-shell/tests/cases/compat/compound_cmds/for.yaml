@@ -194,7 +194,6 @@ cases:
       done
 
   - name: "Continue in nested for loop with too large N"
-    known_failure: true
     stdin: |
       for f in a b c; do
         for g in 1 2 3; do
@@ -283,7 +282,6 @@ cases:
       echo "after continue: $?"
 
   - name: "break and continue outside a loop"
-    known_failure: true # TODO(loops): outside a loop, they end the line (or fail in a function), where bash reports it and goes on
     ignore_stderr: true
     stdin: |
       break; echo "after break: $?"
@@ -297,7 +295,6 @@ cases:
       f
 
   - name: "break and continue act only on the loops of the current function"
-    known_failure: true # TODO(loops): a function's body doesn't start outside its caller's loops
     ignore_stderr: true
     stdin: |
       f() { break; echo "f went on: $?"; }
@@ -314,7 +311,6 @@ cases:
       for i in 1; do cat <(break; echo "not read"); echo "after process substitution"; done
 
   - name: "break and continue past the outermost loop"
-    known_failure: true # TODO(loops): a count past the outermost loop doesn't stop there
     stdin: |
       for i in 1 2; do for j in a b; do break 5; done; echo "not reached"; done
       echo "after break: $?"
@@ -332,7 +328,6 @@ cases:
       for i in 1; do break --help >/dev/null; echo "help: $?"; done
 
   - name: "break and continue clamp their count to the loop depth"
-    known_failure: true # TODO(loops): the shell doesn't track its loop depth, so a count past it leaves every loop, the function, and the script
     stdin: |
       for i in 1 2; do
         for j in 1 2; do break 99; echo "inner $i$j"; done

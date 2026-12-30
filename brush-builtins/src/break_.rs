@@ -20,6 +20,20 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BreakCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
+        // Outside a loop there's nothing to act on; like bash, warn (except in POSIX
+        // mode) and carry on, whatever the count says.
+        let loop_depth = context.shell.call_stack().loop_depth();
+        if loop_depth == 0 {
+            if !context.shell.options().posix_mode {
+                writeln!(
+                    context.stderr(),
+                    "{}: only meaningful in a `for', `while', or `until' loop",
+                    context.command_name
+                )?;
+            }
+            return Ok(ExecutionResult::success());
+        }
+
         // A count that isn't positive is reported.
         if self.which_loop <= 0 {
             writeln!(
@@ -34,8 +48,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BreakCommand {
         let mut result = ExecutionResult::success();
 
         result.next_control_flow = ExecutionControlFlow::BreakLoop {
+            // A count larger than the loop depth means the outermost loop.
             #[expect(clippy::cast_sign_loss)]
-            levels: (self.which_loop - 1) as usize,
+            levels: (self.which_loop as usize).min(loop_depth) - 1,
         };
 
         Ok(result)
