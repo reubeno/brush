@@ -211,6 +211,17 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
     }
 }
 
+impl<SE: extensions::ShellExtensions> Shell<SE> {
+    /// Clones the shell for a subshell that also knows this shell's jobs. As in bash, that's one
+    /// for a command or process substitution; others (e.g., `( )` or `&`) start without jobs, as
+    /// a plain clone does.
+    pub(crate) fn clone_with_jobs(&self) -> Self {
+        let mut subshell = self.clone();
+        subshell.jobs = self.jobs.inherit();
+        subshell
+    }
+}
+
 impl<SE: extensions::ShellExtensions> AsRef<Self> for Shell<SE> {
     fn as_ref(&self) -> &Self {
         self

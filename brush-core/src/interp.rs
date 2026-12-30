@@ -2010,7 +2010,7 @@ fn setup_process_substitution(
 ) -> Result<(ShellFd, OpenFile), error::Error> {
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
-    let mut subshell = shell.clone();
+    let mut subshell = shell.clone_with_jobs();
 
     // Set up execution parameters for the child execution.
     let mut child_params = params.clone();

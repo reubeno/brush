@@ -82,6 +82,14 @@ impl JobManager {
         Self::default()
     }
 
+    /// Returns a manager for a subshell that knows this manager's jobs, as they are now. It can
+    /// list and signal them, but not wait for them: they aren't its children.
+    pub(crate) fn inherit(&self) -> Self {
+        Self {
+            jobs: self.jobs.iter().map(Job::inherit).collect(),
+        }
+    }
+
     /// Adds a job to the job manager and marks it as the current job;
     /// returns an immutable reference to the job.
     ///
@@ -163,7 +171,7 @@ impl JobManager {
 
     /// Waits for all managed jobs to complete.
     pub async fn wait_all(&mut self) -> Result<Vec<Job>, error::Error> {
-        for job in &mut self.jobs {
+        for job in self.jobs.iter_mut().filter(|job| job.inherited.is_none()) {
             // The caller wants the jobs, not their statuses: `wait` with no operands returns 0
             // whatever they were.
             let _ = job.wait().await?;
@@ -198,7 +206,7 @@ impl JobManager {
 
         let mut i = 0;
         while i != self.jobs.len() {
-            if self.jobs[i].tasks.is_empty() {
+            if self.jobs[i].tasks.is_empty() && self.jobs[i].inherited.is_none() {
                 completed_jobs.push(self.jobs.remove(i));
             } else {
                 i += 1;
@@ -254,10 +262,22 @@ impl Display for JobAnnotation {
     }
 }
 
+/// The process IDs of a job that belongs to a parent shell.
+#[derive(Clone, Copy)]
+struct InheritedJob {
+    /// The job's representative process ID.
+    pid: Option<sys::process::ProcessId>,
+    /// The job's own process group, if it has one.
+    pgid: Option<sys::process::ProcessId>,
+}
+
 /// Encapsulates a set of processes managed by the shell as a single unit.
 pub struct Job {
     /// The tasks that make up the job.
     tasks: VecDeque<JobTask>,
+
+    /// Set if the job belongs to a parent of this (sub)shell; it has no tasks then.
+    inherited: Option<InheritedJob>,
 
     /// The annotation of the job (e.g., current, previous).
     annotation: JobAnnotation,
@@ -297,10 +317,34 @@ impl Job {
         Self {
             id: 0,
             tasks: tasks.into_iter().collect(),
+            inherited: None,
             annotation: JobAnnotation::None,
             command_line,
             state,
         }
+    }
+
+    /// Returns the job as a subshell that inherits it knows it.
+    fn inherit(&self) -> Self {
+        Self {
+            tasks: VecDeque::new(),
+            inherited: Some(InheritedJob {
+                pid: self.representative_pid(),
+                pgid: self.own_process_group(),
+            }),
+            annotation: self.annotation.clone(),
+            id: self.id,
+            command_line: self.command_line.clone(),
+            state: self.state.clone(),
+        }
+    }
+
+    /// Fails if the job belongs to a parent of this (sub)shell, which can't wait for or resume it.
+    fn check_owned(&self) -> Result<(), error::Error> {
+        if self.inherited.is_some() {
+            return Err(error::ErrorKind::JobOfParentShell(self.id).into());
+        }
+        Ok(())
     }
 
     /// Returns a pid-style string for the job.
@@ -340,6 +384,11 @@ impl Job {
     pub fn poll_done(
         &mut self,
     ) -> Result<Option<Result<ExecutionResult, error::Error>>, error::Error> {
+        // The parent shell sees to its completion.
+        if self.inherited.is_some() {
+            return Ok(None);
+        }
+
         let mut result: Option<Result<ExecutionResult, error::Error>> = None;
 
         tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", self.id);
@@ -366,6 +415,8 @@ impl Job {
 
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
+        self.check_owned()?;
+
         let mut result = ExecutionResult::success();
 
         while let Some(task) = self.tasks.back_mut() {
@@ -388,11 +439,14 @@ impl Job {
 
     /// Moves the job to execute in the background.
     pub fn move_to_background(&mut self) -> Result<(), error::Error> {
+        self.check_owned()?;
         self.continue_job()
     }
 
     /// Moves the job to execute in the foreground.
     pub fn move_to_foreground(&mut self) -> Result<(), error::Error> {
+        self.check_owned()?;
+
         // The job gets the terminal before it's continued, so that it doesn't find itself in the
         // background and stop again on reading from the terminal. (Without a terminal, as in a
         // script that enables job control, there's none to give it, and it's continued anyway.)
@@ -467,6 +521,10 @@ impl Job {
 
     /// Tries to retrieve a "representative" pid for the job.
     pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
+        if let Some(inherited) = self.inherited {
+            return inherited.pid;
+        }
+
         for task in &self.tasks {
             match task {
                 JobTask::External(p) => {
@@ -490,6 +548,10 @@ impl Job {
     /// Returns the job's own process group, if it has one: under job control, its processes
     /// run in a group of their own, which needn't be led by the first of them.
     fn own_process_group(&self) -> Option<sys::process::ProcessId> {
+        if let Some(inherited) = self.inherited {
+            return inherited.pgid;
+        }
+
         self.tasks.iter().find_map(|task| match task {
             JobTask::External(child) => child.pgid(),
             JobTask::Internal(_) => None,

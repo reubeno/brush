@@ -54,6 +54,10 @@ pub enum ErrorKind {
     #[error("failed to send signal to process")]
     FailedToSendSignal,
 
+    /// The job belongs to a parent of the current subshell, so it can't be waited for or resumed.
+    #[error("job {0} belongs to the parent shell")]
+    JobOfParentShell(usize),
+
     /// An attempt was made to assign a value to a special parameter.
     #[error("cannot assign in this way")]
     CannotAssignToSpecialParameter,

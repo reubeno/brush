@@ -191,3 +191,45 @@ cases:
       sleep 0.3 &
       jobs | wc -l
       wait
+
+  - name: "jobs in a substitution lists the shell's jobs"
+    stdin: |
+      sleep 0.3 &
+      echo "$(jobs)" >command.txt; echo "command: $(grep -c sleep command.txt)"
+      cat <(jobs) >process.txt; echo "process: $(grep -c sleep process.txt)"
+      rm command.txt process.txt
+      wait
+
+  - name: "jobs in other subshells lists none of the shell's jobs"
+    stdin: |
+      sleep 0.3 &
+      (jobs) | wc -l
+      { jobs; } | wc -l
+      (jobs)
+      echo "nested: [$( (jobs) )]"
+      wait
+
+  - name: "A job started in a command substitution is numbered after the shell's jobs"
+    stdin: |
+      sleep 0.3 &
+      echo "$(sleep 0.3 >/dev/null & jobs)" >jobs.txt
+      sed -E 's/^(\[[0-9]+\][-+ ]).*/\1/' jobs.txt
+      rm jobs.txt
+      wait
+
+  - name: "wait, fg and bg in a command substitution don't take the shell's jobs"
+    ignore_stderr: true
+    stdin: |
+      set -m
+      sleep 0.3 &
+      echo "$(wait %1 >/dev/null && echo waited)"
+      echo "$(fg %1 >/dev/null; echo "fg: $?")"
+      echo "$(bg %1 >/dev/null; echo "bg: $?")"
+      wait >/dev/null 2>&1
+
+  - name: "jobs in a substitution in a pipeline lists the shell's jobs"
+    known_failure: true # TODO(jobs): a pipeline stage's copy of the shell has no jobs to pass on
+    stdin: |
+      sleep 0.3 &
+      echo "$(jobs)" | grep -c sleep
+      wait
