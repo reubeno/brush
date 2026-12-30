@@ -151,18 +151,17 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             lookup_policy,
             ignore_allexport: _,
         } = options;
-        let is_integer = self
-            .env
-            .get_using_policy(name, lookup_policy)
-            .is_some_and(ShellVariable::is_treated_as_integer);
-        if is_integer {
+        if let Some(var) = self.env.get_mut_using_policy(name, lookup_policy) {
+            if !var.is_treated_as_integer() {
+                return var.assign(ShellValueLiteral::Array(elements), append);
+            }
+            // Evaluating the values needs the shell, and may change the variable.
             for (_, value) in &mut elements.0 {
                 *value = arithmetic::eval_expanded(self, value)?.to_string();
             }
-        }
-
-        if let Some(var) = self.env.get_mut_using_policy(name, lookup_policy) {
-            return var.assign(ShellValueLiteral::Array(elements), append);
+            if let Some(var) = self.env.get_mut_using_policy(name, lookup_policy) {
+                return var.assign(ShellValueLiteral::Array(elements), append);
+            }
         }
         if !lookup_policy.scope_filter()(EnvironmentScope::Global) {
             return Err(error::ErrorKind::MissingScopeForNewVariable.into());

@@ -55,13 +55,11 @@ pub(crate) async fn assign_words(
     options: AssignmentOptions,
 ) -> Result<(), error::Error> {
     let target = Target { name, options };
-    if target
-        .variable(shell)
-        .is_some_and(ShellVariable::is_readonly)
-    {
+    let var = target.variable(shell);
+    if var.is_some_and(ShellVariable::is_readonly) {
         return Err(error::Error::from(ErrorKind::ReadonlyVariable).for_variable(name));
     }
-    if !target.is_associative(shell) {
+    if !var.is_some_and(|var| var.value().is_associative_array()) {
         let elements = expand_words(shell, params, words).await?;
         let expands_subscripts = !shell.options().array_expand_once;
         return target
@@ -251,16 +249,17 @@ impl Target<'_> {
         elements: Vec<Element>,
         expands_subscripts: bool,
     ) -> Result<(), error::Error> {
+        let lookup = self.options.lookup_policy;
+        let var = shell.env_mut().get_mut_using_policy(self.name, lookup);
         // As in bash, a dynamic variable keeps its value, and the subscripts aren't evaluated.
-        let variable = self.variable(shell).map(ShellVariable::value);
-        if matches!(variable, Some(ShellValue::Dynamic { .. })) {
+        if let Some(var) = &var
+            && matches!(var.value(), ShellValue::Dynamic { .. })
+        {
             return Ok(());
         }
 
         // The value of an integer is evaluated when its element's turn comes.
-        let is_integer = self
-            .variable(shell)
-            .is_some_and(ShellVariable::is_treated_as_integer);
+        let is_integer = var.as_ref().is_some_and(|var| var.is_treated_as_integer());
         let has_only_values = elements.iter().all(|e| matches!(e, Element::Value(_)));
         if has_only_values && (!is_integer || elements.is_empty()) {
             let elements = elements.into_iter().map(|e| (None, e.into_text()));
@@ -270,20 +269,19 @@ impl Target<'_> {
 
         // Clear the array, or make the variable one. As in bash, one that's unset stays that way
         // until it gets an element.
-        let lookup = self.options.lookup_policy;
-        let unset = shell
-            .env_mut()
-            .get_mut_using_policy(self.name, lookup)
-            .filter(|var| matches!(var.value(), ShellValue::Unset(_)));
-        if let Some(var) = unset {
-            var.convert_to_array_kind(ArrayKind::Indexed)?;
+        let mut next_index = if let Some(var) = var {
+            if matches!(var.value(), ShellValue::Unset(_)) {
+                var.convert_to_array_kind(ArrayKind::Indexed)?;
+            } else {
+                let nothing = ShellValueLiteral::Array(ArrayLiteral::new(vec![]));
+                var.assign(nothing, self.options.append)
+                    .map_err(|err| err.for_variable(self.name))?;
+            }
+            var.next_index()
         } else {
             self.assign_nothing(shell)?;
-        }
-
-        let mut next_index = self
-            .variable(shell)
-            .map_or(Some(0), ShellVariable::next_index);
+            Some(0)
+        };
         for element in elements {
             let is_unkeyed = matches!(element, Element::Unkeyed(_));
             let mut options = AssignmentOptions {

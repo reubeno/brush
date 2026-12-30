@@ -376,6 +376,9 @@ impl Subscript {
         }
         let index = match self {
             Self::Final(text) => arithmetic::eval_expanded(shell, text)?,
+            Self::Source(text) if !expansion::may_expand(text) => {
+                arithmetic::eval_expanded(shell, text)?
+            }
             Self::Source(text) => {
                 let text =
                     expansion::expand_subscript(shell, params, text, ArrayKind::Indexed).await?;
