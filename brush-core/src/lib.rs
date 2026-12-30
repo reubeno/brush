@@ -9,6 +9,7 @@ pub mod builtins;
 pub mod callstack;
 pub mod commands;
 pub mod completion;
+pub mod declarations;
 /// Guides for users of this crate.
 pub mod docs {
     #[doc = include_str!("../migrations/unreleased.md")]
@@ -28,6 +29,7 @@ mod interp;
 mod ioutils;
 pub mod jobs;
 mod keywords;
+pub mod lists;
 pub mod namedoptions;
 pub mod openfiles;
 pub mod options;
@@ -36,6 +38,7 @@ pub mod pathsearch;
 pub mod patterns;
 pub mod processes;
 mod prompt;
+pub mod references;
 mod regex;
 pub mod results;
 mod shell;

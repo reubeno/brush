@@ -1464,8 +1464,12 @@ impl Display for AssignmentName {
 pub enum AssignmentValue {
     /// A scalar (word) value.
     Scalar(Word),
-    /// An array of elements.
-    Array(Vec<(Option<Word>, Word)>),
+    /// A list: the words between the parentheses, as they're written.
+    ///
+    /// A word may give its element's key, as `[k]=v` does. The shell has to find that, since where a
+    /// key ends depends on the kind of array: for an indexed one, it's only known once the word is
+    /// expanded. ([`word::split_subscript`](crate::word::split_subscript) finds it in either text.)
+    Array(Vec<Word>),
 }
 
 impl Node for AssignmentValue {}
@@ -1476,8 +1480,8 @@ impl SourceLocation for AssignmentValue {
             Self::Scalar(word) => word.location(),
             Self::Array(words) => {
                 // TODO(source-location): account for the surrounding parentheses
-                let first = words.first().and_then(|(_key, value)| value.location());
-                let last = words.last().and_then(|(_key, value)| value.location());
+                let first = words.first().and_then(SourceLocation::location);
+                let last = words.last().and_then(SourceLocation::location);
                 maybe_location(first.as_ref(), last.as_ref())
             }
         }
@@ -1490,14 +1494,11 @@ impl Display for AssignmentValue {
             Self::Scalar(word) => write!(f, "{word}"),
             Self::Array(words) => {
                 write!(f, "(")?;
-                for (i, value) in words.iter().enumerate() {
+                for (i, word) in words.iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
                     }
-                    match value {
-                        (Some(key), value) => write!(f, "[{key}]={value}")?,
-                        (None, value) => write!(f, "{value}")?,
-                    }
+                    write!(f, "{word}")?;
                 }
                 write!(f, ")")
             }

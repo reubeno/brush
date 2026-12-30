@@ -20,7 +20,11 @@ pub(crate) struct LocalCommand {
     declarations: Vec<CommandArg>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(LocalCommand, declarations = declarations);
+brush_winnow_args_adapter::impl_parse_args!(
+    LocalCommand,
+    declarations = declarations,
+    scope = Local
+);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for LocalCommand {
     type Error = DeclareError;

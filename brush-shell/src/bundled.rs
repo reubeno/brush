@@ -247,9 +247,9 @@ impl<SE: ShellExtensions> Builtin<SE> for BundledCommand {
         // `<name>`, so the child's dispatcher sees the name in a fixed slot.
         let bundled_name = context.command_name.clone();
         let mut child_args: Vec<CommandArg> = Vec::with_capacity(self.args.len() + 2);
-        child_args.push(CommandArg::String(String::new())); // args[0], dropped
-        child_args.push(CommandArg::String(DISPATCH_FLAG.into()));
-        child_args.push(CommandArg::String(bundled_name.clone()));
+        child_args.push(CommandArg::default()); // args[0], dropped
+        child_args.push(CommandArg::from(DISPATCH_FLAG));
+        child_args.push(CommandArg::from(&bundled_name));
         child_args.extend(self.args);
 
         let mut cmd = commands::SimpleCommand::new(

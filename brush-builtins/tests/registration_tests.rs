@@ -26,9 +26,7 @@ async fn a_builtin_runs_in_a_context_made_by_hand() -> Result<()> {
     params.set_fd(OpenFiles::STDOUT_FD, writer.into());
 
     let context = ExecutionContext::new(&mut shell, "echo".into(), params);
-    let args = ["echo", "hello", "world"]
-        .map(|arg| CommandArg::String(arg.into()))
-        .into();
+    let args = ["echo", "hello", "world"].map(CommandArg::from).into();
     let result = echo.execute(context, args).await?;
     assert!(result.is_success());
 

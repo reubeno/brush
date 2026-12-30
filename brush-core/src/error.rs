@@ -454,7 +454,7 @@ impl Error {
     ///
     /// * `name` - The variable, or an element of one (`name[subscript]`).
     #[must_use]
-    pub(crate) fn for_variable(mut self, name: &str) -> Self {
+    pub fn for_variable(mut self, name: &str) -> Self {
         let names_one = matches!(
             *self.kind,
             ErrorKind::BadArraySubscript(_)

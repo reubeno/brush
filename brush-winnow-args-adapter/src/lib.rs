@@ -23,7 +23,9 @@ pub mod __private {
     // Lets the macros name brush-core items from any calling crate.
     pub use brush_core;
 
-    pub use crate::adapter::{content, parse, parse_options, parse_with_double_dash};
+    pub use crate::adapter::{
+        content, parse, parse_options, parse_with_double_dash, parse_with_references,
+    };
 }
 
 /// Declares that a builtin uses winnow-args: implements
@@ -36,8 +38,9 @@ pub mod __private {
 /// |---|---|
 /// | `impl_parse_args!(Type)` | Every argument is flattened to a word and parsed. |
 /// | `impl_parse_args!(Type, keep_double_dash = field)` | The first `--` and every word after it are appended to `field` (a `Vec<String>`) verbatim. |
-/// | `impl_parse_args!(Type, declarations = field)` | A declaration utility: the options up to the first operand or `--` are parsed, and the operands are kept in `field` (a `Vec<CommandArg>`, marked `#[arg(skip)]`) as they arrived. |
-/// | `impl_parse_args!(Type, operands = field, role = Role)` | The same for a builtin with another [`DeclarationRole`](brush_core::builtins::DeclarationRole): `Elements`, or `None` if it only passes the operands on. |
+/// | `impl_parse_args!(Type, operands = field, role = Role)` | The options up to the first operand or `--` are parsed, and the operands are kept in `field` (a `Vec<CommandArg>`, marked `#[arg(skip)]`) as they arrived. `Role` is an [`OperandRole`](brush_core::builtins::OperandRole). |
+/// | `impl_parse_args!(Type, declarations = field, scope = Scope)` | The same for a builtin with the role `Declarations(Scope)`. |
+/// | `impl_parse_args!(Type, references = field)` | As the first form, for a builtin with the role `References` whose options have values. Every argument that was written as a reference is also kept in `field`, as it arrived. |
 /// | `impl_parse_args!(Type, parse = parser)` | `parser` (a function or closure from an [`Invocation`](brush_core::builtins::Invocation) to `Result<Type, UsageError>`) parses the arguments by hand; only the help comes from winnow-args. |
 ///
 /// # Examples
@@ -57,33 +60,43 @@ pub mod __private {
 #[macro_export]
 macro_rules! impl_parse_args {
     ($t:ty $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             $crate::__private::parse::<Self>(invocation)
         });
     };
 
     ($t:ty, keep_double_dash = $field:ident $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             let (mut this, trailing) = $crate::__private::parse_with_double_dash::<Self>(invocation)?;
             this.$field.extend(trailing);
             ::std::result::Result::Ok(this)
         });
     };
 
-    ($t:ty, declarations = $field:ident $(,)?) => {
-        $crate::impl_parse_args!($t, operands = $field, role = Utility);
+    ($t:ty, declarations = $field:ident, scope = $scope:ident $(,)?) => {
+        $crate::__impl_parse_args!(
+            $t,
+            role = Declarations(
+                $crate::__private::brush_core::declarations::DeclarationScope::$scope
+            ),
+            operands = $field
+        );
     };
 
     ($t:ty, operands = $field:ident, role = $role:ident $(,)?) => {
-        $crate::__impl_parse_args!($t, role = $role, invocation => {
-            let (mut this, operands) = $crate::__private::parse_options::<Self>(invocation)?;
-            this.$field = operands;
+        $crate::__impl_parse_args!($t, role = $role, operands = $field);
+    };
+
+    ($t:ty, references = $field:ident $(,)?) => {
+        $crate::__impl_parse_args!($t, role = References, invocation => {
+            let (mut this, references) = $crate::__private::parse_with_references::<Self>(invocation)?;
+            this.$field = references;
             ::std::result::Result::Ok(this)
         });
     };
 
     ($t:ty, parse = $parse:expr $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             ($parse)(invocation)
         });
     };
@@ -95,10 +108,18 @@ macro_rules! impl_parse_args {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __impl_parse_args {
-    ($t:ty, role = $role:ident, $invocation:ident => $parse:block) => {
+    ($t:ty, role = $role:ident $(($scope:expr))?, operands = $field:ident) => {
+        $crate::__impl_parse_args!($t, role = $role $(($scope))?, invocation => {
+            let (mut this, operands) = $crate::__private::parse_options::<Self>(invocation)?;
+            this.$field = operands;
+            ::std::result::Result::Ok(this)
+        });
+    };
+
+    ($t:ty, role = $role:ident $(($scope:expr))?, $invocation:ident => $parse:block) => {
         impl $crate::__private::brush_core::builtins::ParseArgs for $t {
-            const DECLARATION_ROLE: $crate::__private::brush_core::builtins::DeclarationRole =
-                $crate::__private::brush_core::builtins::DeclarationRole::$role;
+            const OPERAND_ROLE: $crate::__private::brush_core::builtins::OperandRole =
+                $crate::__private::brush_core::builtins::OperandRole::$role $(($scope))?;
 
             fn content(
                 name: &str,

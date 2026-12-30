@@ -1,43 +1,5 @@
 name: "Arrays"
-# Bash expands the subscripts in a list for an indexed array, `a=([sub]=x)`, twice. brush expands them
-# once, on purpose, as both do for `a[sub]=x`. (In the operands of `declare` and `unset`, it does what
-# bash does.)
 cases:
-  - name: "The value of a list's subscript isn't expanded again"
-    ignore_stderr: true
-    stdin: |
-      k='$(touch ran; echo 1)'
-      (a=([$k]=x); echo "not reached"); echo "plain: $?"
-      (a=(p q); a+=(["1+$k"]=x); echo "not reached"); echo "append: $?"
-      [[ -e ran ]] && echo "the value was run"
-      echo "done"
-    expected_exit_code: 0
-    expected_stdout: |
-      plain: 1
-      append: 1
-      done
-
-  - name: "Text in a list's subscript isn't expanded a second time"
-    ignore_stderr: true
-    stdin: |
-      i=3
-      (a=(['$i']=x); echo "not reached"); echo "quoted: $?"
-      (a=([\$i]=x); echo "not reached"); echo "escaped: $?"
-      for v in '${i}' '$((i))' '"1"' '\1'; do
-        (a=([$v]=x); echo "not reached"); echo "$v: $?"
-      done
-      # What's expanded once is evaluated.
-      v='i+1'; a=([$v]=x ["$i"]=y [$(echo i*2)]=z); declare -p a
-    expected_exit_code: 0
-    expected_stdout: |
-      quoted: 1
-      escaped: 1
-      ${i}: 1
-      $((i)): 1
-      "1": 1
-      \1: 1
-      declare -a a=([3]="y" [4]="x" [6]="z")
-
   # Bash expands a subscript in arithmetic. brush refuses it, unless it's a plain expression.
   - name: "A subscript within a subscript isn't expanded when it's evaluated"
     ignore_stderr: true

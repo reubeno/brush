@@ -700,7 +700,7 @@ peg::parser! {
         // the input, as though more input could mend it.
         pub(crate) rule assignment_word() -> (ast::Assignment, ast::Word) =
             non_posix_extensions_enabled() [Token::Word(w, l) if word::parse_array_assignment_name(w, parser_options).is_some()] specific_operator("(") elements:array_elements() end:specific_operator(")") {?
-                let mut parsed = word::parse_array_assignment(w.as_str(), elements.as_slice(), parser_options)?;
+                let (name, append) = word::parse_array_assignment_name(w, parser_options).ok_or("not array assignment word")?;
 
                 let mut all_as_word = w.to_owned();
                 all_as_word.push('(');
@@ -708,13 +708,13 @@ peg::parser! {
                     if i > 0 {
                         all_as_word.push(' ');
                     }
-                    all_as_word.push_str(e);
+                    all_as_word.push_str(&e.value);
                 }
                 all_as_word.push(')');
 
                 let loc = SourceSpan::within(l, end.location());
-                parsed.loc = loc.clone();
-                Ok((parsed, ast::Word::with_location(&all_as_word, &loc)))
+                let word = ast::Word::with_location(&all_as_word, &loc);
+                Ok((ast::Assignment { name, value: ast::AssignmentValue::Array(elements), append, loc }, word))
             } /
             [Token::Word(w, l) if w.contains('=')] {?
                 let mut parsed = word::parse_scalar_assignment(w.as_str(), parser_options).map_err(|_| "not assignment word")?;
@@ -722,19 +722,18 @@ peg::parser! {
                 Ok((parsed, ast::Word::with_location(w, l)))
             }
 
-        // A standalone compound assignment value, i.e. the `(...)` half of an array assignment.
-        // Used to reinterpret text that only became recognizable as a compound value after
-        // expansion.
-        pub(crate) rule compound_assignment_value() -> Vec<&'input String> =
+        // The `(...)` half of an array assignment on its own, for text that's only known to be one
+        // after expansion.
+        pub(crate) rule list() -> Vec<ast::Word> =
             non_posix_extensions_enabled() specific_operator("(") elements:array_elements() specific_operator(")") {
                 elements
             }
 
-        rule array_elements() -> Vec<&'input String> =
+        rule array_elements() -> Vec<ast::Word> =
              linebreak() e:array_element()* { e }
 
-        rule array_element() -> &'input String =
-            linebreak() [Token::Word(e, _)] linebreak() { e }
+        rule array_element() -> ast::Word =
+            linebreak() [Token::Word(e, l)] linebreak() { ast::Word::with_location(e, l) }
 
         // N.B. An I/O number must be a string of only digits, and it must be
         // followed by a '<' or '>' character (but not consume them). We also

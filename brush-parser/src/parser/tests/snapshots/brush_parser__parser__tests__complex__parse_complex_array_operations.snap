@@ -15,10 +15,10 @@ ParseResult(
                   AssignmentWord(Assignment(
                     name: VariableName("arr"),
                     value: Array([
-                      (None, Word(
+                      Word(
                         value: "$(seq 1 10)",
                         loc: "[location]",
-                      )),
+                      ),
                     ]),
                     loc: "[location]",
                   ), Word(

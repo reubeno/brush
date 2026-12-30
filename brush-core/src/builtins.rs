@@ -13,7 +13,9 @@
 pub use futures::future::BoxFuture;
 use std::io::Write;
 
-use crate::{BuiltinError, CommandArg, commands, error, extensions, results};
+use crate::{
+    BuiltinError, CommandArg, commands, declarations::DeclarationScope, error, extensions, results,
+};
 
 mod args;
 mod registry;
@@ -43,29 +45,31 @@ pub struct ContentOptions {
     pub colorized: bool,
 }
 
-/// A builtin's role in declarations: which of its operands name variables in a
-/// form of their own, and don't arrive as mere text.
+/// What a builtin's operands are to the shell, which expands them.
 ///
-/// The shell reads this *before* expanding a command's arguments, since only
-/// then it's known how they were written. Why it's done this way is explained in
-/// [How builtins receive their operands][design].
+/// The shell reads this *before* expanding a command's arguments. It only counts if the command names
+/// the builtin plainly: `unset`, but not `"unset"` or `$cmd`. Why it's done this way is explained in
+/// [How operands name variables][design].
 ///
-/// [design]: https://github.com/reubeno/brush/blob/main/docs/explanation/design/builtin-operands.md
+/// [design]: https://github.com/reubeno/brush/blob/main/docs/explanation/design/operand-references.md
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum DeclarationRole {
-    /// None: all operands are text, a [`CommandArg::String`].
+pub enum OperandRole {
+    /// Text like any other.
     #[default]
-    None,
-    /// A declaration utility (`declare`, `export`, `local`, `readonly`,
-    /// `typeset`). A word like `x=$v` expands as an assignment (no field
-    /// splitting or globbing) and arrives as [`CommandArg::Assignment`].
-    Utility,
-    /// One that takes elements of arrays, as `unset` does. A word like `a[$i]`
-    /// expands as any other, but arrives as [`CommandArg::Element`], if the
-    /// command names the builtin plainly (`unset` or `command unset`, but not
-    /// `"unset"` or `$cmd`).
-    Elements,
+    Plain,
+    /// Some name variables or elements of arrays, as those of `unset` do. The builtin can tell a word
+    /// like `a[$i]` from text that only looks like it: it's marked as a
+    /// [`WrittenAs::Reference`](crate::commands::WrittenAs::Reference).
+    References,
+    /// Declarations, as those of `declare` or `export`. A word like `x=$v` isn't split into fields,
+    /// and it's marked as a [`WrittenAs::Assignment`](crate::commands::WrittenAs::Assignment).
+    ///
+    /// The shell itself assigns a list, as in `x=(a b)`, and the builtin gets only the name. That's
+    /// done as a step of its own, while the command's words are expanded, in the scope given here.
+    /// It minds the options `-a`, `-A`, `-c`, `-g`, `-I`, `-i`, `-l`, `-t` and `-u`, as `declare`
+    /// does; any others are left to the builtin.
+    Declarations(DeclarationScope),
 }
 
 /// The common shape of a builtin: a type that is its own parsed arguments.
@@ -173,9 +177,9 @@ pub struct Registration<SE: extensions::ShellExtensions> {
     /// Is the builtin classified as "special" by specification?
     special_builtin: bool,
 
-    /// The builtin's role in declarations; kept here, as the shell asks for it
-    /// while expanding a command's arguments.
-    declaration_role: DeclarationRole,
+    /// What its operands are; kept here, as the shell asks for it while expanding
+    /// a command's arguments.
+    operand_role: OperandRole,
 }
 
 impl<SE: extensions::ShellExtensions> Registration<SE> {
@@ -187,7 +191,7 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
             content: B::content,
             enabled: true,
             special_builtin: false,
-            declaration_role: B::DECLARATION_ROLE,
+            operand_role: B::OPERAND_ROLE,
         }
     }
 
@@ -230,9 +234,9 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
         (self.content)(name, content_type, options)
     }
 
-    /// Returns the builtin's role in declarations.
-    pub const fn declaration_role(&self) -> DeclarationRole {
-        self.declaration_role
+    /// Returns what the builtin's operands are to the shell.
+    pub const fn operand_role(&self) -> OperandRole {
+        self.operand_role
     }
 
     /// Returns whether the builtin is enabled; `enable -n` disables one.

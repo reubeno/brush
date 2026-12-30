@@ -62,19 +62,19 @@ pub mod __private {
 #[macro_export]
 macro_rules! impl_parse_args {
     ($t:ty $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             $crate::__private::parse::<Self>(invocation)
         });
     };
 
     ($t:ty, plus_options $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             $crate::__private::parse_with_plus_options::<Self>(invocation)
         });
     };
 
     ($t:ty, keep_double_dash = $field:ident $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             let (mut this, trailing) = $crate::__private::parse_with_double_dash::<Self>(invocation)?;
             this.$field.extend(trailing);
             ::std::result::Result::Ok(this)
@@ -82,7 +82,7 @@ macro_rules! impl_parse_args {
     };
 
     ($t:ty, declarations = $field:ident $(,)?) => {
-        $crate::__impl_parse_args!($t, role = Utility, invocation => {
+        $crate::__impl_parse_args!($t, role = Declarations($crate::__private::brush_core::declarations::DeclarationScope::Local), invocation => {
             let (mut this, declarations) =
                 $crate::__private::parse_declarations::<Self>(invocation, false)?;
             this.$field = declarations;
@@ -91,7 +91,7 @@ macro_rules! impl_parse_args {
     };
 
     ($t:ty, declarations = $field:ident, plus_options $(,)?) => {
-        $crate::__impl_parse_args!($t, role = Utility, invocation => {
+        $crate::__impl_parse_args!($t, role = Declarations($crate::__private::brush_core::declarations::DeclarationScope::Local), invocation => {
             let (mut this, declarations) =
                 $crate::__private::parse_declarations::<Self>(invocation, true)?;
             this.$field = declarations;
@@ -100,13 +100,13 @@ macro_rules! impl_parse_args {
     };
 
     ($t:ty, parse = $parse:expr $(,)?) => {
-        $crate::__impl_parse_args!($t, role = None, invocation => {
+        $crate::__impl_parse_args!($t, role = Plain, invocation => {
             ($parse)(invocation)
         });
     };
 
     ($t:ty, parse = $parse:expr, declaration_utility $(,)?) => {
-        $crate::__impl_parse_args!($t, role = Utility, invocation => {
+        $crate::__impl_parse_args!($t, role = Declarations($crate::__private::brush_core::declarations::DeclarationScope::Local), invocation => {
             ($parse)(invocation)
         });
     };
@@ -118,10 +118,10 @@ macro_rules! impl_parse_args {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __impl_parse_args {
-    ($t:ty, role = $role:ident, $invocation:ident => $parse:block) => {
+    ($t:ty, role = $role:ident $(($scope:expr))?, $invocation:ident => $parse:block) => {
         impl $crate::__private::brush_core::builtins::ParseArgs for $t {
-            const DECLARATION_ROLE: $crate::__private::brush_core::builtins::DeclarationRole =
-                $crate::__private::brush_core::builtins::DeclarationRole::$role;
+            const OPERAND_ROLE: $crate::__private::brush_core::builtins::OperandRole =
+                $crate::__private::brush_core::builtins::OperandRole::$role $(($scope))?;
 
             fn content(
                 name: &str,

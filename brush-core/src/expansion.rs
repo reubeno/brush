@@ -17,12 +17,12 @@ use crate::escape;
 use crate::extensions;
 use crate::patterns;
 use crate::prompt;
+use crate::references::{Reference, Subscript};
 use crate::shell::Shell;
 use crate::sys;
 use crate::trace_categories;
-use crate::variables::ShellValueUnsetType;
 use crate::variables::ShellVariable;
-use crate::variables::{self, ShellValue};
+use crate::variables::{ArrayKind, ShellValue};
 
 mod fieldsplit;
 
@@ -767,6 +767,113 @@ pub(crate) async fn basic_expand_assignment_word(
     expander.basic_expand_to_str(word_str.as_ref()).await
 }
 
+/// Returns whether a word has braces that expand, as in `{a,b}`.
+///
+/// # Arguments
+///
+/// * `shell` - The shell.
+/// * `word` - The word, as it's written.
+pub(crate) fn has_braces(shell: &Shell<impl extensions::ShellExtensions>, word: &str) -> bool {
+    shell.options().perform_brace_expansion
+        && may_contain_braces_to_expand(word)
+        && matches!(
+            brush_parser::word::parse_brace_expansions(word, &shell.parser_options()),
+            Ok(Some(_))
+        )
+}
+
+/// What a word expanded to, with what tells how it was written.
+pub(crate) struct ExpandedOperand {
+    /// The fields.
+    pub fields: Vec<String>,
+    /// Whether that's still the word itself: one field, that no file names replaced.
+    pub is_whole: bool,
+    /// Whether a part of the word that isn't quoted was expanded, as in `a[$i]`.
+    pub has_unquoted_expansion: bool,
+    /// Whether a quoted part of the word is empty, as in `a[""1]`.
+    pub has_empty_quotes: bool,
+}
+
+/// Like [`full_expand_and_split_word`], but also tells how the word was written.
+///
+/// # Arguments
+///
+/// * `shell` - The shell.
+/// * `params` - The execution parameters to expand with.
+/// * `word` - The word, as it's written.
+/// * `value` - The part at its end that's the value of an assignment, if it looks like one. A tilde
+///   is expanded in it as it is in an assignment.
+pub(crate) async fn expand_operand(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word: &str,
+    value: Option<&str>,
+) -> Result<ExpandedOperand, error::Error> {
+    let is_one_word = !has_braces(shell, word);
+    let mut expander = WordExpander::new(shell, params, WordKind::Command);
+    let before_value = value.and_then(|value| word.strip_suffix(value));
+    let expansion = match (before_value, value) {
+        (Some(before_value), Some(value)) if is_one_word => {
+            let context = expander.top_level_context();
+            let value_context = WordContext {
+                tilde_after_colon: true,
+                ..context
+            };
+            coalesce_expansions(vec![
+                expander.basic_expand(before_value, context).await?,
+                expander.basic_expand(value, value_context).await?,
+            ])
+        }
+        _ => expander.expand_word(word).await?,
+    };
+
+    let pieces = || expansion.fields.iter().flat_map(|field| &field.0);
+    let has_unquoted_expansion =
+        pieces().any(|piece| matches!(piece, ExpansionPiece::Splittable(_)));
+    let has_empty_quotes =
+        pieces().any(|piece| matches!(piece, ExpansionPiece::Unsplittable(s) if s.is_empty()));
+
+    let split = fieldsplit::split_fields(&expander.shell.ifs(), expansion);
+    let text = match split.as_slice() {
+        [field] if is_one_word => Some(String::from(field.clone())),
+        _ => None,
+    };
+    let fields = expander.expand_pathnames(split)?;
+    let is_whole = matches!((text, fields.as_slice()), (Some(text), [field]) if text == *field);
+    Ok(ExpandedOperand {
+        fields,
+        is_whole,
+        has_unquoted_expansion,
+        has_empty_quotes,
+    })
+}
+
+/// Expands the subscript of an array's element, without evaluating it.
+///
+/// # Arguments
+///
+/// * `shell` - The shell.
+/// * `params` - The execution parameters to expand with.
+/// * `subscript` - The subscript, as it's written.
+/// * `kind` - The kind of array that it's for.
+pub(crate) async fn expand_subscript(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    subscript: &str,
+    kind: ArrayKind,
+) -> Result<String, error::Error> {
+    // No tilde is expanded in arithmetic, where it's an operator.
+    let kind = match kind {
+        ArrayKind::Associative => WordKind::Scalar,
+        ArrayKind::Indexed => WordKind::ArithmeticExpression,
+    };
+    let options = ExpanderOptions {
+        kind,
+        ..Default::default()
+    };
+    basic_expand_word_with_options(shell, params, subscript, &options).await
+}
+
 /// Assigns a value to a named parameter.
 ///
 /// # Arguments
@@ -1196,8 +1303,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         // Then split.
         let fields: Vec<WordField> = fieldsplit::split_fields(&self.shell.ifs(), basic_expansion);
 
-        // Now expand pathnames if necessary. This also unquotes as a side effect.
-        // We also know a length that the vector may be at minimally.
+        self.expand_pathnames(fields)
+    }
+
+    /// Expands pathnames if necessary. This also unquotes as a side effect.
+    fn expand_pathnames(&self, fields: Vec<WordField>) -> Result<Vec<String>, error::Error> {
+        // We know a length that the vector may be at minimally.
         let mut result = Vec::with_capacity(fields.len());
         for field in fields {
             if self.disable_pathname_expansion || self.shell.options().disable_filename_globbing {
@@ -1798,9 +1909,15 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .try_resolve_parameter_to_variable(&parameter, indirect, context)
                     .await?
                 {
-                    let assignable_value_str = var
-                        .value()
-                        .to_assignable_str(index.as_deref(), self.shell)?;
+                    let key = match &index {
+                        Some(index) => {
+                            let reference = self.expand_reference(&name, index, context).await?;
+                            reference.resolve_or_report(self.shell, self.params).await?
+                        }
+                        None => None,
+                    };
+                    let assignable_value_str =
+                        var.value().to_assignable_str(key.as_ref(), self.shell)?;
 
                     let mut attr_str = var.attribute_flags(self.shell);
                     if attr_str.is_empty() {
@@ -2040,22 +2157,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         value: T,
         context: WordContext,
     ) -> Result<(), error::Error> {
-        let (variable_name, subscript) = match parameter {
-            brush_parser::word::Parameter::Named(name) => (name, None),
+        let reference = match parameter {
+            brush_parser::word::Parameter::Named(name) => Reference {
+                name: name.clone(),
+                subscript: None,
+            },
             brush_parser::word::Parameter::NamedWithIndex { name, index } => {
-                // How a subscript is expanded depends on whether it's a key or arithmetic.
-                let is_associative = self
-                    .shell
-                    .env_var(name)
-                    .is_some_and(|var| var.value().is_associative_array());
-                let subscript = if is_associative {
-                    self.expand_own_word_to_str(index, context).await?
-                } else {
-                    let options = self.options();
-                    arithmetic::expand_with_options(self.shell, self.params, index, &options)
-                        .await?
-                };
-                (name, Some(subscript))
+                self.expand_reference(name, index, context).await?
             }
             brush_parser::word::Parameter::Positional(_)
             | brush_parser::word::Parameter::NamedWithAllIndices {
@@ -2066,13 +2174,45 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 return Err(error::ErrorKind::CannotAssignToSpecialParameter.into());
             }
         };
+        reference
+            .assign(self.shell, self.params, value.into(), false)
+            .await
+    }
 
-        self.shell.assign_env_var(
-            variable_name,
-            subscript.as_deref(),
-            variables::ShellValueLiteral::Scalar(value.into()),
-            env::AssignmentOptions::default(),
-        )
+    /// Returns a reference to an element of an array, with its subscript expanded.
+    async fn expand_reference(
+        &mut self,
+        name: &str,
+        subscript: &str,
+        context: WordContext,
+    ) -> Result<Reference, error::Error> {
+        // How it's expanded depends on whether it's a key or arithmetic.
+        let is_associative = self
+            .shell
+            .env_var(name)
+            .is_some_and(|var| var.value().is_associative_array());
+        let subscript = if is_associative {
+            self.expand_own_word_to_str(subscript, context).await?
+        } else {
+            let options = self.options();
+            let expanded =
+                arithmetic::expand_with_options(self.shell, self.params, subscript, &options)
+                    .await?;
+            // Only what's written like that can be all elements. In arithmetic, it's an error.
+            if matches!(expanded.as_str(), "@" | "*") {
+                return Err(arithmetic::EvalError::ParseError(expanded).into());
+            }
+            // And nothing is 0.
+            if expanded.is_empty() {
+                "0".to_owned()
+            } else {
+                expanded
+            }
+        };
+        Ok(Reference {
+            name: name.to_owned(),
+            subscript: Some(Subscript::Final(subscript)),
+        })
     }
 
     async fn try_resolve_parameter_to_variable(
@@ -2211,29 +2351,19 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 }
             }
             brush_parser::word::Parameter::NamedWithIndex { name, index } => {
-                // First check to see if it's an associative array.
-                let is_set_assoc_array = if let Some((_, var)) = self.shell.env().get(name) {
-                    matches!(
-                        var.value(),
-                        ShellValue::AssociativeArray(_)
-                            | ShellValue::Unset(ShellValueUnsetType::AssociativeArray)
-                    )
-                } else {
-                    false
-                };
-
-                // Figure out which index to use.
-                let index_to_use = self
-                    .expand_array_index(index.as_str(), is_set_assoc_array, context)
-                    .await?;
-
-                // Index into the array.
-                if let Some((_, var)) = self.shell.env().get(name)
-                    && let Ok(Some(value)) = var.value().get_at(index_to_use.as_str(), self.shell)
-                {
-                    Ok(Expansion::from(value.to_string()))
-                } else {
-                    self.undefined_expansion(parameter, allow_unset_vars)
+                if index.is_empty() {
+                    let written = std::format!("{name}[]");
+                    return Err(error::ErrorKind::BadSubstitution(written).into());
+                }
+                let reference = self.expand_reference(name, index, context).await?;
+                let key = reference.resolve_or_report(self.shell, self.params).await?;
+                let var = self.shell.env_var(name);
+                let value = key
+                    .zip(var)
+                    .and_then(|(key, var)| var.value().get_at(&key, self.shell));
+                match value {
+                    Some(value) => Ok(Expansion::from(value.into_owned())),
+                    None => self.undefined_expansion(parameter, allow_unset_vars),
                 }
             }
             brush_parser::word::Parameter::NamedWithAllIndices { name, concatenate } => {
@@ -2280,21 +2410,6 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 }
             }
         }
-    }
-
-    async fn expand_array_index(
-        &mut self,
-        index: &str,
-        for_set_associative_array: bool,
-        context: WordContext,
-    ) -> Result<String, error::Error> {
-        let index_to_use = if for_set_associative_array {
-            self.expand_own_word_to_str(index, context).await?
-        } else {
-            self.eval_arithmetic(index).await?.to_string()
-        };
-
-        Ok(index_to_use)
     }
 
     fn expand_special_parameter(

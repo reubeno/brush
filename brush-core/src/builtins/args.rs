@@ -11,7 +11,7 @@
 //!
 //! `brush-core` does not depend on any parsing engine; see [`ParseArgs`].
 
-use crate::builtins::{ContentOptions, ContentType, DeclarationRole};
+use crate::builtins::{ContentOptions, ContentType, OperandRole};
 use crate::{CommandArg, error};
 
 /// One invocation of a builtin, as handed to its parser.
@@ -46,9 +46,7 @@ impl<'a> Invocation<'a> {
         self.name
     }
 
-    /// Returns the arguments following the name, as expanded. Each is a
-    /// [`CommandArg::String`] unless the builtin's [`DeclarationRole`] asks for
-    /// another form.
+    /// Returns the arguments following the name, as expanded.
     pub fn args(&self) -> &[CommandArg] {
         &self.args
     }
@@ -148,8 +146,8 @@ impl UsageError {
 /// assert_eq!(err.to_string(), "shift: too many arguments");
 /// ```
 pub trait ParseArgs: Sized + Send {
-    /// The builtin's role in declarations; see [`DeclarationRole`].
-    const DECLARATION_ROLE: DeclarationRole = DeclarationRole::None;
+    /// What the builtin's operands are to the shell.
+    const OPERAND_ROLE: OperandRole = OperandRole::Plain;
 
     /// Returns the builtin's help content of the given type, as invoked under
     /// `name`.
@@ -184,16 +182,7 @@ pub trait ParseArgs: Sized + Send {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brush_parser::ast;
-
-    fn assignment(text_name: &str, value: &str) -> CommandArg {
-        CommandArg::Assignment(ast::Assignment {
-            name: ast::AssignmentName::VariableName(text_name.to_owned()),
-            value: ast::AssignmentValue::Scalar(ast::Word::new(value)),
-            append: false,
-            loc: crate::SourceSpan::default(),
-        })
-    }
+    use crate::commands::WrittenAs;
 
     #[test]
     fn an_invocation_takes_words_or_arguments() {
@@ -210,8 +199,8 @@ mod tests {
     #[test]
     fn an_invocation_may_have_no_arguments() {
         let invocation = Invocation::new("cmd", Vec::<String>::new());
-        assert!(invocation.args().is_empty());
-        assert!(invocation.into_args().is_empty());
+        assert_eq!(invocation.args(), []);
+        assert_eq!(invocation.into_args(), []);
     }
 
     #[test]
@@ -224,11 +213,24 @@ mod tests {
 
     #[test]
     fn an_invocation_keeps_its_arguments_order_and_kind() {
-        let invocation = Invocation::new("cmd", ["-a".into(), assignment("x", "1 2"), "y".into()]);
+        let invocation = Invocation::new(
+            "cmd",
+            [
+                "-a".into(),
+                CommandArg::new("x=1 2", WrittenAs::Assignment),
+                "y".into(),
+            ],
+        );
         let args = invocation.clone().into_args();
-        assert!(matches!(&args[0], CommandArg::String(s) if s == "-a"));
-        assert!(matches!(&args[1], CommandArg::Assignment(a) if a.to_string() == "x=1 2"));
-        assert!(matches!(&args[2], CommandArg::String(s) if s == "y"));
+        let described: Vec<_> = args.iter().map(|a| (a.text(), a.written())).collect();
+        assert_eq!(
+            described,
+            [
+                ("-a", WrittenAs::Text),
+                ("x=1 2", WrittenAs::Assignment),
+                ("y", WrittenAs::Text)
+            ]
+        );
         assert_eq!(
             invocation.args().len(),
             3,

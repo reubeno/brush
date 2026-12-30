@@ -106,105 +106,88 @@ impl<SE: ShellExtensions> ExecutionContext<'_, SE> {
     }
 }
 
-/// An argument to a command.
-#[derive(Clone, Debug)]
-pub enum CommandArg {
-    /// A simple string argument.
-    String(String),
-    /// An assignment/declaration; typically treated as a string, but will
-    /// be specially handled by a limited set of built-in commands.
-    Assignment(ast::Assignment),
-    /// An operand that was written as an element of an array, such as `a[$i]`,
-    /// and its subscript has already been expanded. In text that only looks like
-    /// that (from `"a[$i]"` or `$v`), it may still have to be. Only a builtin
-    /// with [`DeclarationRole::Elements`](builtins::DeclarationRole::Elements)
-    /// gets these.
-    Element {
-        /// The name of the array.
-        name: String,
-        /// The subscript, expanded but not evaluated.
-        subscript: String,
-    },
+/// An argument to a command: text that has been expanded.
+///
+/// A builtin that takes the name of a variable reads it from the text, with
+/// [`Reference::read`](crate::references::Reference::read).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandArg {
+    text: String,
+    written: WrittenAs,
+}
+
+/// What an argument's word looked like in the script. The text doesn't tell: `a[1]` can also come from
+/// `"a[1]"` or `$v`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WrittenAs {
+    /// A word like any other.
+    #[default]
+    Text,
+    /// An element of an array, such as `a[$i]`, neither quoted as a whole nor split into fields.
+    ///
+    /// Only the arguments of a builtin with
+    /// [`OperandRole::References`](crate::builtins::OperandRole::References) are marked so.
+    Reference,
+    /// An assignment, such as `a=$v` or `a[$i]=$v`.
+    Assignment,
+}
+
+impl CommandArg {
+    /// Returns an argument.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Its text.
+    /// * `written` - What its word looked like.
+    pub fn new(text: impl Into<String>, written: WrittenAs) -> Self {
+        let text = text.into();
+        Self { text, written }
+    }
+
+    /// Returns the argument's text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns what the argument's word looked like in the script.
+    pub const fn written(&self) -> WrittenAs {
+        self.written
+    }
+
+    /// Returns the argument as it's shown in the trace of its command: quoted as a whole if needed.
+    pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
+        escape::quote_if_needed(&self.text, escape::QuoteMode::SingleQuote)
+    }
 }
 
 impl Display for CommandArg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::String(s) => f.write_str(s),
-            Self::Assignment(a) => write!(f, "{a}"),
-            Self::Element { name, subscript } => write!(f, "{name}[{subscript}]"),
-        }
+        f.write_str(&self.text)
     }
 }
 
 impl From<String> for CommandArg {
-    fn from(s: String) -> Self {
-        Self::String(s)
+    fn from(text: String) -> Self {
+        Self::new(text, WrittenAs::Text)
     }
 }
 
 impl From<&String> for CommandArg {
-    fn from(value: &String) -> Self {
-        Self::String(value.clone())
+    fn from(text: &String) -> Self {
+        text.as_str().into()
     }
 }
 
 impl From<&str> for CommandArg {
-    fn from(value: &str) -> Self {
-        Self::String(value.to_owned())
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
     }
 }
 
 impl From<CommandArg> for String {
-    /// Converts the argument to a string; an assignment renders as it was
-    /// written. Like [`ToString::to_string`], but takes ownership instead of
-    /// copying.
-    fn from(value: CommandArg) -> Self {
-        match value {
-            CommandArg::String(s) => s,
-            CommandArg::Assignment(_) | CommandArg::Element { .. } => value.to_string(),
-        }
-    }
-}
-
-impl CommandArg {
-    /// Returns the argument as it's shown in the trace of its command: quoted as a whole if needed.
-    /// Of a list, that's only the name; see [`Self::list_for_tracing`].
-    pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
-        let word: Cow<'_, str> = match self {
-            Self::String(s) => s.into(),
-            Self::Element { .. } => self.to_string().into(),
-            Self::Assignment(assignment) => match &assignment.value {
-                ast::AssignmentValue::Scalar(_) => assignment.to_string().into(),
-                ast::AssignmentValue::Array(_) => return assignment.name.to_string().into(),
-            },
-        };
-        match escape::quote_if_needed(&word, escape::QuoteMode::SingleQuote) {
-            Cow::Owned(quoted) => quoted.into(),
-            Cow::Borrowed(_) => word,
-        }
-    }
-
-    /// If the argument assigns a list, returns that assignment as it's traced, before the command.
-    pub(crate) fn list_for_tracing(&self) -> Option<String> {
-        let Self::Assignment(assignment) = self else {
-            return None;
-        };
-        let ast::AssignmentValue::Array(elements) = &assignment.value else {
-            return None;
-        };
-        let quote =
-            |word: &ast::Word| escape::force_quote(&word.value, escape::QuoteMode::SingleQuote);
-        let elements: Vec<_> = elements
-            .iter()
-            .map(|(subscript, value)| match subscript {
-                Some(subscript) => std::format!("[{}]={}", quote(subscript), quote(value)),
-                None => quote(value),
-            })
-            .collect();
-        let op = if assignment.append { "+=" } else { "=" };
-        let elements = elements.join(" ");
-        Some(std::format!("{}{op}({elements})", assignment.name))
+    fn from(arg: CommandArg) -> Self {
+        arg.text
     }
 }
 
@@ -708,17 +691,7 @@ pub(crate) fn execute_external_command(
     argv0_override: Option<&str>,
     args: &[CommandArg],
 ) -> Result<ExecutionSpawnResult, error::Error> {
-    // Filter out the args; we only want strings.
-    let cmd_args = args
-        .iter()
-        .filter_map(|e| {
-            if let CommandArg::String(s) = e {
-                Some(s)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
+    let cmd_args: Vec<_> = args.iter().map(CommandArg::text).collect();
 
     // Before we lose ownership of the open files, figure out if stdin will be a terminal.
     let child_stdin_is_terminal = context
@@ -999,48 +972,5 @@ fn try_unwrap_bare_input_redir_program(program: &ast::Program) -> Option<&ast::I
             ast::IoFileRedirectTarget::Filename(..),
         ) if fd.is_none_or(|fd| fd == openfiles::OpenFiles::STDIN_FD) => Some(redir),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assignment(name: ast::AssignmentName, value: &str, append: bool) -> CommandArg {
-        CommandArg::Assignment(ast::Assignment {
-            name,
-            value: ast::AssignmentValue::Scalar(ast::Word::new(value)),
-            append,
-            loc: crate::SourceSpan::default(),
-        })
-    }
-
-    #[test]
-    fn a_word_converts_to_itself() {
-        assert_eq!(String::from(CommandArg::from("a b")), "a b");
-        assert_eq!(String::from(CommandArg::from(&String::from("x"))), "x");
-        assert_eq!(String::from(CommandArg::from(String::new())), "");
-    }
-
-    #[test]
-    fn an_assignment_converts_to_its_text() {
-        let name = || ast::AssignmentName::VariableName("x".to_owned());
-        assert_eq!(String::from(assignment(name(), "1 2", false)), "x=1 2");
-        assert_eq!(String::from(assignment(name(), "1", true)), "x+=1");
-        assert_eq!(String::from(assignment(name(), "", false)), "x=");
-
-        let element = ast::AssignmentName::ArrayElementName("a".to_owned(), "1".to_owned());
-        assert_eq!(String::from(assignment(element, "v", false)), "a[1]=v");
-    }
-
-    #[test]
-    fn conversion_matches_display() {
-        let args = [
-            CommandArg::from("w"),
-            assignment(ast::AssignmentName::VariableName("x".to_owned()), "1", true),
-        ];
-        for arg in args {
-            assert_eq!(arg.to_string(), String::from(arg));
-        }
     }
 }

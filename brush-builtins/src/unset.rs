@@ -2,9 +2,11 @@ use std::io::Write;
 
 use brush_core::{
     CommandArg, Error, ErrorKind, ExecutionContext, ExecutionExitCode, ExecutionResult,
-    ShellExtensions, builtins, variables::ArrayKind,
+    ShellExtensions, builtins,
+    env::AssignmentOptions,
+    references::{Reference, ReferenceSyntax},
+    variables::{ArrayLiteral, ShellValue, ShellValueLiteral},
 };
-use brush_parser::word::{self, Parameter};
 
 /// Unset a variable.
 #[derive(winnow_args::Args)]
@@ -45,7 +47,7 @@ impl UnsetNameInterpretation {
     }
 }
 
-brush_winnow_args_adapter::impl_parse_args!(UnsetCommand, operands = operands, role = Elements);
+brush_winnow_args_adapter::impl_parse_args!(UnsetCommand, operands = operands, role = References);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
     type Error = UnsetError;
@@ -142,59 +144,39 @@ async fn unset_variable(
     context: &mut ExecutionContext<'_, impl ShellExtensions>,
     operand: &CommandArg,
 ) -> Result<bool, UnsetError> {
-    let invalid_name = || UnsetError::InvalidName(operand.to_string());
-
-    // This subscript has been expanded, and it's known to be one.
-    if let CommandArg::Element { name, subscript } = operand {
-        if subscript.is_empty() {
-            return Err(invalid_name());
-        }
-        return Ok(context.shell.unset_env_element(name, subscript)?);
-    }
-
-    let options = context.shell.parser_options();
-    match word::parse_parameter(&operand.to_string(), &options) {
-        Ok(Parameter::Named(name)) => Ok(context.shell.env_mut().unset(&name)?.is_some()),
-        Ok(Parameter::NamedWithIndex { name, index }) if !index.is_empty() => {
-            let subscript = expand_subscript(context, &name, index).await?;
-            Ok(context.shell.unset_env_element(&name, &subscript)?)
-        }
-        // To `unset`, these are subscripts like any other.
-        Ok(Parameter::NamedWithAllIndices { name, concatenate }) => {
-            let subscript = if concatenate { "*" } else { "@" };
-            Ok(context.shell.unset_env_element(&name, subscript)?)
-        }
-        _ => Err(invalid_name()),
-    }
-}
-
-/// Expands the subscript in an operand that's only text, such as `'a[$i]'`. It has been expanded with
-/// the rest of the command, but as in bash, that happens again, except with `array_expand_once`.
-async fn expand_subscript(
-    context: &mut ExecutionContext<'_, impl ShellExtensions>,
-    name: &str,
-    subscript: String,
-) -> Result<String, Error> {
-    // If there's nothing to unset, nothing is expanded.
-    let kind = match context.shell.env_var(name) {
-        Some(var) if !var.is_readonly() => var.value().array_kind().unwrap_or(ArrayKind::Indexed),
-        _ => return Ok(subscript),
+    let ExecutionContext { shell, params, .. } = context;
+    let reference = Reference::read(shell, operand, ReferenceSyntax::Unset)
+        .map_err(|_| UnsetError::InvalidName(operand.to_string()))?;
+    let name = reference.name.as_str();
+    let Some(subscript) = &reference.subscript else {
+        return Ok(shell.env_mut().unset(name)?.is_some());
     };
-    if context.shell.options().array_expand_once {
-        return Ok(subscript);
-    }
 
-    let expanded = context
-        .shell
-        .expand_subscript(&context.params, &subscript, kind)
-        .await?;
-    match (kind, expanded.as_str()) {
-        // In arithmetic, nothing is 0.
-        (ArrayKind::Indexed, "") => Ok("0".to_owned()),
-        // Only the subscript as it was given can stand for all elements.
-        (ArrayKind::Associative, "") | (ArrayKind::Indexed, "*" | "@") => {
-            Err(ErrorKind::BadArraySubscript(format!("{name}[{subscript}]")).into())
-        }
-        _ => Ok(expanded),
+    // If there's nothing that can be unset, nothing in the subscript is evaluated.
+    let Some(var) = shell.env_var(name) else {
+        return Ok(false);
+    };
+    if var.is_readonly() {
+        return Err(Error::from(ErrorKind::ReadonlyVariable)
+            .for_variable(name)
+            .into());
+    }
+    if subscript.is_all() && !var.value().is_associative_array() {
+        // All elements of an indexed array: it's empty then.
+        return match var.value() {
+            ShellValue::Dynamic { .. } | ShellValue::Unset(_) => Ok(false),
+            ShellValue::String(_) => {
+                Err(Error::from(ErrorKind::NotArray).for_variable(name).into())
+            }
+            ShellValue::IndexedArray(_) | ShellValue::AssociativeArray(_) => {
+                let nothing = ShellValueLiteral::Array(ArrayLiteral::new(vec![]));
+                shell.assign_env_var(name, None, nothing, AssignmentOptions::default())?;
+                Ok(true)
+            }
+        };
+    }
+    match reference.resolve_existing(shell, params).await? {
+        Some(key) => Ok(shell.unset_env_element(name, &key)?),
+        None => Ok(false),
     }
 }

@@ -36,7 +36,11 @@ pub(crate) struct ExportCommand {
     declarations: Vec<CommandArg>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(ExportCommand, declarations = declarations);
+brush_winnow_args_adapter::impl_parse_args!(
+    ExportCommand,
+    declarations = declarations,
+    scope = Visible
+);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExportCommand {
     type Error = DeclareError;
@@ -48,10 +52,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExportCommand {
         let mut request = Request::new(DeclareVerb::Export);
         request.functions = self.names_are_functions;
         request.print = self.print;
-        request.changes.indexed_array = self.make_indexed_array.then_some(true);
-        request.changes.associative_array = self.make_associative_array.then_some(true);
+        request.declaration.changes.indexed_array = self.make_indexed_array.then_some(true);
+        request.declaration.changes.associative_array = self.make_associative_array.then_some(true);
         if self.unexport {
-            request.changes.exported = Some(false);
+            request.declaration.changes.exported = Some(false);
         }
         request.execute(&self.declarations, context).await
     }

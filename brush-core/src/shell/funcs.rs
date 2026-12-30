@@ -127,7 +127,7 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
 
         let command_args = args
             .into_iter()
-            .map(|s| commands::CommandArg::String(String::from(s.as_ref())))
+            .map(|s| commands::CommandArg::from(s.as_ref()))
             .collect::<Vec<_>>();
 
         let result =

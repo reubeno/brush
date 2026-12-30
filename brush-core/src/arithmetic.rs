@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 
-use crate::{ExecutionParameters, Shell, env, error, expansion, extensions, variables};
+use crate::variables::{self, Key, ShellValue, ShellValueUnsetType, ShellVariable};
+use crate::{ExecutionParameters, Shell, env, error, expansion, extensions};
 use brush_parser::ast;
 
 /// Maximum recursion depth for arithmetic variable dereference chains
@@ -276,17 +277,16 @@ fn deref_lvalue(
     let value_str: Cow<'_, str> = match lvalue {
         ast::ArithmeticTarget::Variable(name) => get_var_value(shell, name.as_str())?,
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index_str = eval_expr_impl(index_expr, shell, depth)?.to_string();
-
-            shell
-                .env()
-                .get(name)
-                .map_or_else(
-                    || Ok(None),
-                    |(_, v)| v.value().get_at(index_str.as_str(), shell),
-                )
-                .map_err(|_err| EvalError::FailedToAccessArray)?
-                .unwrap_or(Cow::Borrowed(""))
+            let index = eval_expr_impl(index_expr, shell, depth)?;
+            match shell.env_var(name).map(ShellVariable::value) {
+                Some(value) => {
+                    let key = value
+                        .key_at(index, shell)
+                        .ok_or(EvalError::FailedToAccessArray)?;
+                    value.get_at(&key, shell).unwrap_or(Cow::Borrowed(""))
+                }
+                None => Cow::Borrowed(""),
+            }
         }
     };
 
@@ -442,26 +442,28 @@ fn assign(
     value: i64,
     depth: u32,
 ) -> Result<i64, EvalError> {
-    let (name, subscript) = match lvalue {
+    let (name, key) = match lvalue {
         ast::ArithmeticTarget::Variable(name) => {
             // An indexed array's name stands for its first element. As in bash, an associative
             // array's doesn't.
             let is_indexed_array = shell
                 .env_var(name)
                 .is_some_and(|var| var.value().is_indexed_array());
-            (name, is_indexed_array.then(|| "0".to_owned()))
+            (name, is_indexed_array.then_some(Key::Index(0)))
         }
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            // It's evaluated here, to count towards the depth; a number is then its own value.
             let index = eval_expr_impl(index_expr, shell, depth)?;
-            (name, Some(index.to_string()))
+            let unset = ShellValue::Unset(ShellValueUnsetType::Untyped);
+            let value = shell.env_var(name).map_or(&unset, ShellVariable::value);
+            let key = value.key_at(index, shell);
+            (name, Some(key.ok_or(EvalError::FailedToAccessArray)?))
         }
     };
 
     shell
         .assign_env_var(
             name,
-            subscript.as_deref(),
+            key,
             variables::ShellValueLiteral::Scalar(value.to_string()),
             env::AssignmentOptions::default(),
         )

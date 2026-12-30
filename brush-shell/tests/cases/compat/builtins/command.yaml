@@ -412,7 +412,6 @@ cases:
       command -p -V cat; echo "rc=$?"
 
   - name: "command passes on declaration expansion in POSIX mode"
-    known_failure: true # TODO(command): in POSIX mode, command doesn't expand c=$x as the declaration utility after it would
     stdin: |
       set -o posix
       v="x y"

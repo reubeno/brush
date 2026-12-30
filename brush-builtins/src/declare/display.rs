@@ -119,7 +119,7 @@ impl Request {
     fn variable_filter(&self) -> VariableFilter<'_> {
         use ShellVariableUpdateTransform::{Capitalize, Lowercase, Uppercase};
 
-        let changes = &self.changes;
+        let changes = &self.declaration.changes;
         let array_kind = if changes.indexed_array == Some(true) {
             Some(ArrayKind::Indexed)
         } else if changes.associative_array == Some(true) {
@@ -180,7 +180,7 @@ impl Request {
         context: &ExecutionContext<'_, impl ShellExtensions>,
     ) -> Result<(), Error> {
         // Options for attributes that only variables have select no function.
-        let changes = &self.changes;
+        let changes = &self.declaration.changes;
         let for_variables = [
             changes.indexed_array,
             changes.associative_array,

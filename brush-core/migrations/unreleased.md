@@ -12,7 +12,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
 | [Failed assignments](#failed-assignments-in-arithmetic-say-why) | Consumers that match on arithmetic errors, or compare the text of errors |
 | [Functions](#functions-can-be-readonly) | Embedders that define or remove functions |
-| [Arguments](#arguments-can-be-elements-of-arrays) | Code that matches on `CommandArg` |
+| [Arguments](#arguments-are-text-that-knows-how-it-was-written) | Builtins that take `CommandArg`s, or have a `DECLARATION_ROLE` |
 
 ### Variables are assigned through the shell
 
@@ -45,12 +45,12 @@ After:
 
 ```rust
 use brush_core::env::AssignmentOptions;
-use brush_core::variables::ShellValueLiteral;
+use brush_core::variables::{Key, ShellValueLiteral};
 
 # fn assign(
 #     shell: &mut brush_core::Shell,
 #     text: String,
-#     index: i64,
+#     index: u64,
 #     value: String,
 # ) -> Result<(), brush_core::Error> {
 shell.assign_env_var(
@@ -61,7 +61,7 @@ shell.assign_env_var(
 )?;
 shell.assign_env_var(
     "a",
-    Some(&index.to_string()),
+    Some(Key::Index(index)),
     ShellValueLiteral::Scalar(value),
     AssignmentOptions::default(),
 )?;
@@ -223,13 +223,12 @@ to the functions without a check, so code that uses it has to look at
 
 To verify, mark a function readonly, and then define it again and remove it.
 
-### Arguments can be elements of arrays
+### Arguments are text that knows how it was written
 
-`brush_core::CommandArg` has a new variant, `Element`, for an operand that was written
-as an element of an array, such as `a[$i]`. Only a builtin whose `DECLARATION_ROLE` is
-the new `DeclarationRole::Elements` gets one, so what other builtins receive hasn't
-changed. Code that matches on `CommandArg` exhaustively needs another arm.
-[How builtins receive their operands](https://github.com/reubeno/brush/blob/main/docs/explanation/design/builtin-operands.md)
+`brush_core::CommandArg` is a struct now. `text()` is what it holds, and `written()` says
+whether its word looked like text, an assignment or a reference to an element of an array.
+`ParseArgs::DECLARATION_ROLE` is now `OPERAND_ROLE`, and `DeclarationRole` is `OperandRole`.
+[How operands name variables](https://github.com/reubeno/brush/blob/main/docs/explanation/design/operand-references.md)
 explains the design.
 
 Before:
@@ -241,18 +240,18 @@ match arg {
 }
 ```
 
-After, if the difference doesn't matter:
+After:
 
 ```rust
 use brush_core::CommandArg;
 
-# fn text(arg: CommandArg) -> String {
-match arg {
-    CommandArg::Assignment(assignment) => assignment.to_string(),
-    CommandArg::String(_) | CommandArg::Element { .. } => arg.into(),
-}
+# fn text(arg: &CommandArg) -> &str {
+arg.text()
 # }
 ```
 
-To verify, build the crate. For a builtin that takes the new role, run it with `a[1]` and
-with `"a[1]"` as an operand.
+A builtin with the role `OperandRole::Declarations` doesn't get lists any more: the shell
+assigns the one in `x=(a b)` before the builtin runs, and passes `x`.
+
+To verify, build the crate, and run a builtin that takes declarations with `x=1` and with
+`x=(a b)`.

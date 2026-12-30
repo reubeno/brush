@@ -8,9 +8,11 @@ use std::io::{Read, Seek, Write};
 
 use anyhow::{Context as _, Result};
 use brush_core::builtins::{
-    Builtin, ContentOptions, ContentType, DeclarationRole, Invocation, ParseArgs, Registration,
+    Builtin, ContentOptions, ContentType, Invocation, OperandRole, ParseArgs, Registration,
     UsageError,
 };
+use brush_core::commands::WrittenAs;
+use brush_core::declarations::DeclarationScope;
 use brush_core::openfiles::OpenFiles;
 use brush_core::{CommandArg, ExecutionContext, ExecutionResult, ShellExtensions};
 
@@ -18,10 +20,10 @@ use brush_core::{CommandArg, ExecutionContext, ExecutionResult, ShellExtensions}
 fn describe(args: &[CommandArg]) -> String {
     let args: Vec<_> = args
         .iter()
-        .map(|arg| match arg {
-            CommandArg::String(s) => s.clone(),
-            CommandArg::Assignment(a) => format!("{a} (assignment)"),
-            CommandArg::Element { .. } => format!("{arg} (element)"),
+        .map(|arg| match arg.written() {
+            WrittenAs::Text => arg.text().to_owned(),
+            WrittenAs::Assignment => format!("{} (assignment)", arg.text()),
+            _ => format!("{} (reference)", arg.text()),
         })
         .collect();
     format!("[{}]", args.join(", "))
@@ -29,19 +31,19 @@ fn describe(args: &[CommandArg]) -> String {
 
 /// Writes how it was invoked: the name its parser saw, the context's command
 /// name, and its arguments. A declaration utility when `DECLARATION`, and else
-/// one that takes elements when `ELEMENTS`.
-struct Show<const DECLARATION: bool, const ELEMENTS: bool = false> {
+/// one that takes references when `REFERENCES`.
+struct Show<const DECLARATION: bool, const REFERENCES: bool = false> {
     name: String,
     args: Vec<CommandArg>,
 }
 
-impl<const DECLARATION: bool, const ELEMENTS: bool> ParseArgs for Show<DECLARATION, ELEMENTS> {
-    const DECLARATION_ROLE: DeclarationRole = if DECLARATION {
-        DeclarationRole::Utility
-    } else if ELEMENTS {
-        DeclarationRole::Elements
+impl<const DECLARATION: bool, const REFERENCES: bool> ParseArgs for Show<DECLARATION, REFERENCES> {
+    const OPERAND_ROLE: OperandRole = if DECLARATION {
+        OperandRole::Declarations(DeclarationScope::Local)
+    } else if REFERENCES {
+        OperandRole::References
     } else {
-        DeclarationRole::None
+        OperandRole::Plain
     };
 
     fn content(
@@ -63,8 +65,8 @@ impl<const DECLARATION: bool, const ELEMENTS: bool> ParseArgs for Show<DECLARATI
     }
 }
 
-impl<SE: ShellExtensions, const DECLARATION: bool, const ELEMENTS: bool> Builtin<SE>
-    for Show<DECLARATION, ELEMENTS>
+impl<SE: ShellExtensions, const DECLARATION: bool, const REFERENCES: bool> Builtin<SE>
+    for Show<DECLARATION, REFERENCES>
 {
     type Error = brush_core::Error;
 
@@ -159,7 +161,7 @@ async fn new_shell() -> Result<brush_core::Shell> {
         .builtin("show", Registration::of::<Show<false>>())
         .builtin("also", Registration::of::<Show<false>>())
         .builtin("decl", Registration::of::<Show<true>>())
-        .builtin("elem", Registration::of::<Show<false, true>>())
+        .builtin("refer", Registration::of::<Show<false, true>>())
         .builtin("picky", Registration::of::<Picky>())
         .builtin("fussy", Registration::of::<Picky>())
         .build()
@@ -239,33 +241,51 @@ async fn a_declaration_utility_receives_its_assignments_unsplit() -> Result<()> 
 }
 
 #[tokio::test]
-async fn an_element_is_told_from_text_that_looks_like_one() -> Result<()> {
+async fn a_list_is_assigned_before_the_builtin_runs() -> Result<()> {
     let mut shell = new_shell().await?;
-    run(&mut shell, "i='1 2' v='a[1]' c=elem").await?;
+    assert_eq!(
+        run(&mut shell, "decl -i x=(1+1 5) y=$x z+=(3)").await?,
+        success("decl (decl) [-i, x, y=2 (assignment), z]\n")
+    );
+    assert_eq!(
+        run(
+            &mut shell,
+            "decl2() { decl x=(a) \"$@\"; }; decl2 -g; show ${x[@]}"
+        )
+        .await?,
+        success("decl (decl) [x, -g]\nshow (show) [2, 5]\n")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reference_is_told_from_text_that_looks_like_one() -> Result<()> {
+    let mut shell = new_shell().await?;
+    run(&mut shell, "i='1 2' v='a[1]' c=refer").await?;
     for (command, args) in [
-        ("elem a[1]", "a[1] (element)"),
+        ("refer a[1]", "a[1] (reference)"),
         (
-            r#"elem a["$i"] a['$i]']"#,
-            "a[1 2] (element), a[$i]] (element)",
+            r#"refer a["$i"] a['$i]']"#,
+            "a[1 2] (reference), a[$i]] (reference)",
         ),
-        ("elem a[$i]", "a[1, 2]"),
-        (r#"elem "a[1]" "a"[1] a\[1] $v"#, "a[1], a[1], a[1], a[1]"),
+        ("refer a[$i]", "a[1, 2]"),
+        (r#"refer "a[1]" "a"[1] a\[1] $v"#, "a[1], a[1], a[1], a[1]"),
         (
-            "elem a[1]b a[1][2] [1] 1[2] a[1",
+            "refer a[1]b a[1][2] [1] 1[2] a[1",
             "a[1]b, a[1][2], [1], 1[2], a[1",
         ),
-        ("elem x=1 a[1]=2", "x=1, a[1]=2"),
+        ("refer x=1 a[1]=2", "x=1 (assignment), a[1]=2 (assignment)"),
         // The builtin has to be named plainly.
         ("$c a[1]", "a[1]"),
-        (r#""elem" a[1]"#, "a[1]"),
-        // Others don't ask for elements.
+        (r#""refer" a[1]"#, "a[1]"),
+        // Others don't ask for references.
         ("show a[1]", "a[1]"),
         ("decl a[1] a[1]=x", "a[1], a[1]=x (assignment)"),
     ] {
         let name = ["show", "decl"]
             .into_iter()
             .find(|name| command.starts_with(name))
-            .unwrap_or("elem");
+            .unwrap_or("refer");
         assert_eq!(
             run(&mut shell, command).await?,
             success(&format!("{name} ({name}) [{args}]\n")),
@@ -448,7 +468,7 @@ const SPECIAL_SHOW: Registration<brush_core::extensions::DefaultShellExtensions>
 #[test]
 fn a_registration_can_be_made_at_compile_time() {
     assert!(SPECIAL_SHOW.is_special());
-    assert_eq!(SPECIAL_SHOW.declaration_role(), DeclarationRole::None);
+    assert_eq!(SPECIAL_SHOW.operand_role(), OperandRole::Plain);
 }
 
 #[test]
@@ -458,18 +478,24 @@ fn a_registration_records_what_it_was_given() {
     let plain = Registration::<SE>::of::<Show<false>>();
     assert!(plain.is_enabled());
     assert!(!plain.is_special());
-    assert_eq!(plain.declaration_role(), DeclarationRole::None);
+    assert_eq!(plain.operand_role(), OperandRole::Plain);
 
     // A builtin that doesn't say is not a declaration utility.
     let picky = Registration::<SE>::of::<Picky>();
-    assert_eq!(picky.declaration_role(), DeclarationRole::None);
+    assert_eq!(picky.operand_role(), OperandRole::Plain);
 
     let declaration = Registration::<SE>::of::<Show<true>>();
-    assert_eq!(declaration.declaration_role(), DeclarationRole::Utility);
+    assert_eq!(
+        declaration.operand_role(),
+        OperandRole::Declarations(DeclarationScope::Local)
+    );
 
     let mut special = Registration::<SE>::of::<Show<true>>().special();
     assert!(special.is_special() && special.is_enabled());
-    assert_eq!(special.declaration_role(), DeclarationRole::Utility);
+    assert_eq!(
+        special.operand_role(),
+        OperandRole::Declarations(DeclarationScope::Local)
+    );
 
     special.set_enabled(false);
     let copy = special.clone();

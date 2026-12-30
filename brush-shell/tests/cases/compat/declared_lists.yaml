@@ -1,0 +1,91 @@
+name: "Lists in declarations"
+cases:
+  - name: "A list is assigned before the words after it are expanded"
+    stdin: |
+      declare a=(1 2) b=${a[1]} c=("${a[@]}" 3); declare -p a b c
+      f() { local a=(4 5) "b=${a[1]}"; declare -p a b; }; f; declare -p a
+
+  - name: "A list is assigned even if the command is refused"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -Z a=(1); echo "$?"; declare -p a
+      local b=(2); echo "$?"; declare -p b
+      declare -p c=(3); echo "$?"; declare -p c
+
+  - name: "An option for the kind of array counts wherever it is before the list"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare x -A m=([k]=v); declare -p m
+      declare -- -A n=([1+1]=v); declare -p n
+      declare a=(1+1) -i b=(1+1); declare -p a b
+      o=-A; declare $o p; declare "-A" q=([1+1]=v); declare -p q
+
+  - name: "The variables for a command aren't set for its lists"
+    stdin: |
+      x=1
+      x=2 declare a=($x); declare -p a
+
+  - name: "set -x traces a list as a step of its own"
+    stdin: |
+      set -x
+      declare a=(1 "x y" [5]=z) b=2
+      declare -A m+=(['a b']+=3)
+
+  - name: "A list expands in the context of the command before"
+    stdin: |
+      (exit 3); declare a=($?); declare -p a
+      true | false; declare b=("${PIPESTATUS[@]}"); declare -p b
+      echo last >/dev/null; declare c=($_); declare -p c
+
+  - name: "A list that fails runs no ERR trap for the builtin and leaves the lists before it"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      declare a=(1) r=(2) c=(3); echo "not reached"
+      echo "$?"; declare -p a r; declare -p c
+
+  - name: "A list for a local variable that can't be had doesn't end the function"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      f() { local r=(2) a=(3); echo "$?"; declare -p a; }; f
+      g() { declare -A m=([k]=v); declare -a m=(1); echo "$?"; declare -p m; }; g
+
+  - name: "A key with a closing bracket in a list"
+    stdin: |
+      k='1]=y [2'
+      a=([$k]=x); declare -p a
+      declare b=([$k]=x); declare -p b
+      declare -A m=([$k]=x); echo "${!m[@]}"
+
+  - name: "The subscript of an element in a list is expanded again for an indexed array"
+    stdin: |
+      i=3 k='$i+1'
+      a=(['$i']=x [$k]=y); a+=([\$i]+=z); declare -p a
+      declare b=([$k]=x); declare -p b
+
+  - name: "The subscript of an element in a list isn't expanded again with assoc_expand_once"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      shopt -s assoc_expand_once
+      i=3 k='$i+1'
+      a=([$k]=y); echo "not reached"
+      echo "$?"
+      declare b=([$k]=x); echo "not reached"
+      echo "$?"
+      f() { local c=([$k]=x); declare -p c; }; f
+
+  - name: "The value of an element in a list of integers is evaluated when it's assigned"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -ai a=(1 2)
+      a=(5 a[0]+1 a[1]*2); declare -p a
+      a=(7 1/0 8); echo "not reached"
+      declare -p a
+
+  - name: "A tilde in the value of a declaration that's quoted in part"
+    env:
+      HOME: "/home/me"
+    stdin: |
+      \declare m=a:~; echo "$m"
+      echo x=~ x=a:~/b x+=~ a[1]=~ 1x=~ -x=~

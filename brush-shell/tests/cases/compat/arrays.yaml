@@ -526,6 +526,137 @@ cases:
       try 'm=(["["]=1)'
       try 'm=(x[ "[")'
 
+  - name: "Compound assignment to an associative array with an element that lacks a subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m=([k]); echo "not reached"
+      echo "$?"
+      m+=([a]b]=2 [c]=3); echo "not reached"
+      echo "$?"
+      m=([k]=1 v [c]=3); echo "not reached"
+      echo "$?"
+      # A quoted bracket starts a key in a list of keys and values.
+      m=("[k]" v); echo "$?"; declare -p m
+
+  - name: "Declaring an associative array with a later element that lacks a subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m=([a]=1 [k] [z]=2)
+      echo "$?"
+
+  - name: "Declaring an associative array whose first element lacks a subscript"
+    stdin: |
+      # Unlike in a plain assignment, that's a list of keys and values.
+      declare -A m=([k] v)
+      echo "$?"; declare -p m
+
+  - name: "Associative array from a list of keys and values that holds a subscript"
+    stdin: |
+      # The first element says which of the two forms it is.
+      declare -A m
+      m=(b [a]=1); declare -p m
+      m=([a]=1 [b]=2); echo "${m[a]} ${m[b]}"
+
+  - name: "Compound assignment with an empty subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m=([a]=1 []=2 [b]=3); echo "not reached"
+      echo "$?"
+      declare -A n=([a]=1 [""]=2)
+      echo "$?"
+      # An indexed array that's new, one that exists, and one that's appended to.
+      a=(4 []=5 6); echo "not reached"
+      echo "$?"
+      b=(1 2)
+      b=(4 [""]=5 6); echo "not reached"
+      echo "$?"
+      b+=(3 [$unset]=4 5); echo "not reached"
+      echo "$?"
+
+  - name: "A list with an empty subscript as a variable for one command"
+    stdin: |
+      # It isn't assigned to an array, so nothing in it is an error, and the command runs.
+      declare -A m
+      f() { echo "f ran"; }
+      a=([]=1 b) f; echo "$?"
+      k=']=1'; a=([$k]=2) f; echo "$?"
+      a=(1) a+=([]=2) f; echo "$?"
+      m=([]=1) f; echo "$?"; declare -p m
+      a=([]=1) export e=2; echo "$? $e"
+
+  - name: "Compound assignment of a list that starts with an unkeyed bracket clears an associative array"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m=([old]=0)
+      m=([k])
+      declare -p m; m=([old]=0)
+      m+=([k])
+      declare -p m
+
+  - name: "A compound assignment with a bad subscript leaves the elements before it"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # The old ones are gone, unless it appends.
+      declare -A m=([old]=0)
+      m=([a]=1 []=2 [b]=3)
+      declare -p m; m=([a]=1)
+      m+=([a]=2 v [b]=3)
+      declare -p m
+      a=(old)
+      a=([0]=new []=2 [2]=tail)
+      declare -p a
+      a+=(x []=2 y)
+      declare -p a
+      # New variables.
+      b=(new []=2 y)
+      declare -p b
+      declare -A n=([a]=1 []=2 [b]=3)
+      declare -p n
+
+  - name: "Declaring an array element with an empty subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare a[]=x; echo "$?"; declare -p a
+      declare -A m[]=x; echo "$?"; declare -p m
+      # Arrays that exist, and a scalar.
+      a=(1 2); declare a[]=x; echo "$?"; declare -p a
+      m=([k]=v); declare m[]+=x; echo "$?"; declare -p m
+      s=x; declare s[]=y; echo "$?"; declare -p s
+      declare -A u; declare u[]=x; echo "$?"; declare -p u
+      f() { local l[]=x; echo "$?"; declare -p l; }; f
+      # It's refused if it's empty as written or once expanded, but blanks are arithmetic.
+      e=; declare b[$e]=x; echo "$?"; declare -p b
+      declare b[" "]=x; echo "$?"; declare -p b
+
+  - name: "Declaring an element of a dynamic variable that isn't readonly"
+    stdin: |
+      declare DIRSTACK[0]=x && echo ok
+
+  - name: "Elements taken as text are converted as a whole"
+    stdin: |
+      declare -Au m
+      m=(k [x]=v); declare -p m
+      declare -Au n=(k [x]=v); declare -p n
+      declare -au a
+      a=(["x]"]=v q); declare -p a
+      declare -l b
+      b=(["X]"]=V q); declare -p b
+      # A key isn't text.
+      m=([x]=v); declare -p m
+
+  - name: "Compound assignment to an indexed array with a bracket in an element's subscript"
+    stdin: |
+      a=(q ["x]"]=v ['y[']=w)
+      declare -p a
+      k='2]=5'
+      a=(q [$k]=v z)
+      declare -p a
+      k='x]'
+      declare -a b=(q [$k]="v  w")
+      declare -p b
+
   - name: "A key with a blank or a bracket in a list that's given as text"
     stdin: |
       for k in 'a b' 'a $(echo c)' 'a[$(echo c)]'; do
@@ -533,7 +664,7 @@ cases:
       done
 
   - name: "Compound assignment appends to an element with [key]+="
-    known_failure: true # TODO(parser): an element's += isn't parsed, so the word is taken as a value
+    known_failure: true # TODO(parser): an element's += isn't parsed: the word is taken as a value or, for an associative array, as an error that ends the script
     stdin: |
       a=(x y)
       a+=([0]+=z)
@@ -712,13 +843,11 @@ cases:
       m=(); m["~"]=z; declare -p m
 
   - name: "A tilde in the subscript of a declared element isn't expanded for an indexed array"
-    known_failure: true # TODO(arrays): the subscript is expanded before the kind of the array is known
     ignore_stderr: true
     stdin: |
       a=(p q); declare a[~0]=x; declare -p a
 
   - name: "A tilde in a subscript of a declared list isn't expanded for an indexed array"
-    known_failure: true # TODO(arrays): the list is expanded before the kind of the array is known
     ignore_stderr: true
     stdin: |
       declare a=(p [~0]=x); declare -p a
@@ -733,7 +862,6 @@ cases:
       b=(); b[b[-1]]=1; declare -p b
 
   - name: "A declaration evaluates subscripts before it assigns any variable"
-    known_failure: true # TODO(arrays): the builtin evaluates them when it gets to the array
     stdin: |
       i=5
       f() { local i=7 a=([i]=x); declare -p a; }
@@ -782,6 +910,21 @@ cases:
       echo "$i"
       declare -p a
 
+  - name: "A declared element that can't be assigned leaves the variable an array"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      s=text; declare s[1/0]=x
+      declare -p s
+      declare -i i; i=5; declare i[1/0]=x
+      declare -p i
+      declare -A m; declare m[1/0]=x
+      declare -p m
+      declare -a unset; declare unset[1/0]=x
+      declare -p unset
+      f() { declare -g s2[1/0]=x; }
+      s2=text; f
+      declare -p s2
+
   - name: "An assignment to an element of a dynamic variable is ignored"
     ignore_stderr: true # error wording differs
     stdin: |
@@ -818,6 +961,24 @@ cases:
       declare -i n=(1 2); declare n[1]+=5; declare -p n
       declare -A m=([1+1]=x); declare m[1+1]+=y; declare -p m
       f() { local -I a[1]+=v; declare -p a; }; f
+
+  - name: "Case attributes convert the whole of an element that's appended to"
+    stdin: |
+      a=(AB); declare -l a[0]+=C; declare -p a
+      b=(ab); declare -u b[0]+=c; declare -p b
+      c=(aB); declare -c c[0]+=C; declare -p c
+      d=(AB CD); declare -l d; d[1]+=E; d+=F; declare -p d
+      declare -A m=([k]=AB); declare -l m[k]+=C; declare -p m
+      declare -A n=([k]=ab [0]=cd); declare -u n; n[k]+=c; n+=e; declare -p n | tr ' ' '\n' | sort
+
+  - name: "Compound assignment with an operator in an indexed array's subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=1
+      a=([(i+1)*2]=x [i | 4]=y)
+      declare -p a
+      b=([1 2]=x)
+      echo "$?"
 
   #
   # Ordering between value expansion and subscript evaluation. A shell expands an
@@ -909,7 +1070,6 @@ cases:
   # array is consulted.
   #
   - name: "An empty subscript is a bad substitution"
-    known_failure: true # TODO: the word parser accepts an empty subscript and treats it as element 0
     ignore_stderr: true
     stdin: |
       zz_a=(1 2 3)
@@ -1065,7 +1225,6 @@ cases:
       echo "${m[k]} ${#m[@]}"
 
   - name: "The integer attribute applies to lists and appended text"
-    known_failure: true # TODO(variables): they aren't evaluated
     stdin: |
       declare -ai a
       a=(1+1 2*3)

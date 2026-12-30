@@ -192,10 +192,8 @@ impl<R: std::io::BufRead> Parser<R> {
         Self::collect_tokens(Tokenizer::new(&mut self.reader, &options))
     }
 
-    /// Tokenizes the input as the value of a compound array assignment on its own.
-    fn tokenize_compound_assignment_value(
-        &mut self,
-    ) -> Result<Vec<Token>, crate::error::ParseError> {
+    /// Tokenizes the input as a list, the value of an array assignment, on its own.
+    fn tokenize_list(&mut self) -> Result<Vec<Token>, crate::error::ParseError> {
         let options = self.options.tokenizer_options();
         Self::collect_tokens(Tokenizer::for_compound_assignment_value(
             &mut self.reader,
@@ -251,22 +249,12 @@ pub fn parse_tokens(
     parse_result_to_error(parse_result, tokens)
 }
 
-/// Tokenizes and parses text as a compound assignment value, returning its element words. Returns
-/// `None` if the text is not a well-formed compound value.
-///
-/// # Arguments
-///
-/// * `input` - The text to parse.
-/// * `options` - The options to use when parsing.
-pub(crate) fn parse_compound_assignment_value(
-    input: &str,
-    options: &ParserOptions,
-) -> Option<Vec<String>> {
-    let mut parser = Parser::new(input.as_bytes(), options);
-    let tokens = parser.tokenize_compound_assignment_value().ok()?;
-    let tokens = Tokens { tokens: &tokens };
-    let elements = peg::token_parser::compound_assignment_value(&tokens, options).ok()?;
-    Some(elements.into_iter().cloned().collect())
+/// Parses text as a list, the value of an array assignment; see [`crate::word::parse_list`].
+pub(crate) fn parse_list(input: &str, options: &ParserOptions) -> Option<Vec<ast::Word>> {
+    let tokens = Parser::new(input.as_bytes(), options)
+        .tokenize_list()
+        .ok()?;
+    peg::token_parser::list(&Tokens { tokens: &tokens }, options).ok()
 }
 
 fn parse_result_to_error<R>(

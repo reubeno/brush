@@ -728,23 +728,47 @@ pub fn parse_scalar_assignment(
         .map_err(|err| error::WordParseError::Word(word.to_owned(), err.into()))
 }
 
-/// Parses text as a compound assignment value, returning its optionally-keyed element words.
-/// It's an error if the text is not a well-formed compound value.
+/// Parses text such as `(a "$b" [k]=c)`, the value of an array assignment, and returns the words
+/// in it as they're written. It's an error if the text is anything else.
 ///
-/// This exists so that text which only becomes recognizable as a compound value *after* expansion
-/// can be reinterpreted without reconstructing and re-parsing a whole assignment word.
+/// Which of these have a key isn't decided here; see [`ast::AssignmentValue::Array`].
 ///
 /// # Arguments
 ///
-/// * `value` - The candidate compound value text, including its enclosing parentheses.
+/// * `value` - The text, including its parentheses.
 /// * `options` - The parser options to use.
-pub fn parse_compound_assignment_value(
+pub fn parse_list(
     value: &str,
     options: &ParserOptions,
-) -> Result<Vec<(Option<ast::Word>, ast::Word)>, error::WordParseError> {
-    crate::parser::parse_compound_assignment_value(value, options)
-        .map(|elements| parse_array_elements(elements.iter(), options))
+) -> Result<Vec<ast::Word>, error::WordParseError> {
+    crate::parser::parse_list(value, options)
         .ok_or_else(|| error::WordParseError::CompoundAssignmentValue(value.to_owned()))
+}
+
+/// Splits text that starts with a subscript into what's between the brackets and what follows them.
+///
+/// The text is like the `[k]=v` in `a[k]=v` or `a=([k]=v)`. Returns `None` if it doesn't start with a
+/// bracket, or if that's never closed.
+///
+/// The subscript ends at the `]` that pairs with the opening `[`. Brackets don't count if they're
+/// quoted or in an expansion.
+///
+/// # Arguments
+///
+/// * `text` - The text.
+/// * `options` - The parser options to use.
+pub fn split_subscript<'a>(text: &'a str, options: &ParserOptions) -> Option<(&'a str, &'a str)> {
+    let text = text.strip_prefix('[')?;
+    // Most subscripts hold nothing that matters.
+    let end = text.find(['[', ']', '\\', '\'', '"', '$', '`'])?;
+    if let Some((subscript, rest)) = text.split_at_checked(end)
+        && let Some(rest) = rest.strip_prefix(']')
+    {
+        return Some((subscript, rest));
+    }
+    let subscript = tokenizer::subscript_body(text, &options.tokenizer_options()).ok()?;
+    let rest = text.strip_prefix(subscript)?.strip_prefix(']')?;
+    Some((subscript, rest))
 }
 
 /// Parses the part of an array assignment before its `(`, i.e. a name and equals sign (e.g., `a=`,
@@ -763,29 +787,6 @@ pub(crate) fn parse_array_assignment_name(
     word.ends_with('=')
         .then(|| expansion_parser::name_equals(word, options).ok())
         .flatten()
-}
-
-/// Parses an array assignment from a given word and its array elements.
-///
-/// # Arguments
-///
-/// * `word` - The assignment name and equals sign to parse.
-/// * `elements` - The array element words to parse.
-/// * `options` - The parser options to use.
-pub(crate) fn parse_array_assignment(
-    word: &str,
-    elements: &[&String],
-    options: &ParserOptions,
-) -> Result<ast::Assignment, &'static str> {
-    let (assignment_name, append) =
-        parse_array_assignment_name(word, options).ok_or("not array assignment word")?;
-
-    Ok(ast::Assignment {
-        name: assignment_name,
-        value: ast::AssignmentValue::Array(parse_array_elements(elements.iter().copied(), options)),
-        append,
-        loc: SourceSpan::default(),
-    })
 }
 
 /// Parses one bound of a numeric brace sequence, e.g. `-007`, or its increment.
@@ -821,57 +822,6 @@ fn zero_padded_width(start: &str, end: &str) -> Option<usize> {
     }
 
     (has_leading_zero(start) || has_leading_zero(end)).then(|| start.len().max(end.len()))
-}
-
-/// Parses literal array element text into optionally-keyed element words.
-///
-/// # Arguments
-///
-/// * `elements` - The array element texts to parse.
-/// * `options` - The parser options to use.
-fn parse_array_elements<'a>(
-    elements: impl IntoIterator<Item = &'a String>,
-    options: &ParserOptions,
-) -> Vec<(Option<ast::Word>, ast::Word)> {
-    elements
-        .into_iter()
-        .map(|element| {
-            let (key, value) = split_array_element(element, options);
-            (key.map(ast::Word::new), ast::Word::new(value))
-        })
-        .collect()
-}
-
-/// Splits the text of an element of a compound array assignment into its key, if it's of the
-/// form `[key]=value`, and its value. Both are slices of the given text.
-///
-/// As in bash, the key ends at the `]` that pairs with the opening `[`. If no `=` follows that
-/// `]`, then the whole element is a value; whether it's allowed to lack a key depends on what
-/// kind of array it's assigned to.
-///
-/// Nor is there a key if nothing pairs with the `[`. The tokenizer reports that itself where it
-/// knows that it's reading a compound assignment. Where it doesn't (see its `CommandPosition`), it
-/// ends the word at a blank in the key, and that must not fail the whole script.
-///
-/// # Arguments
-///
-/// * `element` - The element's text.
-/// * `options` - The parser options to use.
-fn split_array_element<'a>(
-    element: &'a str,
-    options: &ParserOptions,
-) -> (Option<&'a str>, &'a str) {
-    let Some(subscript) = element.strip_prefix('[') else {
-        return (None, element);
-    };
-
-    tokenizer::subscript_body(subscript, &options.tokenizer_options())
-        .ok()
-        .and_then(|key| {
-            let value = subscript.strip_prefix(key)?.strip_prefix("]=")?;
-            Some((Some(key), value))
-        })
-        .unwrap_or((None, element))
 }
 
 peg::parser! {
@@ -1355,7 +1305,7 @@ peg::parser! {
             p:special_parameter() { Parameter::Special(p) } /
             non_posix_extensions_enabled() p:variable_name() "[@]" { Parameter::NamedWithAllIndices { name: p.to_owned(), concatenate: false } } /
             non_posix_extensions_enabled() p:variable_name() "[*]" { Parameter::NamedWithAllIndices { name: p.to_owned(), concatenate: true } } /
-            non_posix_extensions_enabled() p:variable_name() "[" index:array_index() "]" {?
+            non_posix_extensions_enabled() p:variable_name() index:subscript() {?
                 Ok(Parameter::NamedWithIndex { name: p.to_owned(), index: index.to_owned() })
             } /
             p:variable_name() { Parameter::Named(p.to_owned()) }
@@ -1497,10 +1447,18 @@ peg::parser! {
             }
 
         rule array_element_name() -> (&'input str, &'input str) =
-            name:assigned_scalar_name() "[" ai:array_index() "]" { (name, ai) }
+            name:assigned_scalar_name() subscript:subscript() { (name, subscript) }
 
-        rule array_index() -> &'input str =
-            $(arithmetic_word(<"]">))
+        // An array's subscript, with its brackets. Yields what's between them.
+        rule subscript() -> &'input str = #{|input, pos| {
+            let rest = input.split_at(pos).1;
+            match split_subscript(rest, parser_options) {
+                Some((subscript, rest)) => {
+                    peg::RuleResult::Matched(input.len() - rest.len(), subscript)
+                }
+                None => peg::RuleResult::Failed,
+            }
+        }}
 
         rule assigned_scalar_name() -> &'input str =
             $(alpha_or_underscore() non_first_variable_char()*)
@@ -2241,65 +2199,64 @@ mod tests {
     }
 
     #[test]
-    fn split_array_element() {
+    fn split_subscript() {
         let options = ParserOptions::default();
-        let split = |element| super::split_array_element(element, &options);
+        let split = |text| super::split_subscript(text, &options);
 
-        for (element, expected) in [
-            ("[k]=v", (Some("k"), "v")),
-            ("[]=v", (Some(""), "v")),
-            ("[k]=", (Some("k"), "")),
-            ("[é]=[x]=v", (Some("é"), "[x]=v")),
-            (r#"["x]"]=v"#, (Some(r#""x]""#), "v")),
-            ("['a]=b']=v", (Some("'a]=b'"), "v")),
-            (r"[x\]]=v", (Some(r"x\]"), "v")),
-            (r#"[${x:-"]"}]=v"#, (Some(r#"${x:-"]"}"#), "v")),
-            ("[$(echo ])]=v", (Some("$(echo ])"), "v")),
-            ("[a[1]]=v", (Some("a[1]"), "v")),
-            ("[#k (]=v", (Some("#k ("), "v")),
-            // These have no key.
-            ("v", (None, "v")),
-            ("k[1]=v", (None, "k[1]=v")),
-            (r"\[k]=v", (None, r"\[k]=v")),
-            ("[k]", (None, "[k]")),
-            ("[a]b]=v", (None, "[a]b]=v")),
-            ("[a[]=v", (None, "[a[]=v")),
-            ("[a", (None, "[a")),
+        for (text, expected) in [
+            ("[k]=v", ("k", "=v")),
+            ("[]", ("", "")),
+            ("[é]=[x]=v", ("é", "=[x]=v")),
+            (r#"["x]"]=v"#, (r#""x]""#, "=v")),
+            ("['a]=b']=v", ("'a]=b'", "=v")),
+            (r"[x\]]=v", (r"x\]", "=v")),
+            (r#"[${x:-"]"}]=v"#, (r#"${x:-"]"}"#, "=v")),
+            ("[$(echo ])]=v", ("$(echo ])", "=v")),
+            ("[a[1]]=v", ("a[1]", "=v")),
+            ("[#k (]=v", ("#k (", "=v")),
+            ("[a]b]=v", ("a", "b]=v")),
         ] {
-            assert_eq!(split(element), expected, "for {element:?}");
+            assert_eq!(split(text), Some(expected), "for {text:?}");
+        }
+        for text in ["", "v", "k[1]=v", "[a[]=v", "[a", "['a]"] {
+            assert_eq!(split(text), None, "for {text:?}");
         }
 
         // Pairing brackets doesn't recurse for each of them.
         let key = std::format!("{}1{}", "[".repeat(15_000), "]".repeat(15_000));
-        assert_eq!(split(&std::format!("[{key}]=v")), (Some(key.as_str()), "v"));
+        assert_eq!(split(&std::format!("[{key}]")), Some((key.as_str(), "")));
     }
 
     #[test]
-    fn parse_compound_assignment_value() {
+    fn parse_list() {
         let options = ParserOptions::default();
-        let parse = |value| super::parse_compound_assignment_value(value, &options);
+        let parse = |value| {
+            let words = super::parse_list(value, &options).ok()?;
+            Some(words.into_iter().map(|w| w.value).collect::<Vec<_>>())
+        };
 
-        assert_matches!(parse("()").as_deref(), Ok([]));
+        for (text, expected) in [
+            ("()", &[][..]),
+            ("(1 2)", &["1", "2"]),
+            (
+                r#"([key]=value "other one" [a b]+=1)"#,
+                &["[key]=value", r#""other one""#, "[a b]+=1"],
+            ),
+        ] {
+            assert_eq!(parse(text).as_deref().unwrap_or_default(), expected);
+        }
 
-        assert_matches!(parse("(1 2)").as_deref(), Ok([(None, first), (None, second)])
-            if first.value == "1" && second.value == "2");
-
-        assert_matches!(
-            parse(r#"([key]=value "other one")"#).as_deref(),
-            Ok([(Some(key), value), (None, other)])
-                if key.value == "key"
-                    && value.value == "value"
-                    && other.value == r#""other one""#);
-
-        assert_matches!(parse("([a b]=1)").as_deref(), Ok([(Some(key), value)])
-            if key.value == "a b" && value.value == "1");
-
-        // Text that is not exclusively a compound value must not be accepted; otherwise trailing
-        // shell syntax hidden in an expanded value would be silently dropped.
-        assert!(parse(r#"(x); printf "INJECTED\n"; #"#).is_err());
-        assert!(parse("(unterminated").is_err());
-        assert!(parse("plain text").is_err());
-        assert!(parse("").is_err());
+        // Text that is not exclusively a list must not be accepted; otherwise trailing shell syntax
+        // hidden in an expanded value would be silently dropped.
+        for text in [
+            r#"(x); printf "INJECTED\n"; #"#,
+            "(unterminated",
+            "plain text",
+            "",
+            "([a b)",
+        ] {
+            assert_eq!(parse(text), None, "for {text:?}");
+        }
     }
 
     #[test]

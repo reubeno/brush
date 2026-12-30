@@ -90,11 +90,9 @@ pub fn parse_declarations<T: clap::Parser>(
 
     let mut args = invocation.into_args().into_iter();
     for arg in args.by_ref() {
-        match arg {
-            CommandArg::String(s) if s == "--" => break,
-            CommandArg::String(s) if s.len() > 1 && (s.starts_with('-') || s.starts_with('+')) => {
-                options.push(s);
-            }
+        match arg.text() {
+            "--" => break,
+            s if s.len() > 1 && s.starts_with(['-', '+']) => options.push(arg.into()),
             _ => {
                 declarations.push(arg);
                 break;

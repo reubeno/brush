@@ -179,7 +179,6 @@ cases:
       echo ~/{file.txt,file.txt.bak}
 
   - name: "Tilde expansion: after the = of an assignment-shaped argument"
-    known_failure: true # TODO(expansion): ~ after the = of an assignment-shaped argument to an ordinary command isn't expanded
     home_dir: .
     stdin: |
       test_root=~

@@ -36,7 +36,7 @@ pub(crate) struct CommandCommand {
 brush_winnow_args_adapter::impl_parse_args!(
     CommandCommand,
     operands = command_and_args,
-    role = None
+    role = Plain
 );
 
 impl CommandCommand {

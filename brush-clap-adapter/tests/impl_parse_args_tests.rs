@@ -6,9 +6,10 @@
 
 use brush_core::CommandArg;
 use brush_core::builtins::{
-    ContentOptions, ContentType, DeclarationRole, Invocation, ParseArgs, UsageError,
+    ContentOptions, ContentType, Invocation, OperandRole, ParseArgs, UsageError,
 };
-use brush_core::parser::{SourceSpan, ast};
+use brush_core::commands::WrittenAs;
+use brush_core::declarations::DeclarationScope;
 use clap::Parser;
 
 /// Parses `args`, as the builtin `T` invoked under `name`.
@@ -27,21 +28,16 @@ fn words<const N: usize>(words: [&str; N]) -> Vec<CommandArg> {
 /// Returns an assignment argument, as the shell passes one to a declaration
 /// utility.
 fn assignment(name: &str, value: &str) -> CommandArg {
-    CommandArg::Assignment(ast::Assignment {
-        name: ast::AssignmentName::VariableName(name.to_owned()),
-        value: ast::AssignmentValue::Scalar(ast::Word::new(value)),
-        append: false,
-        loc: SourceSpan::default(),
-    })
+    CommandArg::new(format!("{name}={value}"), WrittenAs::Assignment)
 }
 
 /// Describes arguments by kind and text, e.g. `["a=1" (assignment), "b"]`.
 fn describe(args: &[CommandArg]) -> Vec<String> {
     args.iter()
-        .map(|arg| match arg {
-            CommandArg::String(s) => s.clone(),
-            CommandArg::Assignment(a) => format!("{a} (assignment)"),
-            CommandArg::Element { .. } => format!("{arg} (element)"),
+        .map(|arg| match arg.written() {
+            WrittenAs::Text => arg.text().to_owned(),
+            WrittenAs::Assignment => format!("{} (assignment)", arg.text()),
+            _ => format!("{} (reference)", arg.text()),
         })
         .collect()
 }
@@ -68,7 +64,7 @@ brush_clap_adapter::impl_parse_args!(Plain);
 
 #[test]
 fn plain_form_is_not_a_declaration_utility() {
-    assert_eq!(Plain::DECLARATION_ROLE, DeclarationRole::None);
+    assert_eq!(Plain::OPERAND_ROLE, OperandRole::Plain);
 }
 
 #[test]
@@ -121,7 +117,7 @@ brush_clap_adapter::impl_parse_args!(PlusOptions, plus_options,);
 
 #[test]
 fn plus_options_form_is_not_a_declaration_utility() {
-    assert_eq!(PlusOptions::DECLARATION_ROLE, DeclarationRole::None);
+    assert_eq!(PlusOptions::OPERAND_ROLE, OperandRole::Plain);
 }
 
 #[test]
@@ -163,7 +159,7 @@ brush_clap_adapter::impl_parse_args!(KeepDoubleDash, keep_double_dash = args);
 
 #[test]
 fn keep_double_dash_form_is_not_a_declaration_utility() {
-    assert_eq!(KeepDoubleDash::DECLARATION_ROLE, DeclarationRole::None);
+    assert_eq!(KeepDoubleDash::OPERAND_ROLE, OperandRole::Plain);
 }
 
 #[test]
@@ -228,12 +224,12 @@ brush_clap_adapter::impl_parse_args!(
 #[test]
 fn declarations_forms_are_declaration_utilities() {
     assert_eq!(
-        DeclarationUtility::DECLARATION_ROLE,
-        DeclarationRole::Utility
+        DeclarationUtility::OPERAND_ROLE,
+        OperandRole::Declarations(DeclarationScope::Local)
     );
     assert_eq!(
-        PlusDeclarationUtility::DECLARATION_ROLE,
-        DeclarationRole::Utility
+        PlusDeclarationUtility::OPERAND_ROLE,
+        OperandRole::Declarations(DeclarationScope::Local)
     );
 }
 
@@ -304,10 +300,7 @@ impl Custom {
     fn parse_args(invocation: Invocation<'_>) -> Result<Self, UsageError> {
         let name = invocation.name().to_owned();
         let args = invocation.into_args();
-        if args
-            .iter()
-            .any(|arg| matches!(arg, CommandArg::String(s) if s == "bad"))
-        {
+        if args.iter().any(|arg| arg.text() == "bad") {
             return Err(UsageError::new(format!("{name}: bad argument")));
         }
         Ok(Self { args })
@@ -333,10 +326,10 @@ brush_clap_adapter::impl_parse_args!(
 
 #[test]
 fn parse_form_role_follows_declaration_utility() {
-    assert_eq!(Custom::DECLARATION_ROLE, DeclarationRole::None);
+    assert_eq!(Custom::OPERAND_ROLE, OperandRole::Plain);
     assert_eq!(
-        CustomDeclarations::DECLARATION_ROLE,
-        DeclarationRole::Utility
+        CustomDeclarations::OPERAND_ROLE,
+        OperandRole::Declarations(DeclarationScope::Local)
     );
 }
 

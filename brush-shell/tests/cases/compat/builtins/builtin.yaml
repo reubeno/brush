@@ -84,7 +84,6 @@ cases:
     # brush treats `builtin` as a declaration wrapper, so an assignment argument passed through it
     # keeps assignment semantics (no field splitting). Bash applies ordinary word expansion here,
     # splitting the value and leaving a separate bare-name operand.
-    known_failure: true
     ignore_stderr: true
     stdin: |
       v="x y"
@@ -92,7 +91,6 @@ cases:
       declare -p c y
 
   - name: "builtin splits assignment-shaped words for ordinary builtins"
-    known_failure: true # TODO(builtin): brush's builtin is a declaration utility, so a=$x isn't split
     stdin: |
       x="1 2"
       builtin printf '[%s]' a=$x

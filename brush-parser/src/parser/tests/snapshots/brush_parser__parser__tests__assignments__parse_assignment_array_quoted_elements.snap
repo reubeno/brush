@@ -15,14 +15,14 @@ ParseResult(
                   AssignmentWord(Assignment(
                     name: VariableName("arr"),
                     value: Array([
-                      (None, Word(
+                      Word(
                         value: "\"hello world\"",
                         loc: "[location]",
-                      )),
-                      (None, Word(
+                      ),
+                      Word(
                         value: "\"foo bar\"",
                         loc: "[location]",
-                      )),
+                      ),
                     ]),
                     loc: "[location]",
                   ), Word(

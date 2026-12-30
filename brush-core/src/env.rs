@@ -10,7 +10,7 @@ use crate::extensions;
 use crate::variables::{ShellValue, ShellValueUnsetType, ShellVariable};
 
 /// Represents the policy for looking up variables in a shell environment.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum EnvironmentLookup {
     /// Look anywhere.
     Anywhere,
@@ -309,21 +309,6 @@ impl ShellEnvironment {
         }
 
         Ok(None)
-    }
-
-    /// Tries to unset an array element from the environment, using the given name and
-    /// element index for lookup. Returns whether or not an element was unset.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The name of the array variable to unset an element from.
-    /// * `index` - The index of the element to unset.
-    pub fn unset_index(&mut self, name: &str, index: &str) -> Result<bool, error::Error> {
-        if let Some((_, var)) = self.get_mut(name) {
-            var.unset_index(index).map_err(|err| err.for_variable(name))
-        } else {
-            Ok(false)
-        }
     }
 
     fn try_unset_in_map(

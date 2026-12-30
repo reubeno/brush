@@ -79,6 +79,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
         }
         let origin = self.origin.last().copied();
 
+        if !env::valid_variable_name(&self.array_var_name) {
+            writeln!(
+                context.stderr(),
+                "{}: `{}': not a valid identifier",
+                context.command_name,
+                self.array_var_name
+            )?;
+            return Ok(ExecutionExitCode::GeneralError.into());
+        }
         if let Some((_, var)) = context.shell.env().get(&self.array_var_name) {
             if var.value().is_associative_array() {
                 writeln!(
@@ -107,11 +116,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
 
         // With -O, keep the array's elements, and store the first line at the origin; the others
         // follow it. Without, replace the whole variable.
-        let mut subscript = origin.map(|origin| origin.to_string());
-        let elements = lines
-            .into_iter()
-            .map(|line| (subscript.take(), line))
-            .collect();
+        let mut key = origin.map(|origin| variables::Key::Index(origin.unsigned_abs()));
+        let elements = lines.into_iter().map(|line| (key.take(), line)).collect();
         context.shell.assign_env_var(
             &self.array_var_name,
             None,

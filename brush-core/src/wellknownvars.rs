@@ -96,7 +96,7 @@ pub(crate) fn init_well_known_vars(
                     shell
                         .aliases()
                         .iter()
-                        .map(|(k, v)| (Some(k.to_owned()), v.to_owned()))
+                        .map(|(k, v)| (Some(variables::Key::Text(k.to_owned())), v.to_owned()))
                         .collect::<Vec<_>>(),
                 );
 

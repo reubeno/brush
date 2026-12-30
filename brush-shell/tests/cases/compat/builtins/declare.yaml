@@ -607,6 +607,14 @@ cases:
       another+=efg
       declare -p another
 
+  - name: "Capitalize attribute with a first character that isn't ASCII"
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      declare -c s=éA; declare -p s
+      s=ßA; declare -p s
+      declare -c a; a=(éA ÉA); declare -p a
+
   - name: "Lowercase attribute"
     stdin: |
       declare var=value
@@ -846,7 +854,6 @@ cases:
 
   - name: "Quoted array assignment applies integer attribute"
     # Integer assignment expression evaluation is a broader core assignment issue.
-    known_failure: true
     stdin: |
       declare -ai 'arr=(1+2 3*4)'
       declare -p arr
@@ -1260,7 +1267,6 @@ cases:
   - name: "Combining -a and -A is rejected"
     # A shell treats `-a` and `-A` together as an invalid option combination. brush accepts it and
     # lets `-A` win, which lands on the same variable type but without the diagnostic or status.
-    known_failure: true
     ignore_stderr: true
     stdin: |
       declare -aA both=(x)
@@ -1270,7 +1276,6 @@ cases:
   - name: "Combining -a and -A with a compound operand still creates the variable"
     # bash reports the invalid option combination and still creates the variable from the
     # compound operand, as an associative array. brush creates nothing.
-    known_failure: true
     ignore_stderr: true
     stdin: |
       declare -aA both=(x)
@@ -1394,7 +1399,6 @@ cases:
       declare -p x y
 
   - name: "Declaration expansion depends on the command name as written"
-    known_failure: true # TODO(declare): declaration expansion is decided by the expanded command name, not the name as written
     stdin: |
       v="a b"
       declare x=$v; declare -p x
@@ -1414,7 +1418,6 @@ cases:
       declare -p m
 
   - name: "A command word that expands to nothing doesn't make the next word a declaration utility"
-    known_failure: true # TODO(declare): brush decides from the first word after expansion
     stdin: |
       v="a b"
       e=
@@ -1422,7 +1425,6 @@ cases:
       declare -p x
 
   - name: "A function shadowing declare receives a compound assignment's name"
-    known_failure: true # TODO(declare): bash's parser hands the function `a` for `a=(1 2)`; brush hands it the whole word
     stdin: |
       declare() { echo "shadow declare: [$*]"; }
       declare a=(1 2)
@@ -1451,7 +1453,6 @@ cases:
       f
 
   - name: "the integer attribute evaluates an arithmetic value on assignment"
-    known_failure: true # TODO: integer-attributed assignments are not evaluated arithmetically
     stdin: |
       declare -i x=1+1
       declare -p x
@@ -1561,7 +1562,6 @@ cases:
   # A list that a declaration can't assign is an assignment error, which drops the rest of the line.
   #
   - name: "Declaring a readonly variable with a list drops the rest of the line"
-    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true # error wording differs
     stdin: |
       readonly r=1
@@ -1569,7 +1569,6 @@ cases:
       echo "next line: $?"
 
   - name: "Declaring an array with a list of the other kind drops the rest of the line"
-    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true # error wording differs
     stdin: |
       declare -A m=([k]=v)
@@ -1577,7 +1576,6 @@ cases:
       echo "next line: $?"
 
   - name: "Declaring an array element with a list drops the rest of the line"
-    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true # error wording differs
     stdin: |
       declare a[1]=(x y); echo "same line: $?"

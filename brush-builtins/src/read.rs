@@ -246,7 +246,7 @@ fn build_array_fields(
     input_line: Option<&str>,
     ifs: &str,
     skip_ifs_splitting: bool,
-) -> Vec<(Option<String>, String)> {
+) -> Vec<(Option<variables::Key>, String)> {
     match input_line {
         Some(line) if skip_ifs_splitting => {
             // With -N, don't split - put entire input as single element.
@@ -917,7 +917,7 @@ mod tests {
     #[test]
     fn test_build_array_fields_none_input() {
         let result = build_array_fields(None, " ", false);
-        assert_eq!(result, Vec::<(Option<String>, String)>::new());
+        assert_eq!(result, Vec::<(Option<variables::Key>, String)>::new());
     }
 
     // ==================== build_variable_fields tests ====================

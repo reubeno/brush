@@ -1,19 +1,16 @@
 mod display;
-mod operand;
 
-use std::{io::Write, mem};
+use std::io::Write;
 
 use brush_core::{
-    CommandArg, Error, ErrorKind, ExecutionContext, ExecutionExitCode, ExecutionResult, Shell,
+    CommandArg, Error, ErrorKind, ExecutionContext, ExecutionExitCode, ExecutionResult,
     ShellExtensions,
-    env::{AssignmentOptions, EnvironmentLookup, EnvironmentScope},
-    variables::{
-        ArrayKind, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
-        ShellVariableUpdateTransform,
-    },
+    declarations::{AttributeChanges, Declaration, DeclarationScope, DeclaredValue},
+    env::AssignmentOptions,
+    escape, lists,
+    references::{Reference, ReferenceSyntax},
+    variables::{Key, ShellValueLiteral, ShellVariable},
 };
-
-use operand::{Operand, Target};
 
 #[cfg(feature = "builtin.declare")]
 /// Display or update variables and their attributes.
@@ -35,7 +32,11 @@ pub(crate) struct DeclareCommand {
 }
 
 #[cfg(feature = "builtin.declare")]
-brush_winnow_args_adapter::impl_parse_args!(DeclareCommand, declarations = declarations);
+brush_winnow_args_adapter::impl_parse_args!(
+    DeclareCommand,
+    declarations = declarations,
+    scope = Local
+);
 
 #[cfg(feature = "builtin.declare")]
 impl<SE: brush_core::ShellExtensions> brush_core::builtins::Builtin<SE> for DeclareCommand {
@@ -132,20 +133,26 @@ impl DeclareOptions {
         Request {
             functions: self.function_names_or_defs_only || self.function_names_only,
             function_names_only: self.function_names_only,
-            create_global: self.create_global,
-            inherit: !self.locals_inherit_from_prev_scope.is_empty(),
             print: self.print,
-            changes: Changes {
-                indexed_array: change(&self.make_indexed_array),
-                associative_array: change(&self.make_associative_array),
-                capitalize: change(&self.capitalize_value_on_assignment),
-                integer: change(&self.make_integer),
-                lowercase: change(&self.lowercase_value_on_assignment),
-                nameref: change(&self.make_nameref),
-                readonly: change(&self.make_readonly),
-                traced: change(&self.make_traced),
-                uppercase: change(&self.uppercase_value_on_assignment),
-                exported: change(&self.make_exported),
+            declaration: Declaration {
+                scope: if self.create_global {
+                    DeclarationScope::Global
+                } else {
+                    DeclarationScope::Local
+                },
+                inherit: !self.locals_inherit_from_prev_scope.is_empty(),
+                changes: AttributeChanges {
+                    indexed_array: change(&self.make_indexed_array),
+                    associative_array: change(&self.make_associative_array),
+                    capitalize: change(&self.capitalize_value_on_assignment),
+                    integer: change(&self.make_integer),
+                    lowercase: change(&self.lowercase_value_on_assignment),
+                    nameref: change(&self.make_nameref),
+                    readonly: change(&self.make_readonly),
+                    traced: change(&self.make_traced),
+                    uppercase: change(&self.uppercase_value_on_assignment),
+                    exported: change(&self.make_exported),
+                },
             },
             ..Request::new(verb)
         }
@@ -181,40 +188,10 @@ pub(crate) struct Request {
     pub(crate) functions: bool,
     /// Functions are displayed without their definitions.
     function_names_only: bool,
-    create_global: bool,
-    /// A new local variable starts as a copy of the one it shadows.
-    inherit: bool,
     pub(crate) print: bool,
-    pub(crate) changes: Changes,
-}
-
-/// The attributes to give (`true`) or take away (`false`), including the one that the builtin gives
-/// itself. In a listing, those to give select what's listed.
-#[derive(Default)]
-pub(crate) struct Changes {
-    pub(crate) indexed_array: Option<bool>,
-    pub(crate) associative_array: Option<bool>,
-    capitalize: Option<bool>,
-    integer: Option<bool>,
-    lowercase: Option<bool>,
-    nameref: Option<bool>,
-    readonly: Option<bool>,
-    traced: Option<bool>,
-    uppercase: Option<bool>,
-    pub(crate) exported: Option<bool>,
-}
-
-impl Changes {
-    /// Returns whether there's one that a readonly variable refuses, besides those of its kind of
-    /// array.
-    const fn affect_values(&self) -> bool {
-        self.capitalize.is_some()
-            || self.integer.is_some()
-            || self.lowercase.is_some()
-            || self.nameref.is_some()
-            || self.uppercase.is_some()
-            || matches!(self.readonly, Some(false))
-    }
+    /// What's asked of variables, including the attribute that the builtin gives itself. In a
+    /// listing, the attributes to give select what's listed.
+    pub(crate) declaration: Declaration,
 }
 
 impl Request {
@@ -224,13 +201,19 @@ impl Request {
             verb,
             functions: false,
             function_names_only: false,
-            create_global: false,
-            inherit: false,
             print: false,
-            changes: Changes {
-                readonly: matches!(verb, DeclareVerb::Readonly).then_some(true),
-                exported: matches!(verb, DeclareVerb::Export).then_some(true),
-                ..Changes::default()
+            declaration: Declaration {
+                scope: if verb.implies_attribute() {
+                    DeclarationScope::Visible
+                } else {
+                    DeclarationScope::Local
+                },
+                inherit: false,
+                changes: AttributeChanges {
+                    readonly: matches!(verb, DeclareVerb::Readonly).then_some(true),
+                    exported: matches!(verb, DeclareVerb::Export).then_some(true),
+                    ..AttributeChanges::default()
+                },
             },
         }
     }
@@ -260,8 +243,8 @@ impl Request {
         }
         if !self.verb.implies_attribute()
             && !self.print
-            && self.changes.indexed_array == Some(true)
-            && self.changes.associative_array == Some(true)
+            && self.declaration.changes.indexed_array == Some(true)
+            && self.declaration.changes.associative_array == Some(true)
         {
             writeln!(
                 context.stderr(),
@@ -304,12 +287,12 @@ impl Request {
             return Ok(false);
         }
 
-        let Changes {
+        let AttributeChanges {
             readonly,
             traced,
             exported,
             ..
-        } = self.changes;
+        } = self.declaration.changes;
         let changes_attributes = exported.is_some() || traced.is_some() || readonly.is_some();
         if !changes_attributes || (self.print && !self.verb.implies_attribute()) {
             return Ok(self.display_operand(context, operand)?);
@@ -354,44 +337,38 @@ impl Request {
         context: &mut ExecutionContext<'_, impl ShellExtensions>,
         arg: &CommandArg,
     ) -> Result<bool, DeclareError> {
-        if matches!(self.verb, DeclareVerb::Local)
-            && matches!(arg, CommandArg::String(s) if s == "-")
-        {
+        if matches!(self.verb, DeclareVerb::Local) && arg.text() == "-" {
             // TODO(local): `local -` allows shadowing the current `set` options (i.e., $-), with
             // subsequent updates getting discarded when the current local scope is popped.
             tracing::warn!("not yet implemented: local -");
             return Ok(true);
         }
 
-        let operand = Operand::parse(arg, &context.shell.parser_options());
-        let invalid_name = match &operand {
-            None => Some(arg.to_string()),
-            // `readonly` and `export` take no elements.
-            Some(operand)
-                if self.verb.implies_attribute()
-                    && operand.subscript.is_some()
-                    && !matches!(operand.value, Some(ShellValueLiteral::Array(_))) =>
-            {
-                Some(operand.target_name())
+        let operand = match self.read_operand(context, arg) {
+            Ok(operand) => operand,
+            Err(name) => {
+                writeln!(
+                    context.stderr(),
+                    "{}: `{name}': not a valid identifier",
+                    context.command_name,
+                )?;
+                return Ok(false);
             }
-            Some(_) => None,
-        };
-        let (Some(operand), None) = (operand, &invalid_name) else {
-            writeln!(
-                context.stderr(),
-                "{}: `{}': not a valid identifier",
-                context.command_name,
-                invalid_name.unwrap_or_default()
-            )?;
-            return Ok(false);
         };
 
-        let names_builtin = !self.verb.implies_attribute() || self.kind_option(&operand).is_some();
-        if self.verb.implies_attribute() && context.shell.options().print_commands_and_arguments {
-            self.trace_assignment(context, &operand).await;
+        let is_plain = self.verb.implies_attribute() && operand.declaration.kind().is_none();
+        if is_plain
+            && let Some(value) = operand.value
+            && context.shell.options().print_commands_and_arguments
+        {
+            // It's traced as if it were a command of its own, as bash does.
+            let value = escape::quote_if_needed(value, escape::QuoteMode::SingleQuote);
+            let op = if operand.append { "+=" } else { "=" };
+            let trace = format!("{}{op}{value}", operand.reference);
+            context.shell.trace_command(&context.params, trace).await;
         }
 
-        let err = match self.declare(context, operand).await {
+        let err = match self.declare(context, &operand).await {
             Ok(()) => return Ok(true),
             Err(err) => err,
         };
@@ -401,333 +378,186 @@ impl Request {
             return Err(err);
         }
         // Like bash, don't always name the builtin.
-        if names_builtin && !matches!(err.reason.kind(), ErrorKind::BadArraySubscript(_)) {
+        if !is_plain && !matches!(err.reason.kind(), ErrorKind::BadArraySubscript(_)) {
             write!(context.stderr(), "{}: ", context.command_name)?;
         }
         writeln!(context.stderr(), "{err}")?;
         Ok(false)
     }
 
-    /// Traces an assignment as if it were a command of its own, as bash does for `readonly` and
-    /// `export`, if it's one of text without `-a` or `-A`. (The shell traces lists itself.)
-    async fn trace_assignment(
+    /// Reads an operand. If there's no valid name, returns what there is instead.
+    fn read_operand<'a>(
         &self,
-        context: &mut ExecutionContext<'_, impl ShellExtensions>,
-        operand: &Operand,
-    ) {
-        if let Some(value @ ShellValueLiteral::Scalar(_)) = &operand.value
-            && self.kind_option(operand).is_none()
-        {
-            let op = if operand.append { "+=" } else { "=" };
-            let assignment = format!("{}{op}{value}", operand.name);
-            context
-                .shell
-                .trace_command(&context.params, assignment)
-                .await;
+        context: &ExecutionContext<'_, impl ShellExtensions>,
+        arg: &'a CommandArg,
+    ) -> Result<Operand<'a>, String> {
+        let text = || arg.to_string();
+        let (reference, rest) =
+            Reference::read_prefix(context.shell, arg, ReferenceSyntax::Declare)
+                .map_err(|_| text())?;
+        let (append, value) = match (rest.strip_prefix("+="), rest.strip_prefix('=')) {
+            (Some(value), _) => (true, Some(value)),
+            (_, Some(value)) => (false, Some(value)),
+            _ if rest.is_empty() => (false, None),
+            _ => return Err(text()),
+        };
+        // An empty subscript is another error if there's a value.
+        let is_empty = |reference: &Reference| {
+            let subscript = reference.subscript.as_ref();
+            subscript.is_some_and(|subscript| subscript.text().is_empty())
+        };
+        if value.is_none() && is_empty(&reference) {
+            return Err(text());
         }
+        // `readonly` and `export` take no elements.
+        if self.verb.implies_attribute() && reference.subscript.is_some() {
+            return Err(reference.to_string());
+        }
+
+        let mut declaration = self.declaration;
+        // To `readonly` and `export`, these are about the value, and only one of them counts.
+        if self.verb.implies_attribute() {
+            let changes = &mut declaration.changes;
+            if value.is_none() {
+                changes.indexed_array = None;
+            }
+            if value.is_none() || changes.indexed_array.is_some() {
+                changes.associative_array = None;
+            }
+        }
+        Ok(Operand {
+            declaration,
+            reference,
+            append,
+            value,
+        })
     }
 
     /// Declares what an operand says.
     async fn declare(
         &self,
         context: &mut ExecutionContext<'_, impl ShellExtensions>,
-        operand: Operand,
+        operand: &Operand<'_>,
     ) -> Result<(), DeclareError> {
-        let is_list_syntax = matches!(operand.value, Some(ShellValueLiteral::Array(_)));
-        let target = self.target(context.shell, &operand);
+        let Operand {
+            declaration,
+            reference,
+            value,
+            ..
+        } = operand;
+        let name = reference.name.as_str();
+        let is_element = reference.subscript.is_some();
+        let target = declaration.target(context.shell, is_element);
 
-        if is_list_syntax && operand.subscript.is_some() {
-            return Err(DeclareError {
-                variable: Some(operand.target_name()),
-                reason: ErrorKind::AssigningListToArrayMember.into(),
-                ends_builtin: true,
-            });
+        // `export -n` has nothing to do for a variable that doesn't exist.
+        if self.verb.implies_attribute()
+            && declaration.changes.exported == Some(false)
+            && value.is_none()
+            && target.variable(context.shell, name).is_none()
+        {
+            return Ok(());
         }
-        if let Err(reason) = self.place_variable(context.shell, &operand, target) {
+
+        let form = match value {
+            Some(_) => DeclaredValue::Text,
+            None => DeclaredValue::None,
+        };
+        if let Err(reason) = declaration.place(context.shell, name, is_element, form) {
             // Bash still gives the attribute that the builtin is for, but no others.
-            if !is_list_syntax
-                && self.verb.implies_attribute()
-                && let Some(var) = target.variable_mut(context.shell, &operand.name)
+            if self.verb.implies_attribute()
+                && let Some(var) = target.variable_mut(context.shell, name)
             {
                 self.apply_export(var);
                 self.apply_readonly(var);
             }
             return Err(DeclareError {
-                variable: Some(operand.name),
+                variable: Some(name.to_owned()),
                 reason,
-                ends_builtin: is_list_syntax,
+                ends_builtin: false,
             });
         }
 
-        if let Some(var) = target.variable_mut(context.shell, &operand.name) {
-            self.apply_attributes(var);
+        if let Some(var) = target.variable_mut(context.shell, name) {
+            declaration.changes.apply_to_values(var);
             // This comes before the value because `set -a` prevails.
-            if !is_list_syntax {
-                self.apply_export(var);
+            self.apply_export(var);
+            // As in bash, an element that's declared readonly doesn't get its value.
+            if is_element {
+                self.apply_readonly(var);
             }
         }
 
-        let name = operand.name.clone();
-        let assigned = self.assign(context, operand, target).await;
-
-        // As in bash, a list that can't be assigned prevents these, and other values don't.
-        if (assigned.is_ok() || !is_list_syntax)
-            && let Some(var) = target.variable_mut(context.shell, &name)
-        {
-            if is_list_syntax {
-                self.apply_export(var);
-            }
+        let assigned = match value {
+            Some(value) => self.assign(context, operand, value).await,
+            None => Ok(()),
+        };
+        // As in bash, a value that can't be assigned doesn't prevent this.
+        if let Some(var) = target.variable_mut(context.shell, name) {
             self.apply_readonly(var);
         }
-        assigned
-    }
-
-    /// Returns where the variable is that an operand is about.
-    fn target(&self, shell: &Shell<impl ShellExtensions>, operand: &Operand) -> Target {
-        let is_local = match self.verb {
-            DeclareVerb::Declare | DeclareVerb::Local => shell.in_function() && !self.create_global,
-            DeclareVerb::Readonly | DeclareVerb::Export => false,
-        };
-        let (scope, lookup) = if is_local {
-            let scope = EnvironmentScope::Local;
-            (scope, EnvironmentLookup::OnlyInCurrent(scope))
-        } else if self.create_global && operand.subscript.is_none() {
-            (EnvironmentScope::Global, EnvironmentLookup::OnlyInGlobal)
-        } else {
-            (EnvironmentScope::Global, EnvironmentLookup::Anywhere)
-        };
-        Target { lookup, scope }
-    }
-
-    /// Sees to it that the variable exists, with the kind of array asked for, or refuses that. It has
-    /// to be in place before anything is assigned, since what's assigned can refer to it.
-    fn place_variable(
-        &self,
-        shell: &mut Shell<impl ShellExtensions>,
-        operand: &Operand,
-        target: Target,
-    ) -> Result<(), Error> {
-        let name = operand.name.as_str();
-        let is_local = target.scope == EnvironmentScope::Local;
-        let kind_option = self.kind_option(operand);
-        let needs_array = operand.subscript.is_some()
-            || matches!(operand.value, Some(ShellValueLiteral::Array(_)));
-
-        // With `-I`, a new local variable starts as a copy of the variable that's visible (without
-        // being a name reference). A readonly one can't be shadowed that way, and neither can a
-        // global one without `-I`.
-        if is_local && target.variable(shell, name).is_none() {
-            let shadowed = if self.inherit {
-                shell.env_var(name)
-            } else {
-                let lookup = EnvironmentLookup::OnlyInGlobal;
-                shell.env().get_using_policy(name, lookup)
-            };
-            if shadowed.is_some_and(ShellVariable::is_readonly) {
-                return Err(ErrorKind::ReadonlyVariable.into());
-            }
-            if let Some(mut var) = shadowed.filter(|_| self.inherit).cloned() {
-                var.unset_treat_as_nameref();
-                if kind_option.is_some() {
-                    var.resolve_in_place(shell);
-                }
-                shell.env_mut().add(name, var, target.scope)?;
-            }
-        }
-
-        let exports_new_variables = shell.options().export_variables_on_modification;
-        let Some(var) = target.variable_mut(shell, name) else {
-            // `export -n` has nothing to do then.
-            if operand.value.is_none()
-                && self.changes.exported == Some(false)
-                && self.verb.implies_attribute()
+        match assigned {
+            Err(err)
+                if is_element
+                    && declaration.changes.readonly == Some(true)
+                    && matches!(err.reason.kind(), ErrorKind::ReadonlyVariable) =>
             {
-                return Ok(());
-            }
-            let kind = kind_option.or_else(|| needs_array.then_some(ArrayKind::Indexed));
-            let unset_type = kind.map_or(ShellValueUnsetType::Untyped, ShellValueUnsetType::from);
-            let mut var = ShellVariable::new(ShellValue::Unset(unset_type));
-            // With `set -a`, bash exports a global variable when it's created, even without a value,
-            // unless an option or a subscript says that it's an array.
-            let declares_array = operand.subscript.is_some()
-                || self.changes.indexed_array == Some(true)
-                || self.changes.associative_array == Some(true);
-            if exports_new_variables && !is_local && !declares_array {
-                var.export();
-            }
-            // As in bash, if the value turns out to be bad, this is an empty array rather than unset.
-            if kind.is_some() && matches!(operand.value, Some(ShellValueLiteral::Scalar(_))) {
-                var.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
-            }
-            return shell.env_mut().add(name, var, target.scope);
-        };
-
-        let existing_kind = var.value().array_kind();
-        if var.is_readonly()
-            && (operand.value.is_some()
-                || needs_array
-                || kind_option.is_some()
-                || self.changes.indexed_array == Some(false)
-                || self.changes.associative_array == Some(false)
-                || self.changes.affect_values())
-        {
-            return Err(ErrorKind::ReadonlyVariable.into());
-        }
-        let removes_kind = match existing_kind {
-            Some(ArrayKind::Indexed) => self.changes.indexed_array == Some(false),
-            Some(ArrayKind::Associative) => self.changes.associative_array == Some(false),
-            None => false,
-        };
-        if removes_kind {
-            return Err(ErrorKind::RemovingArrayAttribute.into());
-        }
-
-        // (Only an option makes a dynamic variable an ordinary array.)
-        let is_dynamic = matches!(var.value(), ShellValue::Dynamic { .. });
-        let kind = kind_option.or_else(|| {
-            (needs_array && !is_dynamic).then(|| existing_kind.unwrap_or(ArrayKind::Indexed))
-        });
-        if let Some(kind) = kind {
-            let had_text = existing_kind.is_none() && var.value().is_set();
-            var.convert_to_array_kind(kind)?;
-            // The text becomes an element, but not in a local variable.
-            if had_text && is_local {
-                var.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns the kind of array that the options ask for.
-    fn kind_option(&self, operand: &Operand) -> Option<ArrayKind> {
-        // To `readonly` and `export`, these are about the value.
-        if self.verb.implies_attribute() && operand.value.is_none() {
-            None
-        } else if self.changes.indexed_array == Some(true) {
-            Some(ArrayKind::Indexed)
-        } else if self.changes.associative_array == Some(true) {
-            Some(ArrayKind::Associative)
-        } else {
-            None
-        }
-    }
-
-    /// Assigns an operand's value to its variable, which is in place. In an operand that the parser
-    /// didn't take for an assignment (say, a quoted one), text in parentheses can be a list.
-    ///
-    /// The operand has been expanded with the rest of the command. As in bash, this expands these
-    /// subscripts once more:
-    ///
-    /// * That of an element (`declare 'a[$i]=x'`), whatever the word looked like. With
-    ///   `array_expand_once`, not if the parser took it for an assignment.
-    /// * Those in a list that's text, as part of reading it.
-    /// * Those in any list for an indexed array, except with `array_expand_once`.
-    async fn assign(
-        &self,
-        context: &mut ExecutionContext<'_, impl ShellExtensions>,
-        operand: Operand,
-        target: Target,
-    ) -> Result<(), DeclareError> {
-        let kind_option = self.kind_option(&operand);
-        let target_name = operand.target_name();
-        let Some(value) = operand.value else {
-            return Ok(());
-        };
-        let kind = target
-            .variable(context.shell, &operand.name)
-            .and_then(|var| var.value().array_kind());
-
-        // Without a kind, it's a dynamic variable.
-        let subscript_kind = kind.unwrap_or(ArrayKind::Indexed);
-        let expands_once = context.shell.options().array_expand_once;
-
-        let (subscript, value, is_list_syntax) = match value {
-            ShellValueLiteral::Array(_) => (None, value, true),
-            // For the whole variable, even if there's a subscript.
-            ShellValueLiteral::Scalar(text)
-                if text.starts_with('(')
-                    && text.ends_with(')')
-                    && (kind_option.is_some()
-                        || (!self.verb.implies_attribute()
-                            && operand.subscript.is_none()
-                            && kind.is_some())) =>
-            {
-                let list = context
-                    .shell
-                    .expand_array_literal(&context.params, &text, subscript_kind)
-                    .await?;
-                (None, ShellValueLiteral::Array(list), false)
-            }
-            value => {
-                let subscript = match operand.subscript {
-                    Some(subscript) if subscript.is_empty() => {
-                        let err = ErrorKind::BadArraySubscript(target_name);
-                        return Err(DeclareError::of_operand(err.into()));
-                    }
-                    Some(subscript) if expands_once && operand.is_parsed => Some(subscript),
-                    Some(subscript) => {
-                        let subscript = context
-                            .shell
-                            .expand_subscript(&context.params, &subscript, subscript_kind)
-                            .await?;
-                        // In arithmetic, nothing is 0.
-                        if subscript.is_empty() && subscript_kind == ArrayKind::Associative {
-                            let err = ErrorKind::BadArraySubscript(target_name);
-                            return Err(DeclareError::of_operand(err.into()));
-                        }
-                        Some(subscript)
-                    }
-                    // As in bash, text for an array goes to its first element, and that isn't
-                    // subject to `set -a`, except with `readonly` and `export`.
-                    None => {
-                        (!self.verb.implies_attribute() && kind.is_some()).then(|| "0".to_owned())
-                    }
-                };
-                (subscript, value, false)
-            }
-        };
-
-        let is_quoted_list = matches!(value, ShellValueLiteral::Array(_)) && !is_list_syntax;
-        let value = match value {
-            ShellValueLiteral::Array(list)
-                if subscript_kind == ArrayKind::Indexed && !expands_once =>
-            {
-                let mut elements = list.into_elements();
-                for (subscript, _) in &mut elements {
-                    if let Some(subscript) = subscript {
-                        *subscript = context
-                            .shell
-                            .expand_subscript(&context.params, subscript, subscript_kind)
-                            .await?;
-                    }
-                }
-                ShellValueLiteral::Array(ArrayLiteral::new(elements))
-            }
-            value => value,
-        };
-        let options = AssignmentOptions::builder()
-            .append(operand.append)
-            .lookup_policy(target.lookup)
-            .ignore_allexport(self.verb.implies_attribute() && self.changes.exported == Some(false))
-            .build();
-        let assigned =
-            context
-                .shell
-                .assign_env_var(&operand.name, subscript.as_deref(), value, options);
-        assigned.or_else(|err| match err.kind() {
-            // This only cuts such a list short.
-            ErrorKind::BadArraySubscript(_) if is_quoted_list => {
+                // As in bash, this is no failure.
                 writeln!(context.stderr(), "{err}")?;
                 Ok(())
             }
-            ErrorKind::EvalError(_) => Err(err.into()),
-            _ if is_list_syntax => Err(err.into()),
-            _ => Err(DeclareError::of_operand(err)),
-        })
+            assigned => assigned,
+        }
+    }
+
+    /// Assigns an operand's value to its variable, which is in place. Text in parentheses can be a
+    /// list.
+    async fn assign(
+        &self,
+        context: &mut ExecutionContext<'_, impl ShellExtensions>,
+        operand: &Operand<'_>,
+        value: &str,
+    ) -> Result<(), DeclareError> {
+        let Operand {
+            declaration,
+            reference,
+            ..
+        } = operand;
+        let ExecutionContext { shell, params, .. } = context;
+        let name = reference.name.as_str();
+        let is_element = reference.subscript.is_some();
+        let target = declaration.target(shell, is_element);
+        let options = AssignmentOptions::builder()
+            .append(operand.append)
+            .lookup_policy(target.lookup)
+            .ignore_allexport(
+                self.verb.implies_attribute() && declaration.changes.exported == Some(false),
+            )
+            .build();
+
+        let var = target.variable(shell, name);
+        let is_array = var.is_some_and(|var| var.value().array_kind().is_some());
+        let takes_list = declaration.kind().is_some()
+            || (!self.verb.implies_attribute() && !is_element && is_array);
+        if takes_list && value.len() > 1 && value.starts_with('(') && value.ends_with(')') {
+            // It's for the whole variable, even if there's a subscript.
+            return Ok(lists::assign_text(shell, params, name, value, options).await?);
+        }
+
+        let key = match reference.resolve(shell, params, target.lookup).await {
+            // As in bash, text for an array goes to its first element, and that isn't subject to
+            // `set -a`, except with `readonly` and `export`.
+            Ok(None) if is_array && !self.verb.implies_attribute() => Some(Key::Index(0)),
+            Ok(key) => key,
+            Err(err) => return Err(DeclareError::of_operand(err)),
+        };
+        let value = ShellValueLiteral::Scalar(value.to_owned());
+        shell
+            .assign_env_var(name, key, value, options)
+            .map_err(DeclareError::of_operand)
     }
 
     const fn apply_export(&self, var: &mut ShellVariable) {
-        match self.changes.exported {
+        match self.declaration.changes.exported {
             Some(true) => var.export(),
             Some(false) => var.unexport(),
             None => var,
@@ -736,55 +566,21 @@ impl Request {
 
     fn apply_readonly(&self, var: &mut ShellVariable) {
         // (Taking the attribute away has been refused.)
-        if self.changes.readonly == Some(true) {
+        if self.declaration.changes.readonly == Some(true) {
             var.set_readonly();
         }
     }
+}
 
-    /// Applies the attributes that affect no more than the values that are assigned later.
-    fn apply_attributes(&self, var: &mut ShellVariable) {
-        match self.changes.integer {
-            Some(true) => var.treat_as_integer(),
-            Some(false) => var.unset_treat_as_integer(),
-            None => var,
-        };
-        match self.changes.nameref {
-            Some(true) => var.treat_as_nameref(),
-            Some(false) => var.unset_treat_as_nameref(),
-            None => var,
-        };
-        match self.changes.traced {
-            Some(true) => var.enable_trace(),
-            Some(false) => var.disable_trace(),
-            None => var,
-        };
-
-        for (change, transform) in [
-            (
-                self.changes.capitalize,
-                ShellVariableUpdateTransform::Capitalize,
-            ),
-            (
-                self.changes.lowercase,
-                ShellVariableUpdateTransform::Lowercase,
-            ),
-            (
-                self.changes.uppercase,
-                ShellVariableUpdateTransform::Uppercase,
-            ),
-        ] {
-            match change {
-                Some(true) => var.set_update_transform(transform),
-                Some(false)
-                    if mem::discriminant(&var.get_update_transform())
-                        == mem::discriminant(&transform) =>
-                {
-                    var.set_update_transform(ShellVariableUpdateTransform::None);
-                }
-                _ => (),
-            }
-        }
-    }
+/// What an operand declares.
+struct Operand<'a> {
+    /// What's asked of the variable.
+    declaration: Declaration,
+    /// The variable or element.
+    reference: Reference,
+    /// Whether the value is appended.
+    append: bool,
+    value: Option<&'a str>,
 }
 
 /// Why a declaration builtin failed.
@@ -799,12 +595,13 @@ pub(crate) struct DeclareError {
 }
 
 impl DeclareError {
-    /// Returns an error that only fails an operand, for a reason that names the variable if needed.
-    const fn of_operand(reason: Error) -> Self {
+    /// Returns an error of an operand, for a reason that names the variable if needed. As in bash, it
+    /// only ends the builtin if it's one of arithmetic.
+    fn of_operand(reason: Error) -> Self {
         Self {
             variable: None,
+            ends_builtin: matches!(reason.kind(), ErrorKind::EvalError(_)),
             reason,
-            ends_builtin: false,
         }
     }
 }

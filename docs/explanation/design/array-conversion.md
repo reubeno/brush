@@ -22,8 +22,8 @@ There were two functions, one for each kind, and their rules had drifted apart.
 ## The interface
 
 One function takes the kind, as an `ArrayKind`: `Indexed` or `Associative`. The same type
-says how a subscript is read, as arithmetic or as a key, in `Shell::expand_subscript` and
-`Shell::expand_array_literal`. `ShellValue::array_kind` tells which kind a value is, set or
+says how a subscript is read, as arithmetic or as a key (see
+[How operands name variables](operand-references.md)). `ShellValue::array_kind` tells which kind a value is, set or
 not, and is `None` for one that's no array.
 
 ## Who decides what
@@ -33,7 +33,7 @@ not, and is `None` for one that's no array.
 * **The caller** decides whether to convert, and to which kind. `declare` goes by its
   options, and then by what the variable is. It also has the rules that depend on more than
   the variable, such as that the text of a local one is dropped.
-* **`Shell::assign_env_var`** gives subscripts their meaning, once the variable is what it
+* **`Reference::resolve`** gives subscripts their meaning, once the variable is what it
   should be.
 
 ## Alternatives
