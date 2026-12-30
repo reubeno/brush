@@ -38,22 +38,6 @@ cases:
       \1: 1
       declare -a a=([3]="y" [4]="x" [6]="z")
 
-  # TODO(arrays): the parser doesn't read these keys, so the list is refused.
-  - name: "A key with a space or a bracket in a quoted list isn't run"
-    ignore_stderr: true
-    stdin: |
-      for k in 'a $(touch ran)' 'a[$(touch ran)]' 'a $(touch ran) [b'; do
-        declare -A "m=([$k]=x)"; echo "$?"
-      done
-      [[ -e ran ]] && echo "the value was run"
-      echo "done"
-    expected_exit_code: 0
-    expected_stdout: |
-      1
-      1
-      1
-      done
-
   # Bash expands a subscript in arithmetic. brush refuses it, unless it's a plain expression.
   - name: "A subscript within a subscript isn't expanded when it's evaluated"
     ignore_stderr: true

@@ -188,8 +188,24 @@ impl<R: std::io::BufRead> Parser<R> {
 
     fn tokenize(&mut self) -> Result<Vec<Token>, crate::error::ParseError> {
         // First we tokenize the input, according to the policy implied by provided options.
-        let mut tokenizer = Tokenizer::new(&mut self.reader, &self.options.tokenizer_options());
+        let options = self.options.tokenizer_options();
+        Self::collect_tokens(Tokenizer::new(&mut self.reader, &options))
+    }
 
+    /// Tokenizes the input as the value of a compound array assignment on its own.
+    fn tokenize_compound_assignment_value(
+        &mut self,
+    ) -> Result<Vec<Token>, crate::error::ParseError> {
+        let options = self.options.tokenizer_options();
+        Self::collect_tokens(Tokenizer::for_compound_assignment_value(
+            &mut self.reader,
+            &options,
+        ))
+    }
+
+    fn collect_tokens(
+        mut tokenizer: Tokenizer<'_, R>,
+    ) -> Result<Vec<Token>, crate::error::ParseError> {
         tracing::debug!(target: "tokenize", "Tokenizing...");
 
         let mut tokens = vec![];
@@ -247,7 +263,7 @@ pub(crate) fn parse_compound_assignment_value(
     options: &ParserOptions,
 ) -> Option<Vec<String>> {
     let mut parser = Parser::new(input.as_bytes(), options);
-    let tokens = parser.tokenize().ok()?;
+    let tokens = parser.tokenize_compound_assignment_value().ok()?;
     let tokens = Tokens { tokens: &tokens };
     let elements = peg::token_parser::compound_assignment_value(&tokens, options).ok()?;
     Some(elements.into_iter().cloned().collect())

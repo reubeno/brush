@@ -434,7 +434,6 @@ cases:
       echo "status: $?"
 
   - name: "Compound assignment with a bracket in an element's key"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted, escaped or nested one
     ignore_stderr: true
     stdin: |
       # One element at a time, since the order in which they're listed can differ.
@@ -445,7 +444,6 @@ cases:
       m=([a[1]]=1); declare -p m
 
   - name: "Associative array with a bracket in a key is read back from declare -p"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted one
     stdin: |
       declare -A m
       m["x]"]=1
@@ -455,7 +453,6 @@ cases:
       echo "${m["x]"]}"
 
   - name: "Compound assignment with an unquoted blank in an element's key"
-    known_failure: true # TODO(tokenizer): the blank ends the word, so brush stores the key `[a` with the value `b]=1`
     stdin: |
       declare -A m
       m=([a b]=1)
@@ -469,6 +466,71 @@ cases:
       echo x[[]*y
       x[[]*y
       echo "not reached"
+
+  - name: "Compound assignment with an expansion holding a bracket in an element's key"
+    stdin: |
+      declare -A m
+      m=([${unset:-]}]=1); declare -p m
+      m+=([$(echo "[a] ]")]=2); echo "${m["[a] ]"]}"
+      declare -A n=([`echo ]`]=3); declare -p n
+
+  - name: "Compound assignment with operators, comment signs and newlines in an element's key"
+    stdin: |
+      shopt -s extglob
+      declare -A m
+      m=([(]=1); declare -p m
+      m=([a;b|c&d]=1); declare -p m
+      m=([a <<b #c]=1); declare -p m
+      m=([a+(b]=1); declare -p m
+      m=([a
+      b]=1); echo "${!m[@]}"
+      # In a command substitution, whose end depends on it, too.
+      echo "$(declare -A n=( [)]=1); declare -p n)"
+
+  - name: "Compound assignment with unquoted blanks in a bracket that isn't a key"
+    stdin: |
+      # Only a bracket that starts an element holds blanks.
+      a=([a-c]x [x y]z *[q r) # [ in a comment
+      declare -p a
+
+  - name: "Compound assignment with a blank in a key, after what isn't a [[ command"
+    stdin: |
+      declare -A m
+      echo =~ && m=([a b]=1); declare -p m
+      echo =~
+      m=([c d]=2); declare -p m
+      echo [[; m=([e f]=3); declare -p m
+
+  - name: "Compound assignment with a blank in a key, after a [[ that isn't a command"
+    stdin: |
+      declare -A m
+      echo [[ x
+      m=([a b]=1); declare -p m
+      echo [[ && m=([c d]=2); declare -p m
+      echo \
+      [[ && m=([e f]=3); declare -p m
+      cat <<[[
+      x
+      [[
+      m=([g h]=4); declare -p m
+
+  - name: "Compound assignment with an unclosed bracket at the start of an element"
+    stdin: |
+      try() { (eval "$1" && echo "accepted: $1") 2>/dev/null || echo "rejected: $1"; }
+      declare -A m
+      try 'm=([a[]=1)'
+      try 'm=([)'
+      try 'm=(x [k=1)'
+      try 'm=(["k]=1")'
+      try 'declare -A n=([k)'
+      try 'm=(["["]=1)'
+      try 'm=(x[ "[")'
+
+  - name: "A key with a blank or a bracket in a list that's given as text"
+    stdin: |
+      for k in 'a b' 'a $(echo c)' 'a[$(echo c)]'; do
+        declare -A "m=([$k]=x)"; echo "$?"; declare -p m
+      done
 
   - name: "Compound assignment appends to an element with [key]+="
     known_failure: true # TODO(parser): an element's += isn't parsed, so the word is taken as a value

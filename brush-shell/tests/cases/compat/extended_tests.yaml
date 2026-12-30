@@ -708,3 +708,50 @@ cases:
     stdin: |
       [[ aab =~ ^((a(a))(b))$ ]] && echo "${BASH_REMATCH[@]}"
       [[ ab =~ ( (a) ) ]] || echo "blanks count"
+
+  - name: "A regex that looks like a compound assignment"
+    stdin: |
+      # The bracket after the paren doesn't start an element's key.
+      [[ 'a=x' =~ a=([^[]*) && 'b=y' =~ (b=([^[]*)) ]] && echo "${BASH_REMATCH[2]}"
+
+  - name: "A regex that looks like a compound assignment after an operator in its parens"
+    stdin: |
+      # None of these ends the regex, let alone the `[[`.
+      [[ 'k=1;a=x[' =~ (^|;)a=([^[;]*) ]] && echo "${BASH_REMATCH[2]}"
+      [[ ';a=x[' =~ (;a=([^[]*)) ]] && echo "${BASH_REMATCH[2]}"
+      [[ 'k&a=x[' =~ (&|]])a=([^[]*) ]] && echo "${BASH_REMATCH[2]}"
+      [[ $'k\na=x[' =~ (;|
+      )a=([^[]*) ]] && echo "${BASH_REMATCH[2]}"
+
+  - name: "A regex that looks like a compound assignment in a command substitution"
+    stdin: |
+      echo $(true && [[ 'k=v' =~ k=([^[]*) ]] && echo "${BASH_REMATCH[1]}")
+
+  - name: "A regex that looks like a compound assignment wherever a [[ command can start"
+    stdin: |
+      x='a=v['
+      if [[ $x =~ a=([^[]*) ]]; then echo 1; fi
+      if false; then :; elif [[ $x =~ a=([^[]*) ]]; then echo 2; else [[ $x =~ a=([^[]*) ]]; fi
+      while ! [[ $x =~ a=([^[]*) ]]; do :; done; echo 3
+      until [[ $x =~ a=([^[]*) ]]; do :; done; { [[ $x =~ a=([^[]*) ]]; echo 4; }
+      for i in 5; do [[ $x =~ a=([^[]*) ]]; echo 5; done
+      false || [[ $x =~ a=([^[]*) ]] && echo 6
+      case x in x) [[ $x =~ a=([^[]*) ]] && echo 7;; esac
+      ([[ $x =~ a=([^[]*) ]]) && echo 8
+      f() [[ $x =~ a=([^[]*) ]]
+      f && echo 9
+      function g [[ $x =~ a=([^[]*) ]]
+      g && echo 10
+      time -p [[ $x =~ a=([^[]*) ]]
+      echo 11
+      cat <<END; [[ $x =~ a=([^[]*) ]] && echo 12
+      text
+      END
+      [[ $x =~ a=([^[]*) ]] && echo 13
+      # Over several lines, after a comment, and in a command substitution.
+      if # comment
+        [[ $x &&
+          $x =~ a=([^[]*) ]]
+      then echo 14; fi
+      echo "$( [[ $x ]]  &&  [[ $x =~ a=([^[]*) ]] && echo 15)"
+    ignore_stderr: true # what `time` reports
