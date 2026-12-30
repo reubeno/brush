@@ -100,7 +100,9 @@ impl JobManager {
             }
         }
 
-        let id = self.jobs.len() + 1;
+        // One more than the highest in use, as in bash. The number of jobs isn't enough: it
+        // repeats an ID once an earlier job is gone.
+        let id = self.jobs.iter().map(|job| job.id).max().unwrap_or(0) + 1;
         job.id = id;
         job.annotation = JobAnnotation::Current;
         self.jobs.push(job);
