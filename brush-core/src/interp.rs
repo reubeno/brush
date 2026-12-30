@@ -1683,9 +1683,8 @@ async fn expand_assignment_argument(
     let arg = match (&assignment.value, &*words) {
         (ast::AssignmentValue::Array(list), OperandWords::Declarations { read, words }) => {
             let declaration = read(&words.iter().map(String::as_str).collect::<Vec<_>>());
-            declaration
-                .assign_list(shell, params, assignment, list)
-                .await?;
+            // (Boxed, since most commands have none.)
+            Box::pin(declaration.assign_list(shell, params, assignment, list)).await?;
             CommandArg::from(assignment.name.to_string())
         }
         // (With braces, it's a word like any other.)

@@ -33,7 +33,7 @@ not, and is `None` for one that's no array.
 * **The caller** decides whether to convert, and to which kind. `declare` goes by its
   options, and then by what the variable is. It also has the rules that depend on more than
   the variable, such as that the text of a local one is dropped.
-* **`Reference::resolve`** gives subscripts their meaning, once the variable is what it
+* **`Reference::key_to_assign`** gives subscripts their meaning, once the variable is what it
   should be.
 
 ## Alternatives
