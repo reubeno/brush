@@ -958,3 +958,48 @@ cases:
       declare -A m
       : "${m[$k]:=p}" "${m[i + 1]:=q}"
       echo "${m[x y]} ${m[i + 1]} ${#m[@]}"
+
+  - name: "The value of an element's assignment is expanded before its subscript"
+    known_failure: true # TODO(arrays): the subscript is expanded first
+    stdin: |
+      i=0
+      a[$((i++))]=$i
+      declare -p a
+
+  - name: "Assigning to an element with an empty subscript fails"
+    known_failure: true # TODO(arrays): an empty subscript is taken as element 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1)
+      a[]=x
+      echo "status: $?"
+      declare -p a
+
+  - name: "Assigning to an element with an empty key fails"
+    known_failure: true # TODO(arrays): the element is stored under an empty key
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m[$unset]=1
+      echo "status: $?"
+      m[""]=1
+      echo "status: $?"
+      declare -p m
+
+  - name: "Arithmetic takes the subscript of an associative array as a key"
+    known_failure: true # TODO(arithmetic): it's evaluated as a number
+    stdin: |
+      declare -A m
+      ((m[k] = 5))
+      let 'm[k]+=1'
+      echo "${m[k]} ${#m[@]}"
+
+  - name: "The integer attribute applies to lists and appended text"
+    known_failure: true # TODO(variables): they aren't evaluated
+    stdin: |
+      declare -ai a
+      a=(1+1 2*3)
+      a+=(1+2)
+      declare -i n=5
+      n+=n
+      echo "${a[*]} $n"

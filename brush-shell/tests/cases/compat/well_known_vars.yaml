@@ -298,3 +298,9 @@ cases:
       unset BASH_ARGV; echo "BASH_ARGV: $?"
       unset FUNCNAME; echo "FUNCNAME: $?"
 
+  - name: "Assigning to an element of BASH_ALIASES defines an alias"
+    known_failure: true # TODO(variables): it's ignored
+    ignore_stderr: true
+    stdin: |
+      BASH_ALIASES[zz]='echo hi'
+      alias zz; echo "status: $?"
