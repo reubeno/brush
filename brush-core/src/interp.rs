@@ -1683,8 +1683,9 @@ async fn expand_assignment_argument(
     let arg = match (&assignment.value, &*words) {
         (ast::AssignmentValue::Array(list), OperandWords::Declarations { read, words }) => {
             let declaration = read(&words.iter().map(String::as_str).collect::<Vec<_>>());
-            // (Boxed, since most commands have none.)
-            Box::pin(declaration.assign_list(shell, params, assignment, list)).await?;
+            declaration
+                .assign_list(shell, params, assignment, list)
+                .await?;
             CommandArg::from(assignment.name.to_string())
         }
         // (With braces, it's a word like any other.)
@@ -1764,7 +1765,9 @@ async fn apply_assignment(
             let options = AssignmentOptions::builder()
                 .append(assignment.append)
                 .build();
-            return lists::assign_words(shell, params, variable_name, words, options).await;
+            // (Boxed for its size, which every command would pay for.)
+            let assigned = lists::assign_words(shell, params, variable_name, words, options);
+            return Box::pin(assigned).await;
         }
     };
 
