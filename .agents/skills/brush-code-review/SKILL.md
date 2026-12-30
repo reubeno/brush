@@ -60,7 +60,18 @@ timeout 10 "$repo/target/debug/brush" --norc --noprofile -c 'SNIPPET'; echo "sta
 - If there's no binary, or a command fails for reasons unrelated to the
   change, fall back to asking (see above).
 
-## 1. Design: overreach and layering
+## 1. Design: approach, overreach and layering
+
+**First, challenge the approach.** Read the linked issue, if any, and state
+the problem without describing the proposed solution. Which constraints are
+actual requirements, and which come from the current implementation? Compare
+the proposal with at least one materially different approach. Could a simpler
+design address the root cause with fewer tradeoffs? Is there a fundamentally
+better way to model the required behavior that would handle a broader set
+of use cases with less complexity?
+
+If several findings stem from the same design decision, lead with that
+decision and use the concrete failures to explain why it matters.
 
 Each part of brush has one job. The parser turns text into syntax and knows
 nothing about a running shell. `brush-core` owns shell semantics: expansion,
