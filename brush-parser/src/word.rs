@@ -759,26 +759,74 @@ pub fn parse_list(
 /// * `options` - The parser options to use.
 pub fn split_subscript<'a>(text: &'a str, options: &ParserOptions) -> Option<(&'a str, &'a str)> {
     let text = text.strip_prefix('[')?;
-    // Most subscripts hold nothing that matters.
-    let end = text.find(['[', ']', '\\', '\'', '"', '$', '`'])?;
-    if let Some((subscript, rest)) = text.split_at_checked(end)
-        && let Some(rest) = rest.strip_prefix(']')
-    {
-        return Some((subscript, rest));
-    }
-    // Many of the others are a quoted string in which nothing is expanded.
-    if let Some(quote @ ('"' | '\'')) = text.chars().next()
-        && let Some((quoted, rest)) = text.get(1..).and_then(|text| text.split_once(quote))
-        && (quote == '\'' || !quoted.contains(['$', '`', '\\']))
-        && let Some(rest) = rest.strip_prefix(']')
-    {
-        return text
-            .get(..quoted.len() + 2)
-            .map(|subscript| (subscript, rest));
+    if let Some(end) = simple_subscript_end(text) {
+        let (subscript, rest) = text.split_at_checked(end)?;
+        return Some((subscript, rest.strip_prefix(']')?));
     }
     let subscript = tokenizer::subscript_body(text, &options.tokenizer_options()).ok()?;
     let rest = text.strip_prefix(subscript)?.strip_prefix(']')?;
     Some((subscript, rest))
+}
+
+/// Returns where a subscript ends, given the text after its opening bracket, if it only has quoted
+/// strings and expansions that are simple to skip. That's most of them, and spares starting a tokenizer.
+///
+/// Returns `None` for any other text, whether or not the subscript ends.
+fn simple_subscript_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut in_double_quotes = false;
+    let mut i = 0;
+    loop {
+        i = match bytes.get(i)? {
+            b']' if !in_double_quotes => return Some(i),
+            b'\\' | b'`' => return None,
+            b'[' if !in_double_quotes => return None,
+            b'\'' if !in_double_quotes => i + 2 + text.get(i + 1..)?.find('\'')?,
+            b'"' => {
+                in_double_quotes = !in_double_quotes;
+                i + 1
+            }
+            b'$' => simple_expansion_end(bytes, i)?,
+            _ => i + 1,
+        };
+    }
+}
+
+/// Returns where the expansion that starts with the `$` at an index ends, or for one without braces or
+/// parentheses, an index within it. It's `None` unless it's like `$name`, `${name}`, or `$((1 + $name))`.
+fn simple_expansion_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let is_in_name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    match bytes.get(start + 1)? {
+        b'{' => {
+            let name = start + 2;
+            let end = name
+                + bytes
+                    .get(name..)?
+                    .iter()
+                    .take_while(|b| is_in_name(b))
+                    .count();
+            (end > name && bytes.get(end) == Some(&b'}')).then_some(end + 1)
+        }
+        b'(' if bytes.get(start + 2) == Some(&b'(') => {
+            let mut open_parens = 0;
+            let mut i = start + 3;
+            loop {
+                match bytes.get(i)? {
+                    b'(' => open_parens += 1,
+                    b')' if open_parens > 0 => open_parens -= 1,
+                    b')' => return (bytes.get(i + 1) == Some(&b')')).then_some(i + 2),
+                    b'$' if bytes.get(i + 1).is_some_and(is_in_name) => (),
+                    b' ' | b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'<' | b'>' | b'!' | b'?'
+                    | b':' => (),
+                    byte if is_in_name(byte) => (),
+                    _ => return None,
+                }
+                i += 1;
+            }
+        }
+        byte if is_in_name(byte) => Some(start + 1),
+        _ => None,
+    }
 }
 
 /// Parses the part of an array assignment before its `(`, i.e. a name and equals sign (e.g., `a=`,
@@ -2274,6 +2322,37 @@ mod tests {
         ] {
             assert_eq!(parse(text), None, "for {text:?}");
         }
+    }
+
+    /// The two ways to find the end of a subscript have to agree.
+    #[test]
+    fn simple_subscripts_end_where_the_tokenizer_says() {
+        const PIECES: [&str; 24] = [
+            "a", "1", " ", "]", "[", "'", "\"", "\\", "`", "$", "$a", "${a}", "${", "}", "$((",
+            "$(", "(", ")", "))", "+", "#", "<", "=", "é",
+        ];
+        let options = ParserOptions::default().tokenizer_options();
+        let mut simple = 0;
+        let mut texts = vec![String::new()];
+        for _ in 0..4 {
+            texts = texts
+                .iter()
+                .flat_map(|text| {
+                    PIECES
+                        .iter()
+                        .map(move |piece| std::format!("{text}{piece}"))
+                })
+                .collect();
+            for text in &texts {
+                let text = std::format!("{text}]=x");
+                if let Some(end) = simple_subscript_end(&text) {
+                    let expected = tokenizer::subscript_body(&text, &options).map(str::len);
+                    assert_eq!(expected.ok(), Some(end), "for {text:?}");
+                    simple += 1;
+                }
+            }
+        }
+        assert!(simple > 1000);
     }
 
     #[test]

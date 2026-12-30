@@ -536,11 +536,26 @@ async fn expand_words(
             continue;
         }
 
-        // The subscript is found again once the word is expanded.
-        let before_value = word.value.strip_suffix(value).unwrap_or_default();
-        let mut text = expansion::basic_expand_word(shell, params, before_value).await?;
-        text.push_str(&expand_as(shell, params, value, kind).await?);
+        // No tilde is expanded in a subscript here.
+        let arithmetic = expansion::WordKind::ArithmeticExpression;
+        let expanded = expand_as(shell, params, subscript, arithmetic).await?;
+        let value = expand_as(shell, params, value, kind).await?;
+        if !expanded.contains(['[', ']', '\\', '\'', '"', '$', '`']) {
+            elements.push(Element::Keyed {
+                subscript: expanded,
+                append,
+                value,
+            });
+            continue;
+        }
 
+        // What it expanded to can move the end of the subscript, so find that again.
+        let text = Element::Keyed {
+            subscript: expanded,
+            append,
+            value,
+        }
+        .into_text();
         elements.push(match split_element(shell, &text) {
             Some((subscript, append, value)) => Element::Keyed {
                 subscript: subscript.to_owned(),

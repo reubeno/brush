@@ -172,3 +172,11 @@ cases:
       n='q=~'; declare $n; echo "$q"
       n='z=(1 2)'; declare -a $n; declare -p z
       v='[1]=x'; declare w$v; declare -p w
+
+  - name: "A tilde at the start of a key isn't expanded"
+    stdin: |
+      HOME=/home/me
+      i=1
+      declare -A m
+      declare m=([~]=a [~/$i]=b)
+      echo "${m["~"]} ${m["~/1"]}"
