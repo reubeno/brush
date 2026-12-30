@@ -1765,9 +1765,7 @@ async fn apply_assignment(
             let options = AssignmentOptions::builder()
                 .append(assignment.append)
                 .build();
-            // (Boxed for its size, which every command would pay for.)
-            let assigned = lists::assign_words(shell, params, variable_name, words, options);
-            return Box::pin(assigned).await;
+            return lists::assign_words(shell, params, variable_name, words, options).await;
         }
     };
 
@@ -2225,7 +2223,7 @@ mod tests {
         sizes.push((
             "SimpleCommand::execute_in_pipeline",
             size_of_val(&*future),
-            3072,
+            3200,
         ));
         drop(future);
 

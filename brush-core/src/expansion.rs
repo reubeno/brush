@@ -886,6 +886,9 @@ pub(crate) async fn expand_subscript(
     subscript: &str,
     kind: ArrayKind,
 ) -> Result<String, error::Error> {
+    if !may_expand(subscript) {
+        return Ok(subscript.to_owned());
+    }
     // No tilde is expanded in arithmetic, where it's an operator.
     let kind = match kind {
         ArrayKind::Associative => WordKind::Scalar,
@@ -895,7 +898,11 @@ pub(crate) async fn expand_subscript(
         kind,
         ..Default::default()
     };
-    basic_expand_word_with_options(shell, params, subscript, &options).await
+    // (Boxed for its size, which every command would pay for.)
+    Box::pin(basic_expand_word_with_options(
+        shell, params, subscript, &options,
+    ))
+    .await
 }
 
 fn expansion_to_pattern(expansion: Expansion) -> patterns::Pattern {
