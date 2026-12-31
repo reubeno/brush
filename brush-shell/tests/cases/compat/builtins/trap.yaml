@@ -270,7 +270,6 @@ cases:
       echo "after"
 
   - name: "trap ERR - has access to BASH_COMMAND"
-    known_failure: true # TODO(traps): ERR trap basic execution not implemented
     stdin: |
       trap 'echo "ERR for: $BASH_COMMAND"' ERR
       nonexistent_command_xyz 2>/dev/null
@@ -923,7 +922,6 @@ cases:
       echo "done"
 
   - name: "DEBUG trap - BASH_COMMAND reports commands before expansion"
-    known_failure: true # TODO: BASH_COMMAND improvements required
     stdin: |
       value=world
       trap 'case $BASH_COMMAND in echo*|declare*|printf*) echo "cmd: <$BASH_COMMAND>";; esac' DEBUG
@@ -1049,6 +1047,19 @@ cases:
       trap 'echo x' USR1
       trap -P USR1
 
+  - name: "BASH_COMMAND shows a command as it was written, with aliases replaced"
+    stdin: |
+      shopt -s expand_aliases
+      alias say='echo "said"'
+      v="a  b"
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      say $v 'x' "$(true)"
+      x=1 y='a b' true <<< hi
+      declare q=(1 "$v")
+      cat <<X
+      $v
+      X
+
   - name: "BASH_COMMAND doesn't change while a trap is handled"
     stdin: |
       f() { true; echo "in f: $BASH_COMMAND"; }
@@ -1057,3 +1068,48 @@ cases:
       trap - DEBUG
       trap 'true; echo "$BASH_COMMAND"' ERR
       false
+
+  - name: "DEBUG trap - runs in a function before its body"
+    stdin: |
+      f() { echo "body: $? $#"; }
+      trap '[[ ${FUNCNAME[0]} == f ]] && echo "$# args: $BASH_COMMAND"; false' DEBUG
+      set -T
+      (exit 2)
+      f 'a b' $HOME
+      set +T
+      f
+
+  - name: "DEBUG trap - an expansion error in the handler ends the shell"
+    known_failure: true # TODO(trap): the error is shown, and the shell goes on
+    ignore_stderr: true # error wording differs
+    stdin: |
+      trap ': ${unset:?}' DEBUG
+      echo "not reached"
+
+  - name: "BASH_COMMAND in a command's own arguments is that command"
+    known_failure: true # TODO(BASH_COMMAND): it's set after the arguments are expanded
+    stdin: |
+      true
+      echo "$BASH_COMMAND"
+
+  - name: "BASH_COMMAND doesn't change in a command substitution of a trap handler"
+    known_failure: true # TODO(BASH_COMMAND): the substitution's commands set it
+    stdin: |
+      trap 'echo "$(true; echo "$BASH_COMMAND")"' ERR
+      false
+
+  - name: "BASH_COMMAND shows a subshell or an eval that fails"
+    known_failure: true # TODO(BASH_COMMAND): a subshell doesn't set it, and eval's command replaces eval in it
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' ERR
+      (exit 3)
+      eval 'false x'
+
+  - name: "BASH_COMMAND is set whatever its attributes are"
+    known_failure: true # TODO(BASH_COMMAND): it's set as any other variable is
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      declare -u BASH_COMMAND
+      true x
+      readonly BASH_COMMAND
+      true y

@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    fmt::{Display, Write as _},
+    fmt::Display,
     path::{Path, PathBuf},
 };
 
@@ -156,13 +156,6 @@ impl From<CommandArg> for String {
 }
 
 impl CommandArg {
-    const fn to_string_len_hint(&self) -> usize {
-        match self {
-            Self::String(s) => s.len(),
-            Self::Assignment(_) => 0,
-        }
-    }
-
     pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
         match self {
             Self::String(s) => escape::quote_if_needed(s, escape::QuoteMode::SingleQuote),
@@ -305,8 +298,15 @@ fn compose_env(
     env
 }
 
+/// Does what's to be done right before a command is executed.
+///
+/// # Arguments
+///
+/// * `cmd` - The command.
+/// * `source` - The command as it was written, for `BASH_COMMAND`.
 pub(crate) async fn on_preexecute(
     cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
+    source: &ast::SimpleCommand,
 ) -> Result<(), error::Error> {
     // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
     // executing commands). As in bash, `set -a` doesn't export it. For the commands of a trap
@@ -315,40 +315,29 @@ pub(crate) async fn on_preexecute(
         cmd.shell.assign_env_var(
             "BASH_COMMAND",
             None,
-            variables::ShellValueLiteral::Scalar(format_command_args(&cmd.args)),
+            variables::ShellValueLiteral::Scalar(source.to_string()),
             env::AssignmentOptions::builder()
                 .ignore_allexport(true)
                 .build(),
         )?;
     }
 
-    // Fire the DEBUG trap if one is registered.
-    if cmd.shell.traps().handles(traps::TrapSignal::Debug) {
-        let _ = cmd
-            .shell
-            .invoke_trap_handler(traps::TrapSignal::Debug, &cmd.params)
-            .await?;
-    }
+    run_debug_trap(&mut cmd.shell, &cmd.params).await;
 
     Ok(())
 }
 
-fn format_command_args(args: &[CommandArg]) -> String {
-    let capacity = args
-        .iter()
-        .map(CommandArg::to_string_len_hint)
-        .sum::<usize>()
-        + args.len().saturating_sub(1);
-    let mut result = String::with_capacity(capacity);
-
-    for (i, arg) in args.iter().enumerate() {
-        if i > 0 {
-            result.push(' ');
-        }
-        let _ = write!(result, "{arg}");
+/// Runs the `DEBUG` trap if one is registered and applies here. What it returns, or an error in
+/// it, doesn't affect the command that it runs before.
+async fn run_debug_trap(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) {
+    if shell.traps().handles(traps::TrapSignal::Debug) {
+        let _ = shell
+            .invoke_trap_handler(traps::TrapSignal::Debug, params)
+            .await;
     }
-
-    result
 }
 
 /// Represents a simple command to be executed.
@@ -813,6 +802,9 @@ pub(crate) async fn invoke_shell_function(
         context
             .shell
             .enter_function(context.command_name.as_str(), &function, positional_args)?;
+
+    // The `DEBUG` trap also runs before the body, if the function inherits it.
+    run_debug_trap(&mut shell, &context.params).await;
 
     // A function executes within the current shell process and shares its caller's open files,
     // so the parameters are passed through by shared reference rather than cloned. This prevents

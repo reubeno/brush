@@ -1202,6 +1202,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
 
+        // The command as it was written, but with an alias replaced.
+        let mut source = Cow::Borrowed(self);
+
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
         let status_change_count_before_expansion = context.shell.last_exit_status_change_count();
@@ -1281,6 +1284,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                 // N.B. Tokenizing first releases our borrow of the shell's aliases,
                                 // so we can take a mutable borrow of the shell to expand the words.
                                 let alias_words = tokenize_alias_body(&context.shell, alias_value);
+                                source = Cow::Owned(Self {
+                                    word_or_name: Some(alias_value.clone().into()),
+                                    ..self.clone()
+                                });
+
                                 let mut alias_pieces =
                                     expand_words(&mut context.shell, &params, alias_words).await?;
 
@@ -1340,7 +1348,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(context, params, cmd_name, &assignments, args).await {
+            match execute_command(context, params, cmd_name, &assignments, args, &source).await {
                 Ok(result) => Ok(result),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
@@ -1389,6 +1397,7 @@ async fn execute_command(
     cmd_name: String,
     assignments: &[&ast::Assignment],
     args: Vec<CommandArg>,
+    source: &ast::SimpleCommand,
 ) -> Result<ExecutionSpawnResult, error::Error> {
     // Run the command in a new ephemeral environment scope, for its variable assignments.
     let mut scoped;
@@ -1424,7 +1433,7 @@ async fn execute_command(
     cmd.process_group_id = context.process_group_id;
 
     // Run through any pre-execution hooks as best effort.
-    let _ = commands::on_preexecute(&mut cmd).await;
+    let _ = commands::on_preexecute(&mut cmd, source).await;
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?
