@@ -1202,14 +1202,19 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
 
-        // The command as it was written, but with an alias replaced.
-        let mut source = Cow::Borrowed(self);
+        // The words that are aliases, by their position in the suffix (`None` for the command's
+        // name), and what they stand for. There can be several, as an alias may be empty.
+        let mut aliases = vec![];
 
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
         let status_change_count_before_expansion = context.shell.last_exit_status_change_count();
 
-        for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
+        let items = prefix_iter
+            .chain(cmd_name_items.iter())
+            .map(|item| (None, item))
+            .chain(suffix_iter.enumerate().map(|(i, item)| (Some(i), item)));
+        for (suffix_index, item) in items {
             match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
@@ -1284,11 +1289,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                 // N.B. Tokenizing first releases our borrow of the shell's aliases,
                                 // so we can take a mutable borrow of the shell to expand the words.
                                 let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                source = Cow::Owned(Self {
-                                    word_or_name: (!alias_words.is_empty())
-                                        .then(|| alias_words.join(" ").into()),
-                                    ..self.clone()
-                                });
+                                aliases.push((suffix_index, alias_words.join(" ")));
 
                                 let mut alias_pieces =
                                     expand_words(&mut context.shell, &params, alias_words).await?;
@@ -1349,7 +1350,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(context, params, cmd_name, &assignments, args, &source).await {
+            // Boxed to keep this future small, as most commands have no alias.
+            let replaced = (!aliases.is_empty()).then(|| Box::new(replace_aliases(self, aliases)));
+            let source = replaced.as_deref().unwrap_or(self);
+            match execute_command(context, params, cmd_name, &assignments, args, source).await {
                 Ok(result) => Ok(result),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
@@ -1434,11 +1438,36 @@ async fn execute_command(
     cmd.process_group_id = context.process_group_id;
 
     // Run through any pre-execution hooks as best effort.
-    let _ = commands::on_preexecute(&mut cmd, source).await;
+    commands::on_preexecute(&mut cmd, source).await;
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?
     cmd.execute().await
+}
+
+/// Returns the command with its aliases replaced.
+///
+/// # Arguments
+///
+/// * `command` - The command as it was written.
+/// * `aliases` - The position of each alias in the suffix, in order, or `None` for the command's
+///   name; and the text to put there. A word is removed if its text is empty.
+fn replace_aliases(
+    command: &ast::SimpleCommand,
+    aliases: Vec<(Option<usize>, String)>,
+) -> ast::SimpleCommand {
+    let mut command = command.clone();
+    // Go backwards, so that removing a word doesn't move those that are still to be replaced.
+    for (suffix_index, text) in aliases.into_iter().rev() {
+        let word = (!text.is_empty()).then(|| ast::Word::from(text));
+        match (suffix_index, &mut command.suffix) {
+            (Some(i), Some(ast::CommandSuffix(items))) => {
+                items.splice(i..=i, word.map(CommandPrefixOrSuffixItem::Word));
+            }
+            _ => command.word_or_name = word,
+        }
+    }
+    command
 }
 
 /// Tokenizes the body of an alias into the unexpanded words that should replace the aliased command

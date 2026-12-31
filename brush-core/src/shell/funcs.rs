@@ -86,6 +86,10 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
 
     /// Invokes a function defined in this shell, returning its execution result.
     ///
+    /// If the function inherits the `DEBUG` trap (e.g. with `set -T`), the trap runs before its body,
+    /// as it does for a function that's called by a command. `BASH_COMMAND` is then still the
+    /// command that last ran, since there's none for this call.
+    ///
     /// # Arguments
     ///
     /// * `name` - The name of the function to invoke.

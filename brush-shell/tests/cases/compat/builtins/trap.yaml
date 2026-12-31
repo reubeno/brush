@@ -1111,18 +1111,27 @@ cases:
       eval 'false x'
 
   - name: "BASH_COMMAND is set as written if it has the uppercase attribute"
-    known_failure: true # TODO(BASH_COMMAND): it's set as any other variable is
     stdin: |
       trap 'echo "$BASH_COMMAND"' DEBUG
       declare -u BASH_COMMAND
       true x
 
   - name: "BASH_COMMAND is set even if it's readonly"
-    known_failure: true # TODO(BASH_COMMAND): it's set as any other variable is
     stdin: |
       trap 'echo "$BASH_COMMAND"' DEBUG
       readonly BASH_COMMAND
       true y
+
+  - name: "BASH_COMMAND stays as it is once it is an array"
+    stdin: |
+      trap 'echo "$BASH_COMMAND"; declare -p BASH_COMMAND' DEBUG
+      declare -a BASH_COMMAND
+      true x
+
+  - name: "BASH_COMMAND doesn't replace a local variable with that name"
+    stdin: |
+      f() { local BASH_COMMAND=mine; true x; echo "$BASH_COMMAND"; }
+      f
 
   - name: "BASH_COMMAND shows redirections after the words"
     stdin: |
@@ -1142,6 +1151,15 @@ cases:
       trap 'echo "$BASH_COMMAND"' DEBUG
       padded x
       empty true
+
+  - name: "BASH_COMMAND shows aliases that follow empty ones"
+    stdin: |
+      shopt -s expand_aliases
+      alias empty='' say='echo'
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      empty say ok
+      x=1 empty empty say ok >&1
+      empty true say
 
   - name: "BASH_COMMAND shows a here-document with a quoted delimiter"
     known_failure: true # TODO(BASH_COMMAND): bash always shows it in single quotes

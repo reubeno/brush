@@ -307,24 +307,25 @@ fn compose_env(
 pub(crate) async fn on_preexecute(
     cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
     source: &ast::SimpleCommand,
-) -> Result<(), error::Error> {
-    // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
-    // executing commands). As in bash, `set -a` doesn't export it. For the commands of a trap
-    // handler, it stays what it was when the trap was triggered.
+) {
+    // For the commands of a trap handler, BASH_COMMAND stays what it was when the trap was
+    // triggered.
     if !cmd.shell.call_stack().is_any_trap_active() {
-        cmd.shell.assign_env_var(
-            "BASH_COMMAND",
-            None,
-            variables::ShellValueLiteral::Scalar(source.to_string()),
-            env::AssignmentOptions::builder()
-                .ignore_allexport(true)
-                .build(),
-        )?;
+        set_bash_command(cmd.shell.env_mut(), source.to_string());
     }
 
     run_debug_trap(&mut cmd.shell, &cmd.params).await;
+}
 
-    Ok(())
+/// Sets `BASH_COMMAND`. This isn't an assignment by the script: as in bash, the variable's
+/// attributes (e.g. readonly), `set -a`, and a local variable with that name have no effect on it.
+fn set_bash_command(env: &mut env::ShellEnvironment, command: String) {
+    const NAME: &str = "BASH_COMMAND";
+    if let Some(var) = env.get_mut_using_policy(NAME, env::EnvironmentLookup::OnlyInGlobal) {
+        var.replace_text(command);
+    } else {
+        let _ = env.set_global(NAME, variables::ShellVariable::new(command));
+    }
 }
 
 /// Runs the `DEBUG` trap if one is registered and applies here. What it returns, or an error in
