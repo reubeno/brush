@@ -243,6 +243,23 @@ cases:
       declare -a i=(1)
       { declare -A r i=x o=2; echo "status: $?"; declare -p r i o; } 2>&1 | sed 's/^.*line [0-9]*: //'
 
+  - name: "Errors of declarations name the variable"
+    stdin: |
+      # Whether the command is named too differs.
+      show() { sed -E 's/^.*(line [0-9]+|error): ((declare|local|unset): )?//'; }
+      readonly r=1
+      readonly -a a=(1)
+      declare -a i=(1)
+      declare -A m=([k]=v)
+      { declare -A i=([k]=x) o=2; } 2>&1 | show
+      { declare -a m=(1); } 2>&1 | show
+      { declare -A r=([k]=x); } 2>&1 | show
+      { declare a[0]=(1); } 2>&1 | show
+      { declare a[0]=2; } 2>&1 | show
+      { declare +r r; } 2>&1 | show
+      f() { local -I +r r; }
+      { f; } 2>&1 | show
+
   - name: "declare -A keeps an unset variable unset"
     stdin: |
       declare v
