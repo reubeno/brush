@@ -70,6 +70,85 @@ fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Only a command that's bound to a key sees the line being edited. For one that's typed, the
+/// variables are unset, which is how scripts tell the two apart.
+#[test]
+fn only_bound_commands_see_the_edit_buffer() -> anyhow::Result<()> {
+    let mut session = start_reedline_session()?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send_line(
+        r#"show() { echo "LINE""=[${READLINE_LINE-unset}] POINT=[${READLINE_POINT-unset}]"; }"#,
+    )?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send_line("show")?;
+    session
+        .expect("LINE=[unset] POINT=[unset]")
+        .context("a typed command saw an edit buffer")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send_line(r#"bind -x '"\C-t": show'"#)?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send("ab\x14")?;
+    session
+        .expect("LINE=[ab] POINT=[2]")
+        .context("a bound command didn't see the edit buffer")?;
+
+    Ok(())
+}
+
+/// A bound command can change the line being edited. Once the line runs, the variables are gone.
+#[test]
+fn bound_command_changes_the_line() -> anyhow::Result<()> {
+    let mut session = start_reedline_session()?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send_line(
+        r#"show() { echo "$1""=[${READLINE_LINE-unset}] [${READLINE_POINT-unset}]"; }"#,
+    )?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send_line("change() { READLINE_LINE='show CHANGED'; READLINE_POINT=12; }")?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send_line(r#"bind -x '"\C-t": change'"#)?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send("ab\x14")?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send_line("")?;
+    session
+        .expect("CHANGED=[unset] [unset]")
+        .context("the changed line didn't run, or saw an edit buffer")?;
+
+    Ok(())
+}
+
+/// The `DEBUG` trap sees the line being edited only when it runs for a bound command.
+#[test]
+fn debug_trap_sees_the_edit_buffer_of_bound_commands() -> anyhow::Result<()> {
+    let mut session = start_reedline_session()?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send_line(r#"bind -x '"\C-t": :'"#)?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send_line(
+        r#"trap 'echo "TRAP""=[${READLINE_LINE-unset}] [${READLINE_POINT-unset}]"' DEBUG"#,
+    )?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send_line(":")?;
+    session
+        .expect("TRAP=[unset] [unset]")
+        .context("the trap saw an edit buffer for a typed command")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send("ab\x14")?;
+    session
+        .expect("TRAP=[ab] [2]")
+        .context("the trap didn't see the edit buffer for a bound command")?;
+
+    Ok(())
+}
+
 /// Enter ends the line, which decides whether it's complete, and is part of what runs. Reedline
 /// leaves it out of the line that it hands over.
 #[test]
