@@ -1003,3 +1003,12 @@ cases:
       declare -i n=5
       n+=n
       echo "${a[*]} $n"
+
+  - name: "Case attributes convert the whole of an element that's appended to"
+    stdin: |
+      a=(AB); declare -l a[0]+=C; declare -p a
+      b=(ab); declare -u b[0]+=c; declare -p b
+      c=(aB); declare -c c[0]+=C; declare -p c
+      d=(AB CD); declare -l d; d[1]+=E; d+=F; declare -p d
+      declare -A m=([k]=AB); declare -l m[k]+=C; declare -p m
+      declare -A n=([k]=ab [0]=cd); declare -u n; n[k]+=c; n+=e; declare -p n | tr ' ' '\n' | sort

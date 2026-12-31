@@ -248,7 +248,6 @@ impl ShellVariable {
     ///
     /// * `value` - The value to assign to the variable.
     /// * `append` - Whether or not to append the value to the preexisting value.
-    #[expect(clippy::too_many_lines)]
     pub fn assign(&mut self, value: ShellValueLiteral, append: bool) -> Result<(), error::Error> {
         if self.is_readonly() {
             return Err(error::ErrorKind::ReadonlyVariable.into());
@@ -289,17 +288,7 @@ impl ShellVariable {
             match &mut self.value {
                 ShellValue::String(base) => match value {
                     ShellValueLiteral::Scalar(suffix) => {
-                        if treat_as_int {
-                            let int_value = base
-                                .parse::<i64>()
-                                .unwrap_or(0)
-                                .wrapping_add(suffix.parse::<i64>().unwrap_or(0));
-                            base.clear();
-                            base.push_str(int_value.to_string().as_str());
-                        } else {
-                            base.push_str(suffix.as_str());
-                            Self::apply_value_transforms(base, treat_as_int, update_transform);
-                        }
+                        Self::append_to_value(base, &suffix, treat_as_int, update_transform);
                         Ok(())
                     }
                     ShellValueLiteral::Array(_) => {
@@ -433,6 +422,7 @@ impl ShellVariable {
         }
 
         let treat_as_int = self.is_treated_as_integer();
+        let update_transform = self.get_update_transform();
         let value = self.convert_value_str_for_assignment(value);
 
         match &mut self.value {
@@ -440,44 +430,17 @@ impl ShellVariable {
                 let key = get_key_for_indexed_array(arr, array_index.as_str())?;
 
                 if append {
-                    let existing_value = arr.get(&key).map_or("", |v| v.as_str());
-
-                    let mut new_value;
-                    if treat_as_int {
-                        new_value = existing_value
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                            .wrapping_add(value.parse::<i64>().unwrap_or(0))
-                            .to_string();
-                    } else {
-                        new_value = existing_value.to_owned();
-                        new_value.push_str(value.as_str());
-                    }
-
-                    arr.insert(key, new_value);
+                    let element = arr.entry(key).or_default();
+                    Self::append_to_value(element, &value, treat_as_int, update_transform);
                 } else {
                     arr.insert(key, value);
                 }
-
                 Ok(())
             }
             ShellValue::AssociativeArray(arr) => {
                 if append {
-                    let existing_value = arr.get(array_index.as_str()).map_or("", |v| v.as_str());
-
-                    let mut new_value;
-                    if treat_as_int {
-                        new_value = existing_value
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                            .wrapping_add(value.parse::<i64>().unwrap_or(0))
-                            .to_string();
-                    } else {
-                        new_value = existing_value.to_owned();
-                        new_value.push_str(value.as_str());
-                    }
-
-                    arr.insert(array_index, new_value.clone());
+                    let element = arr.entry(array_index).or_default();
+                    Self::append_to_value(element, &value, treat_as_int, update_transform);
                 } else {
                     arr.insert(array_index, value);
                 }
@@ -518,6 +481,23 @@ impl ShellVariable {
         s
     }
 
+    /// Appends to the text of a variable or an element, as the variable's attributes say: an integer
+    /// is added to, and the case of the whole text is converted.
+    fn append_to_value(
+        base: &mut String,
+        suffix: &str,
+        treat_as_int: bool,
+        update_transform: ShellVariableUpdateTransform,
+    ) {
+        if treat_as_int {
+            let number = |s: &str| s.parse::<i64>().unwrap_or(0);
+            *base = number(base).wrapping_add(number(suffix)).to_string();
+        } else {
+            base.push_str(suffix);
+            Self::apply_value_transforms(base, treat_as_int, update_transform);
+        }
+    }
+
     fn apply_value_transforms(
         s: &mut String,
         treat_as_int: bool,
@@ -529,12 +509,12 @@ impl ShellVariable {
             match update_transform {
                 ShellVariableUpdateTransform::None => (),
                 ShellVariableUpdateTransform::Lowercase => *s = (*s).to_lowercase(),
-                ShellVariableUpdateTransform::Uppercase => *s = (*s).to_uppercase(),
+                ShellVariableUpdateTransform::Uppercase => *s = s.chars().map(uppercase).collect(),
                 ShellVariableUpdateTransform::Capitalize => {
                     // This isn't really title-case; only the first character is capitalized.
                     *s = s.to_lowercase();
                     if let Some(c) = s.chars().next() {
-                        s.replace_range(0..1, &c.to_uppercase().to_string());
+                        s.replace_range(..c.len_utf8(), uppercase(c).encode_utf8(&mut [0; 4]));
                     }
                 }
             }
@@ -1117,6 +1097,15 @@ impl ShellValue {
             }
             Self::Dynamic { getter, .. } => getter(shell).to_assignable_str(index, shell),
         }
+    }
+}
+
+/// Returns the uppercase form of a character. As in bash, one whose form is longer (e.g. `ß`) stays.
+fn uppercase(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) => upper,
+        _ => c,
     }
 }
 

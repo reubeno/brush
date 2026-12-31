@@ -605,6 +605,15 @@ cases:
       another+=efg
       declare -p another
 
+  - name: "Case attributes and characters that aren't ASCII"
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      declare -c s=éA; declare -p s
+      s=ßA; s+=B; declare -p s
+      declare -c a; a=(éA ÉA ''); a[0]+=B; declare -p a
+      declare -u u=ßé; declare -p u
+
   - name: "Lowercase attribute"
     stdin: |
       declare var=value
