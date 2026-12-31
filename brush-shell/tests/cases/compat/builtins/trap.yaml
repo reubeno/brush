@@ -1098,18 +1098,62 @@ cases:
       trap 'echo "$(true; echo "$BASH_COMMAND")"' ERR
       false
 
-  - name: "BASH_COMMAND shows a subshell or an eval that fails"
-    known_failure: true # TODO(BASH_COMMAND): a subshell doesn't set it, and eval's command replaces eval in it
+  - name: "BASH_COMMAND shows a subshell that fails"
+    known_failure: true # TODO(BASH_COMMAND): a subshell doesn't set it
     stdin: |
       trap 'echo "$BASH_COMMAND"' ERR
       (exit 3)
+
+  - name: "BASH_COMMAND shows an eval that fails"
+    known_failure: true # TODO(BASH_COMMAND): the command in it replaces eval
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' ERR
       eval 'false x'
 
-  - name: "BASH_COMMAND is set whatever its attributes are"
+  - name: "BASH_COMMAND is set as written if it has the uppercase attribute"
     known_failure: true # TODO(BASH_COMMAND): it's set as any other variable is
     stdin: |
       trap 'echo "$BASH_COMMAND"' DEBUG
       declare -u BASH_COMMAND
       true x
+
+  - name: "BASH_COMMAND is set even if it's readonly"
+    known_failure: true # TODO(BASH_COMMAND): it's set as any other variable is
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
       readonly BASH_COMMAND
       true y
+
+  - name: "BASH_COMMAND shows redirections after the words"
+    stdin: |
+      trap 'log+=("$BASH_COMMAND")' DEBUG
+      >/dev/null x=1 true a 2>&1 b
+      true >&02 <(true) >(true; true)
+      true <<X >/dev/null y
+      text
+      X
+      trap - DEBUG
+      printf '%s\n' "${log[@]}"
+
+  - name: "BASH_COMMAND shows the words of an alias one space apart"
+    stdin: |
+      shopt -s expand_aliases
+      alias padded='  true   "a  b"  ' empty=''
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      padded x
+      empty true
+
+  - name: "BASH_COMMAND shows a here-document with a quoted delimiter"
+    known_failure: true # TODO(BASH_COMMAND): bash always shows it in single quotes
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      true <<"X"
+      text
+      X
+
+  - name: "DEBUG trap - runs in a function before the function's own redirections"
+    stdin: |
+      f() { echo body; } >/dev/null
+      trap 'echo "${FUNCNAME[0]:-main}: $BASH_COMMAND"' DEBUG
+      set -T
+      f

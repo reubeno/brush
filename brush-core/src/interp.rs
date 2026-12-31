@@ -1285,7 +1285,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                 // so we can take a mutable borrow of the shell to expand the words.
                                 let alias_words = tokenize_alias_body(&context.shell, alias_value);
                                 source = Cow::Owned(Self {
-                                    word_or_name: Some(alias_value.clone().into()),
+                                    word_or_name: (!alias_words.is_empty())
+                                        .then(|| alias_words.join(" ").into()),
                                     ..self.clone()
                                 });
 
