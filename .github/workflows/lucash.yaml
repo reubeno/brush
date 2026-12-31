@@ -1,4 +1,4 @@
-name: "Lucash advisory shell audit"
+name: "Lucash shell audit"
 
 on:
   pull_request:
@@ -27,8 +27,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Advisory while existing findings are reviewed. The existing ShellCheck
-      # workflow remains the gate for its own checks.
+      # The existing ShellCheck workflow remains separate.
       - name: "Audit tracked shell scripts"
-        continue-on-error: true
         uses: lucash-org/lucash-audit-action@7f3983497ef915a02f98b206fb495f7a6e08608c # v1.1.0
