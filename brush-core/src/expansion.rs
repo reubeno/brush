@@ -10,6 +10,7 @@ use itertools::Itertools;
 use crate::ExecutionParameters;
 use crate::arithmetic;
 use crate::braceexpansion;
+use crate::case_convert;
 use crate::commands;
 use crate::env;
 use crate::error;
@@ -1876,7 +1877,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .await?;
 
                 transform_expansion(expanded_parameter, async |s| {
-                    Self::pattern_to_first_char(s, expanded_pattern.as_ref(), |c| c.to_uppercase())
+                    Self::pattern_to_first_char(
+                        s,
+                        expanded_pattern.as_ref(),
+                        case_convert::to_uppercase_char,
+                    )
                 })
                 .await
             }
@@ -1892,9 +1897,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .await?;
 
                 transform_expansion(expanded_parameter, async |s| {
-                    Self::pattern_to_string(s.as_str(), expanded_pattern.as_ref(), |str| {
-                        str.to_uppercase()
-                    })
+                    Self::pattern_to_string(
+                        s.as_str(),
+                        expanded_pattern.as_ref(),
+                        case_convert::to_uppercase,
+                    )
                 })
                 .await
             }
@@ -1910,7 +1917,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .await?;
 
                 transform_expansion(expanded_parameter, async |s| {
-                    Self::pattern_to_first_char(s, expanded_pattern.as_ref(), |c| c.to_lowercase())
+                    Self::pattern_to_first_char(
+                        s,
+                        expanded_pattern.as_ref(),
+                        case_convert::to_lowercase_char,
+                    )
                 })
                 .await
             }
@@ -1926,9 +1937,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .await?;
 
                 transform_expansion(expanded_parameter, async |s| {
-                    Self::pattern_to_string(s.as_str(), expanded_pattern.as_ref(), |str| {
-                        str.to_lowercase()
-                    })
+                    Self::pattern_to_string(
+                        s.as_str(),
+                        expanded_pattern.as_ref(),
+                        case_convert::to_lowercase,
+                    )
                 })
                 .await
             }
@@ -2346,14 +2359,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         Ok(value.to_string())
     }
 
-    fn pattern_to_first_char<F, I>(
+    fn pattern_to_first_char<F>(
         s: String,
         pattern: Option<&patterns::Pattern>,
         transform: F,
     ) -> Result<String, error::Error>
     where
-        F: Fn(char) -> I,
-        I: Iterator<Item = char>,
+        F: Fn(char) -> char,
     {
         if let Some(first_char) = s.chars().next() {
             let applicable = if let Some(pattern) = pattern {
@@ -2363,11 +2375,9 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             };
 
             if applicable {
-                if let Some(upper_char) = transform(first_char).next() {
-                    let mut result = upper_char.to_string();
-                    result.extend(s.chars().skip(1));
-                    return Ok(result);
-                }
+                let mut result = transform(first_char).to_string();
+                result.extend(s.chars().skip(1));
+                return Ok(result);
             }
         }
 
@@ -2434,7 +2444,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 prompt::expand_prompt(self.shell, self.params, s, &options).await
             }
             brush_parser::word::ParameterTransformOp::CapitalizeInitial => {
-                Ok(to_initial_capitals(s))
+                Ok(case_convert::uppercase_first_char(s))
             }
             brush_parser::word::ParameterTransformOp::ExpandEscapeSequences => {
                 let (result, _) =
@@ -2459,8 +2469,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     Ok(escape::force_quote(s, escape::QuoteMode::SingleQuote))
                 }
             }
-            brush_parser::word::ParameterTransformOp::ToLowerCase => Ok(s.to_lowercase()),
-            brush_parser::word::ParameterTransformOp::ToUpperCase => Ok(s.to_uppercase()),
+            brush_parser::word::ParameterTransformOp::ToLowerCase => {
+                Ok(case_convert::to_lowercase(s))
+            }
+            brush_parser::word::ParameterTransformOp::ToUpperCase => {
+                Ok(case_convert::to_uppercase(s))
+            }
             brush_parser::word::ParameterTransformOp::ToAssignmentLogic
             | brush_parser::word::ParameterTransformOp::ToAttributeFlags => {
                 unreachable!("covered in caller")
@@ -2518,25 +2532,6 @@ fn coalesce_expansions(mut expansions: Vec<Expansion>) -> Expansion {
 
             acc
         })
-}
-
-fn to_initial_capitals(s: &str) -> String {
-    let mut result = String::new();
-    let mut capitalize_next = true;
-
-    for c in s.chars() {
-        if c.is_whitespace() {
-            capitalize_next = true;
-            result.push(c);
-        } else if capitalize_next {
-            result.push_str(c.to_uppercase().to_string().as_str());
-            capitalize_next = false;
-        } else {
-            result.push(c);
-        }
-    }
-
-    result
 }
 
 async fn transform_expansion<F, FReturn>(
@@ -2703,9 +2698,15 @@ mod tests {
     }
 
     #[test]
-    fn test_to_initial_capitals() {
-        assert_eq!(to_initial_capitals("ab bc cd"), String::from("Ab Bc Cd"));
-        assert_eq!(to_initial_capitals(" a "), String::from(" A "));
-        assert_eq!(to_initial_capitals(""), String::new());
+    fn test_uppercase_first_char() {
+        assert_eq!(
+            crate::case_convert::uppercase_first_char("ab bc cd"),
+            String::from("Ab bc cd")
+        );
+        assert_eq!(
+            crate::case_convert::uppercase_first_char(" a "),
+            String::from(" a ")
+        );
+        assert_eq!(crate::case_convert::uppercase_first_char(""), String::new());
     }
 }
