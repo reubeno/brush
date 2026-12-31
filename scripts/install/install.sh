@@ -172,7 +172,7 @@ detect_target() (
 
     case "${os}" in
         Darwin)
-            target="${arch}-apple-darwin"
+            detected_target="${arch}-apple-darwin"
             ;;
         Linux)
             # Prefer the glibc build, which needs glibc 2.34 or newer. Whenever that
@@ -182,16 +182,16 @@ detect_target() (
             # `sort -C` succeeds if its input is already in order; with -V that's a
             # version comparison, so this asks whether 2.34 <= glibc_version.
             if printf '2.34\n%s\n' "${glibc_version}" | sort -CV 2>/dev/null; then
-                target="${arch}-unknown-linux-gnu"
+                detected_target="${arch}-unknown-linux-gnu"
             else
-                target="${arch}-unknown-linux-musl"
+                detected_target="${arch}-unknown-linux-musl"
             fi
             ;;
         *)
             die "unsupported OS: ${os}"
             ;;
     esac
-    printf '%s\n' "${target}"
+    printf '%s\n' "${detected_target}"
 )
 
 # Prints the git tag of the release to install.
@@ -205,12 +205,12 @@ resolve_release_tag() (
     # check below refers to the same release.
     latest_url="$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" ||
         die "could not determine latest release"
-    tag="${latest_url##*/}"
-    case "${tag}" in
+    resolved_tag="${latest_url##*/}"
+    case "${resolved_tag}" in
         brush-shell-v*) ;;
         *) die "could not determine latest release" ;;
     esac
-    printf '%s\n' "${tag}"
+    printf '%s\n' "${resolved_tag}"
 )
 
 # Downloads the release archive into `tmp_dir` and checks it against its
