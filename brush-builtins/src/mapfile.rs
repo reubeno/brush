@@ -120,6 +120,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
             return Ok(ExecutionExitCode::GeneralError.into());
         }
 
+        // Assigning would refuse a readonly array too, but only once the input is read.
+        if let Some((_, var)) = context.shell.env().get(&self.array_var_name)
+            && var.is_readonly()
+        {
+            return Err(ErrorKind::ReadonlyVariable.into());
+        }
+
         // Read!
         let lines = self.read_lines(input_file).await?;
 
