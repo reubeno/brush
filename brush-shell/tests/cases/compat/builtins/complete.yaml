@@ -428,7 +428,6 @@ cases:
 
   - name: "complete -p shows an empty -F function name unquoted"
     min_oracle_version: "5.3" # not checked against older versions
-    known_failure: true # TODO(complete): brush shows it as ''
     stdin: |
       complete -F '' c
       complete -p c
