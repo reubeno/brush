@@ -58,8 +58,12 @@ impl CommandFdInjectionExt for std::process::Command {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        self.fd_mappings(fd_mappings)
-            .map_err(|_e| error::ErrorKind::ChildCreationFailure)?;
+        if !fd_mappings.is_empty() {
+            // `command_fds::CommandFdExt::fd_mappings` always installs a `pre_exec` closure,
+            // which disables `std::process::Command`'s `posix_spawn` fast path even when empty.
+            self.fd_mappings(fd_mappings)
+                .map_err(|_e| error::ErrorKind::ChildCreationFailure)?;
+        }
 
         Ok(())
     }
@@ -122,4 +126,41 @@ fn pre_exec_lead_session() -> Result<(), std::io::Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+mod tests {
+    use std::io::{Read as _, Seek as _};
+
+    use super::*;
+
+    #[test]
+    fn inject_fds_empty_spawns_command() -> anyhow::Result<()> {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "printf ok"]);
+        cmd.inject_fds(std::iter::empty())?;
+
+        let output = cmd.output()?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ok");
+        Ok(())
+    }
+
+    #[test]
+    fn inject_fds_maps_extra_fd() -> anyhow::Result<()> {
+        let mut file = tempfile::tempfile()?;
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "printf hello >&3"]);
+        cmd.inject_fds(std::iter::once((3, file.try_clone()?.into())))?;
+
+        let status = cmd.status()?;
+        assert!(status.success());
+
+        file.rewind()?;
+        let mut buf = String::new();
+        file.read_to_string(&mut buf)?;
+        assert_eq!(buf, "hello");
+        Ok(())
+    }
 }

@@ -2,12 +2,12 @@ use itertools::Itertools;
 use std::{io::Write, sync::LazyLock};
 
 use brush_core::{
-    ErrorKind, ExecutionResult, builtins,
+    Error, ErrorKind, ExecutionResult, builtins,
     env::{self, AssignmentOptions, EnvironmentLookup, EnvironmentScope},
     parser::ast,
     variables::{
-        self, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
-        ShellVariableUpdateTransform,
+        self, ArrayKind, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType,
+        ShellVariable, ShellVariableUpdateTransform,
     },
 };
 
@@ -333,17 +333,22 @@ impl DeclareCommand {
             if var.is_readonly()
                 && (initial_value.is_some() || change(&self.make_readonly) == Some(false))
             {
-                return Err(ErrorKind::ReadonlyVariable.into());
+                return Err(Error::from(ErrorKind::ReadonlyVariable).for_variable(&name));
             }
             context.shell.env_mut().add(&name, var, scope)?;
         } else if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
             // A bare `readonly -a name` doesn't retype an existing variable.
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
-                if change(&self.make_associative_array).is_some() {
-                    var.convert_to_associative_array()?;
-                }
-                if change(&self.make_indexed_array).is_some() {
-                    var.convert_to_indexed_array()?;
+                if let Err(err) = self.convert_to_requested_kind(var) {
+                    // As in bash, the operands after this one are still declared, except if it has
+                    // a list, or if the error ends the shell: `readonly` is a special builtin.
+                    let ends_shell =
+                        matches!(verb, DeclareVerb::Readonly) && context.shell.options().posix_mode;
+                    if ends_shell || matches!(initial_value, Some(ShellValueLiteral::Array(_))) {
+                        return Err(err.for_variable(&name));
+                    }
+                    writeln!(context.stderr(), "{}: {name}: {err}", context.command_name)?;
+                    return Ok(false);
                 }
             }
         } else {
@@ -367,7 +372,7 @@ impl DeclareCommand {
 
         // For an element, a readonly variable is refused before the subscript is evaluated.
         if assigned_index.is_some() && initial_value.is_some() && var.is_readonly() {
-            return Err(ErrorKind::ReadonlyVariable.into());
+            return Err(Error::from(ErrorKind::ReadonlyVariable).for_variable(&name));
         }
 
         // As in bash, text for an array goes to its first element, except with readonly.
@@ -391,10 +396,22 @@ impl DeclareCommand {
         }
 
         if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
-            self.apply_attributes_after_update(var, verb)?;
+            self.apply_attributes_after_update(var, verb)
+                .map_err(|err| err.for_variable(&name))?;
         }
 
         Ok(true)
+    }
+
+    /// Makes the variable an array of the kind that `-a` or `-A` asks for, if either is given.
+    fn convert_to_requested_kind(&self, var: &mut ShellVariable) -> Result<(), brush_core::Error> {
+        if change(&self.make_associative_array).is_some() {
+            var.convert_to_array_kind(ArrayKind::Associative)?;
+        }
+        if change(&self.make_indexed_array).is_some() {
+            var.convert_to_array_kind(ArrayKind::Indexed)?;
+        }
+        Ok(())
     }
 
     /// Returns whether an array is asked for by an option or a subscript, and not only by a value.
@@ -476,7 +493,8 @@ impl DeclareCommand {
                     }
                     ast::AssignmentName::ArrayElementName(var_name, index) => {
                         if matches!(assignment.value, ast::AssignmentValue::Array(_)) {
-                            return Err(ErrorKind::AssigningListToArrayMember.into());
+                            let err = Error::from(ErrorKind::AssigningListToArrayMember);
+                            return Err(err.for_variable(&assignment.name.to_string()));
                         }
 
                         name = var_name.to_owned();

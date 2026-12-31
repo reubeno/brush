@@ -296,11 +296,24 @@ cases:
       mapfile -t arr -n 1 <<< $'a\nb'; declare -p arr
 
   - name: "mapfile into an invalid name fails"
-    known_failure: true # TODO(mapfile): an invalid name is accepted
     ignore_stderr: true
     stdin: |
       mapfile -t 1bad <<< a; echo "rc=$?"
       mapfile -t -- -x <<< a; echo "rc=$?"
+      mapfile -t 'a[0]' <<< a; echo "rc=$?"
+      mapfile -t '' <<< a; echo "rc=$?"
+
+  - name: "mapfile leaves the input unread if it can't assign to the array"
+    ignore_stderr: true
+    stdin: |
+      readonly r
+      declare -A m
+      for name in 1bad '' r m; do
+        { mapfile -t "$name"; echo "rc=$?"; read -r line; echo "$line"; } <<X
+      first
+      second
+      X
+      done
 
   - name: "mapfile option values may begin with a hyphen"
     known_failure: true # TODO(mapfile): such a value is taken for an option

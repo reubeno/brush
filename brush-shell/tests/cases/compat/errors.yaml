@@ -622,7 +622,7 @@ cases:
       unalias nosuch 2>&1 | strip
 
   - name: "An assignment error drops the rest of the line"
-    known_failure: true # TODO(errors): runs the rest of the line
+    known_failure: true # TODO(errors): the rest of the line isn't abandoned
     ignore_stderr: true
     stdin: |
       readonly r=1
