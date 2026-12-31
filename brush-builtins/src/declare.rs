@@ -339,11 +339,14 @@ impl DeclareCommand {
         } else if let Some(var) = context.shell.env_mut().get_mut_using_policy(&name, lookup) {
             // A bare `readonly -a name` doesn't retype an existing variable.
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
-                if change(&self.make_associative_array).is_some() {
-                    var.convert_to_array_kind(ArrayKind::Associative)?;
-                }
-                if change(&self.make_indexed_array).is_some() {
-                    var.convert_to_array_kind(ArrayKind::Indexed)?;
+                if let Err(err) = self.convert_to_requested_kind(var) {
+                    // As in bash, the operands after this one are still declared, except if it has
+                    // a list.
+                    if matches!(initial_value, Some(ShellValueLiteral::Array(_))) {
+                        return Err(err);
+                    }
+                    writeln!(context.stderr(), "{}: {name}: {err}", context.command_name)?;
+                    return Ok(false);
                 }
             }
         } else {
@@ -395,6 +398,17 @@ impl DeclareCommand {
         }
 
         Ok(true)
+    }
+
+    /// Makes the variable an array of the kind that `-a` or `-A` asks for, if either is given.
+    fn convert_to_requested_kind(&self, var: &mut ShellVariable) -> Result<(), brush_core::Error> {
+        if change(&self.make_associative_array).is_some() {
+            var.convert_to_array_kind(ArrayKind::Associative)?;
+        }
+        if change(&self.make_indexed_array).is_some() {
+            var.convert_to_array_kind(ArrayKind::Indexed)?;
+        }
+        Ok(())
     }
 
     /// Returns whether an array is asked for by an option or a subscript, and not only by a value.

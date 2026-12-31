@@ -227,7 +227,6 @@ cases:
       declare -p BASH_ALIASES
 
   - name: "declare reports a failing operand and goes on"
-    known_failure: true # TODO(declare): stops at the first operand it can't apply instead of going on to the next
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -237,6 +236,12 @@ cases:
       declare -a m p=3
       echo "status: $?"
       declare -p o p
+
+  - name: "declare -A reports each operand it can't convert and goes on"
+    stdin: |
+      readonly r=1
+      declare -a i=(1)
+      { declare -A r i=x o=2; echo "status: $?"; declare -p r i o; } 2>&1 | sed 's/^.*line [0-9]*: //'
 
   - name: "declare -A keeps an unset variable unset"
     stdin: |
