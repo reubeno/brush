@@ -62,9 +62,7 @@ fetch() {
 }
 
 download() {
-    url="$1"
-    destination="$2"
-    fetch -o "${destination}" "${url}" || die "failed to download ${url}"
+    fetch -o "$2" "$1" || die "failed to download $1"
 }
 
 # macOS ships shasum rather than sha256sum.

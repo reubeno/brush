@@ -124,8 +124,7 @@ if [[ ! -f "$script_path" ]]; then
 fi
 
 # Verify shells exist and are executable
-for shell_name in oracle_shell test_shell; do
-    shell_path="${!shell_name}"
+for shell_path in "$oracle_shell" "$test_shell"; do
     if ! command -v "$shell_path" >/dev/null 2>&1; then
         echo -e "${RED}Error: Shell not found or not executable: $shell_path${NC}" >&2
         exit 1
