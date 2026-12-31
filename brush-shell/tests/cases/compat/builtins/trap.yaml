@@ -1003,7 +1003,6 @@ cases:
       echo "rc=$?"
 
   - name: "DEBUG trap - exit in the handler ends the shell"
-    known_failure: true # TODO(trap): an exit in the DEBUG trap is ignored
     stdin: |
       trap 'exit 4' DEBUG
       echo not-reached
@@ -1080,7 +1079,6 @@ cases:
       f
 
   - name: "DEBUG trap - an expansion error in the handler ends the shell"
-    known_failure: true # TODO(trap): the error is shown, and the shell goes on
     ignore_stderr: true # error wording differs
     stdin: |
       trap ': ${unset:?}' DEBUG
@@ -1122,11 +1120,20 @@ cases:
       readonly BASH_COMMAND
       true y
 
-  - name: "BASH_COMMAND stays as it is once it is an array"
+  - name: "BASH_COMMAND can't be assigned to"
     stdin: |
-      trap 'echo "$BASH_COMMAND"; declare -p BASH_COMMAND' DEBUG
-      declare -a BASH_COMMAND
+      trap 'BASH_COMMAND=mine; echo "$BASH_COMMAND"' DEBUG
       true x
+
+  - name: "BASH_COMMAND stays unset once it's unset"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      unset BASH_COMMAND
+      true
+      declare -p BASH_COMMAND
+      BASH_COMMAND=mine
+      true
+      echo "$BASH_COMMAND"
 
   - name: "BASH_COMMAND doesn't replace a local variable with that name"
     stdin: |
@@ -1168,6 +1175,28 @@ cases:
       true <<"X"
       text
       X
+
+  - name: "DEBUG trap - return in the handler returns from the function"
+    stdin: |
+      set -T
+      f() { echo "f $1"; echo "end of f"; } >&2
+      trap '[[ ${FUNCNAME[0]}:$BASH_COMMAND == "$at" ]] && return 7' DEBUG
+      at="f:f 1"
+      f 1
+      echo "at the start: $?"
+      at='f:echo "end of f"'
+      f 2
+      echo "before a command: $?"
+
+  - name: "DEBUG trap - exit in the handler ends the shell from a function"
+    stdin: |
+      set -T
+      f() { echo "in f"; }
+      trap '[[ ${FUNCNAME[0]} == f ]] && exit 7' DEBUG
+      (f; echo "not reached")
+      echo "status: $?"
+      f
+      echo "not reached"
 
   - name: "DEBUG trap - runs in a function before the function's own redirections"
     stdin: |

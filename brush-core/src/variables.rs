@@ -187,18 +187,6 @@ impl ShellVariable {
         self
     }
 
-    /// Replaces the variable's text, whatever its attributes are. An array stays as it is. This is for
-    /// variables that the shell itself keeps up to date.
-    ///
-    /// # Arguments
-    ///
-    /// * `text` - The new text.
-    pub(crate) fn replace_text(&mut self, text: String) {
-        if !self.value.is_array() {
-            self.value = ShellValue::String(text);
-        }
-    }
-
     /// Converts the variable to an indexed array. An unset value stays unset.
     pub fn convert_to_indexed_array(&mut self) -> Result<(), error::Error> {
         // As in bash, a readonly variable is refused even when it is already an array.

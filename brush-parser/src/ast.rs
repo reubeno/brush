@@ -1617,7 +1617,7 @@ impl IoRedirect {
             Self::File(fd_num, kind, target) => {
                 // As in bash, `>&2` is shown in full, as `1>&2`, and `<&-` as `0>&-`.
                 if let Some(default_fd) = kind.duplicated_fd()
-                    && let Some(source) = target.literal_descriptor()
+                    && let Some(source) = target.descriptor()
                 {
                     let fd_num = fd_num.unwrap_or(default_fd);
                     let kind = if source == "-" {
@@ -1739,27 +1739,25 @@ pub enum IoFileRedirectTarget {
 }
 
 impl IoFileRedirectTarget {
-    /// Returns the file descriptor to duplicate, if it's given literally: as a number, with a `-`
-    /// after it if it's to be moved, or as just a `-` to close one.
-    fn literal_descriptor(&self) -> Option<String> {
+    /// Returns how to display the file descriptor to duplicate, if it's certain to be one: a number,
+    /// or anything with a `-` after it, which moves or closes the descriptor.
+    fn descriptor(&self) -> Option<String> {
         let text = match self {
             Self::Fd(fd) => return Some(fd.to_string()),
             Self::Duplicate(word) => word.value.as_str(),
             Self::Filename(_) | Self::ProcessSubstitution(..) => return None,
         };
-        if text == "-" {
-            return Some(text.to_owned());
-        }
 
-        let (digits, suffix) = match text.strip_suffix('-') {
-            Some(digits) => (digits, "-"),
+        let (source, suffix) = match text.strip_suffix('-') {
+            Some(source) => (source, "-"),
             None => (text, ""),
         };
-        if !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+        let is_number = !source.is_empty() && source.bytes().all(|b| b.is_ascii_digit());
+        match source.parse::<IoFd>() {
+            // Without leading zeros.
+            Ok(fd) if is_number => Some(std::format!("{fd}{suffix}")),
+            _ => (suffix == "-").then(|| text.to_owned()),
         }
-        let fd: IoFd = digits.parse().ok()?;
-        Some(std::format!("{fd}{suffix}"))
     }
 }
 

@@ -194,7 +194,6 @@ cases:
   #
 
   - name: "Quoting the command name suppresses alias expansion"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias e='echo aliased'
@@ -388,3 +387,17 @@ cases:
       alias d='declare x=$v'
       d
       declare -p x
+
+  - name: "Only a word that's written as an alias's name is replaced"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      shopt -s expand_aliases
+      alias say='echo said'
+      cmd='say b' word=say
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      say a
+      $cmd
+      $word c
+      \say d
+      'say' e
+      "say" f

@@ -1275,12 +1275,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             .await?;
 
                     if args.is_empty() {
-                        if let Some(cmd_name) = next_args.first() {
-                            // Aliases are only expanded when `expand_aliases` is enabled; it's
+                        if !next_args.is_empty() {
+                            // Only a word that's written as an alias's name is one, not `\name` or
+                            // `$var`. They're only expanded when `expand_aliases` is enabled; it's
                             // enabled by default for interactive shells.
                             if context.shell.options().expand_aliases
                                 && let Some(alias_value) =
-                                    context.shell.aliases().get(cmd_name.as_str())
+                                    context.shell.aliases().get(arg.value.as_str())
                             {
                                 //
                                 // TODO(#57): This is a total hack; aliases are supposed to be
@@ -1437,8 +1438,10 @@ async fn execute_command(
     let mut cmd = commands::SimpleCommand::new(shell, params, cmd_name, args);
     cmd.process_group_id = context.process_group_id;
 
-    // Run through any pre-execution hooks as best effort.
-    commands::on_preexecute(&mut cmd, source).await;
+    // Run through any pre-execution hooks.
+    if let Some(result) = commands::on_preexecute(&mut cmd, source).await {
+        return Ok(result.into());
+    }
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?

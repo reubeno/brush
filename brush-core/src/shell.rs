@@ -110,6 +110,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The status of each of the commands in the last pipeline.
     last_pipeline_statuses: Vec<u8>,
 
+    /// The simple command that's running or ran last, as it was written; see `BASH_COMMAND`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    current_command: String,
+
     /// Clone depth from the original ancestor shell.
     depth: usize,
 
@@ -180,6 +184,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             aliases: self.aliases.clone(),
             last_exit_status: self.last_exit_status,
             last_exit_status_change_count: self.last_exit_status_change_count,
+            current_command: self.current_command.clone(),
             last_pipeline_statuses: self.last_pipeline_statuses.clone(),
             name: self.name.clone(),
             args: self.args.clone(),
@@ -414,6 +419,11 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         self.last_exit_status_change_count
     }
 
+    /// Sets what [`Self::current_command`] returns.
+    pub(crate) fn set_current_command(&mut self, command: String) {
+        self.current_command = command;
+    }
+
     pub(crate) const fn command_number(&self) -> usize {
         self.command_number
     }
@@ -598,6 +608,12 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
     pub fn set_last_exit_status(&mut self, status: u8) {
         self.last_exit_status = status;
         self.last_exit_status_change_count += 1;
+    }
+
+    /// Returns the simple command that's running or ran last, as it was written. While a trap is
+    /// handled, it's the one that was running when the trap was triggered.
+    pub fn current_command(&self) -> &str {
+        &self.current_command
     }
 
     /// Returns the key bindings helper for the shell.

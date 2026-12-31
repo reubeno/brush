@@ -456,6 +456,11 @@ cases:
       f() { a >&02 3<&04-; }
       declare -f f
 
+  - name: "Displaying a function that moves descriptors named by words"
+    stdin: |
+      f() { a <&$x-; a >&x-; a <&"3"-; a 4>&$x-; a >&"$x-"; }
+      declare -f f
+
   - name: "Displaying a function with redirections before and between words"
     stdin: |
       f() { >o x=1 a 2>&1 b <i c; <i; x=1 >o; }
@@ -494,6 +499,7 @@ cases:
       f arg | sort
 
   - name: "An exported function with redirections runs in a new shell"
+    incompatible_platforms: ["wasi"] # It can't start another shell
     stdin: |
       f() { { echo "a $1"; } 2>&1; } >&2
       export -f f
