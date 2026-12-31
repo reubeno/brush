@@ -379,3 +379,12 @@ cases:
       exp E1=val
       echo "E1=$E1"
       declare -p E1
+
+  - name: "An assignment in an alias's text isn't split"
+    known_failure: true # TODO(alias): the words after the first aren't read as assignments, so $v is split and `x=a` is taken as a name
+    stdin: |
+      shopt -s expand_aliases
+      v="a b"
+      alias d='declare x=$v'
+      d
+      declare -p x
