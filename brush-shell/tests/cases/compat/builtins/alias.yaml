@@ -392,12 +392,12 @@ cases:
     ignore_stderr: true # error wording differs
     stdin: |
       shopt -s expand_aliases
-      alias say='echo said'
-      cmd='say b' word=say
+      alias myalias='echo said'
+      cmd='myalias b' word=myalias
       trap 'echo "$BASH_COMMAND"' DEBUG
-      say a
+      myalias a
       $cmd
       $word c
-      \say d
-      'say' e
-      "say" f
+      \myalias d
+      'myalias' e
+      "myalias" f
