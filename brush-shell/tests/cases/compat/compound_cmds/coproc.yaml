@@ -70,7 +70,7 @@ cases:
     args: ["./test.sh"]
 
   - name: "Coproc with simple command"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
+    skip: true # TODO(exec): exec {wfd}>&- does not yet close the fd
     test_files:
       - path: "test.sh"
         contents: |
@@ -212,7 +212,7 @@ cases:
   # Writing to coproc stdin
   #
   - name: "Write to coproc stdin and read back"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
+    skip: true # TODO(exec): exec {wfd}>&- does not yet close the fd
     test_files:
       - path: "test.sh"
         contents: |
@@ -227,7 +227,7 @@ cases:
     args: ["./test.sh"]
 
   - name: "Bidirectional communication"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
+    skip: true # TODO(exec): exec {wfd}>&- does not yet close the fd
     test_files:
       - path: "test.sh"
         contents: |
@@ -251,7 +251,7 @@ cases:
     args: ["./test.sh"]
 
   - name: "Named coproc bidirectional"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
+    skip: true # TODO(exec): exec {wfd}>&- does not yet close the fd
     test_files:
       - path: "test.sh"
         contents: |
@@ -275,7 +275,7 @@ cases:
     args: ["./test.sh"]
 
   - name: "Close write FD to signal EOF"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
+    skip: true # TODO(exec): exec {wfd}>&- does not yet close the fd
     test_files:
       - path: "test.sh"
         contents: |
@@ -298,7 +298,7 @@ cases:
     args: ["./test.sh"]
 
   - name: "Bidirectional with cat for EOF"
-    skip: true # TODO(coproc): hangs - stdout pipe not fully closed after coproc exits
+    skip: true # TODO(exec): exec {wfd}>&- does not yet close the fd
     test_files:
       - path: "test.sh"
         contents: |
@@ -313,6 +313,41 @@ cases:
           echo "msg2" >&$wfd
           exec {wfd}>&-
           cat <&$rfd
+          wait
+          echo "DONE"
+    args: ["./test.sh"]
+
+  - name: "Bidirectional coproc with external command sees EOF on close"
+    test_files:
+      - path: "test.sh"
+        contents: |
+          coproc cat
+          exec 9<&${COPROC[0]}
+          wfd=${COPROC[1]}
+          echo "hello coproc" >&$wfd
+          eval "exec $wfd>&-"
+          read -r line <&9
+          exec 9<&-
+          echo "got: $line"
+          wait
+    args: ["./test.sh"]
+
+  - name: "Bidirectional coproc with compound command sees EOF on close"
+    test_files:
+      - path: "test.sh"
+        contents: |
+          coproc {
+            while read -r line; do
+              echo "processed: $line"
+            done
+          }
+          exec 9<&${COPROC[0]}
+          wfd=${COPROC[1]}
+          echo "msg1" >&$wfd
+          echo "msg2" >&$wfd
+          eval "exec $wfd>&-"
+          cat <&9
+          exec 9<&-
           wait
           echo "DONE"
     args: ["./test.sh"]
