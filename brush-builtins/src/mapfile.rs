@@ -102,6 +102,24 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
             .try_fd(fd)
             .ok_or_else(|| ErrorKind::BadFileDescriptor(fd))?;
 
+        if !env::valid_variable_name(&self.array_var_name) {
+            if self.array_var_name.is_empty() {
+                writeln!(
+                    context.stderr(),
+                    "{}: empty array variable name",
+                    context.command_name
+                )?;
+                return Ok(ExecutionExitCode::InvalidUsage.into());
+            }
+            writeln!(
+                context.stderr(),
+                "{}: `{}': not a valid identifier",
+                context.command_name,
+                self.array_var_name
+            )?;
+            return Ok(ExecutionExitCode::GeneralError.into());
+        }
+
         // Read!
         let lines = self.read_lines(input_file).await?;
 
