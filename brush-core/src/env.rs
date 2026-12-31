@@ -320,7 +320,7 @@ impl ShellEnvironment {
     /// * `index` - The index of the element to unset.
     pub fn unset_index(&mut self, name: &str, index: &str) -> Result<bool, error::Error> {
         if let Some((_, var)) = self.get_mut(name) {
-            var.unset_index(index)
+            var.unset_index(index).map_err(|err| err.for_variable(name))
         } else {
             Ok(false)
         }
@@ -331,7 +331,10 @@ impl ShellEnvironment {
         name: &str,
     ) -> Result<Option<ShellVariable>, error::Error> {
         match map.get(name).map(|v| v.is_readonly()) {
-            Some(true) => Err(error::ErrorKind::ReadonlyVariable.into()),
+            Some(true) => {
+                let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
+                Err(err.for_variable(name))
+            }
             Some(false) => Ok(map.unset(name)),
             None => Ok(None),
         }

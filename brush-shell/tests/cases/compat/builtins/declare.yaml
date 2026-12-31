@@ -227,7 +227,6 @@ cases:
       declare -p BASH_ALIASES
 
   - name: "declare reports a failing operand and goes on"
-    known_failure: true # TODO(declare): stops at the first operand it can't apply instead of going on to the next
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -238,15 +237,36 @@ cases:
       echo "status: $?"
       declare -p o p
 
+  - name: "declare -A reports each operand it can't convert and goes on"
+    stdin: |
+      readonly r=1
+      declare -a i=(1)
+      { declare -A r i=x o=2; echo "status: $?"; declare -p r i o; } 2>&1 | sed 's/^.*line [0-9]*: //'
+
+  - name: "Errors of declarations name the variable"
+    stdin: |
+      # Whether the command is named too differs.
+      show() { sed -E 's/^.*(line [0-9]+|error): ((declare|local|unset): )?//'; }
+      readonly r=1
+      readonly -a a=(1)
+      declare -a i=(1)
+      declare -A m=([k]=v)
+      { declare -A i=([k]=x) o=2; } 2>&1 | show
+      { declare -a m=(1); } 2>&1 | show
+      { declare -A r=([k]=x); } 2>&1 | show
+      { declare a[0]=(1); } 2>&1 | show
+      { declare a[0]=2; } 2>&1 | show
+      { declare +r r; } 2>&1 | show
+      f() { local -I +r r; }
+      { f; } 2>&1 | show
+
   - name: "declare -A keeps an unset variable unset"
-    known_failure: true # TODO(declare): the associative-array conversion gives an unset value an empty element zero
     stdin: |
       declare v
       declare -A v
       declare -p v
 
   - name: "declare -A refuses readonly and indexed variables"
-    known_failure: true # TODO(declare): the associative-array conversion converts a readonly or unset indexed variable and returns 0
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -1752,3 +1772,9 @@ cases:
     stdin: |
       declare -a 'a=(<(true) x)'
       echo "${#a[@]} ${a[1]}"
+
+  - name: "Operands that are assignments are expanded from left to right"
+    stdin: |
+      i=0
+      declare a[$((i++))]=$i b=([$((i++))]=$i)
+      declare -p a b
