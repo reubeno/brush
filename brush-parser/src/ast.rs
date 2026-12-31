@@ -1563,15 +1563,41 @@ impl SourceLocation for IoRedirect {
     }
 }
 
+/// Returns the file descriptor to display for a redirection that was written without one. As in
+/// bash, that's done for one that duplicates or closes a literal descriptor: `>&2` is `1>&2`.
+fn implied_fd(kind: &IoFileRedirectKind, target: &IoFileRedirectTarget) -> Option<IoFd> {
+    let fd = match kind {
+        IoFileRedirectKind::DuplicateInput => 0,
+        IoFileRedirectKind::DuplicateOutput => 1,
+        _ => return None,
+    };
+
+    let is_literal = match target {
+        IoFileRedirectTarget::Fd(_) => true,
+        // Digits, a `-`, or both: `2-` moves the descriptor.
+        IoFileRedirectTarget::Duplicate(word) => {
+            let digits = word.value.strip_suffix('-').unwrap_or(&word.value);
+            digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    };
+
+    is_literal.then_some(fd)
+}
+
 impl Display for IoRedirect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::File(fd_num, kind, target) => {
-                if let Some(fd_num) = fd_num {
+                if let Some(fd_num) = fd_num.or_else(|| implied_fd(kind, target)) {
                     write!(f, "{fd_num}")?;
                 }
 
-                write!(f, "{kind} {target}")?;
+                write!(f, "{kind}")?;
+                if !kind.is_duplication() {
+                    write!(f, " ")?;
+                }
+                write!(f, "{target}")?;
             }
             Self::OutputAndError(target, append) => {
                 write!(f, "&>")?;
@@ -1622,6 +1648,13 @@ pub enum IoFileRedirectKind {
     DuplicateInput,
     /// Duplicate output (`>&`).
     DuplicateOutput,
+}
+
+impl IoFileRedirectKind {
+    /// Returns whether this duplicates (or closes) a file descriptor.
+    const fn is_duplication(&self) -> bool {
+        matches!(self, Self::DuplicateInput | Self::DuplicateOutput)
+    }
 }
 
 impl Display for IoFileRedirectKind {

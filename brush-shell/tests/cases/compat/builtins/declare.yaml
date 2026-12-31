@@ -443,6 +443,18 @@ cases:
       g() { [[ -n x ]] |& cat; }
       declare -f g
 
+  - name: "Displaying a function with duplicated file descriptors"
+    stdin: |
+      f() { a 2>&1 >&2 <&3 3>&$fd >&$fd >&x 4>f; }
+      g() { a >&- 2>&- >&2- 3<&4-; }
+      declare -f f g
+
+  - name: "Displaying a function that closes descriptors for input"
+    known_failure: true # TODO(declare): bash shows `<&-` as `0>&-`; brush keeps the `<`
+    stdin: |
+      f() { a <&- 3<&-; }
+      declare -f f
+
   - name: "Displaying a function with a quoted here-document delimiter"
     known_failure: true # Issue #1580: brush-parser's Display writes the closing delimiter with its
                         # quotes (`'EOF'`) and indents the body and delimiter, so the printed
