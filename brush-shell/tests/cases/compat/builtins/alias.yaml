@@ -401,3 +401,11 @@ cases:
       \myalias d
       'myalias' e
       "myalias" f
+
+  - name: "A word that's an alias's name is replaced before it's expanded"
+    stdin: |
+      shopt -s expand_aliases nullglob
+      alias '?=echo question' '{x,y}=echo braces' 'none*=echo none'
+      ? a
+      {x,y} b
+      none* c

@@ -312,7 +312,12 @@ pub(crate) async fn on_preexecute(
     // For the commands of a trap handler, BASH_COMMAND stays what it was when the trap was
     // triggered.
     if !cmd.shell.call_stack().is_any_trap_active() {
-        cmd.shell.set_current_command(source.to_string());
+        let command = source.to_string();
+        // A stage of a pipeline has a shell of its own, but it's a command of the parent's too.
+        if let ShellForCommand::OwnedShell { parent, .. } = &mut cmd.shell {
+            parent.set_current_command(command.clone());
+        }
+        cmd.shell.set_current_command(command);
     }
 
     run_debug_trap(&mut cmd.shell, &cmd.params).await

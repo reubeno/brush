@@ -178,6 +178,10 @@ pub struct TrapHandler {
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
+    /// Whether the `DEBUG` trap is still as it was when the current function or sourced script was
+    /// entered. If so, it's the caller's, and only runs there if it's inherited.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(crate) debug_trap_is_callers: bool,
 }
 
 impl TrapHandlerConfig {
@@ -215,6 +219,9 @@ impl TrapHandlerConfig {
         command: String,
         source_info: crate::SourceInfo,
     ) {
+        if signal_type == TrapSignal::Debug {
+            self.debug_trap_is_callers = false;
+        }
         let _ = self.handlers.insert(
             signal_type,
             TrapHandler {

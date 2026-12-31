@@ -11,6 +11,7 @@ The baseline is [published 0.6.0](https://docs.rs/brush-core/0.6.0/brush_core/).
 | [Assignments](#variables-are-assigned-through-the-shell) | Builtins and embedders that assign to variables or to elements of arrays |
 | [Array conversions](#one-function-makes-a-variable-an-array) | Builtins and embedders that turn variables into arrays |
 | [Failed assignments](#failed-assignments-in-arithmetic-say-why) | Consumers that match on arithmetic errors, or compare the text of errors |
+| [Current command](#shellstate-has-the-current-command) | Types that implement `ShellState` themselves |
 
 ### Variables are assigned through the shell
 
@@ -193,3 +194,22 @@ and `ErrorKind::ConvertingIndexedArrayToAssociativeArray` changed too. Match on
 `Error::kind` rather than on the text.
 
 To verify, assign to a readonly variable in arithmetic.
+
+### `ShellState` has the current command
+
+`brush_core::ShellState` has a new required method, `current_command`. Callers, and
+code that uses `brush_core::Shell`, need no change. A type that implements the trait
+itself has to add it:
+
+```rust,ignore
+fn current_command(&self) -> &str {
+    &self.current_command
+}
+```
+
+Return the text of the simple command that's running or ran last, as it was written.
+Don't change it for the commands of a trap handler: it's what `BASH_COMMAND` expands
+to, and stays the command that the trap was triggered for. If the type doesn't run
+commands, return an empty string.
+
+To verify, build the implementation.

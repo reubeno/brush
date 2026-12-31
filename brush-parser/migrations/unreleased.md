@@ -68,6 +68,14 @@ same command:
 | `ForClauseCommand` whose `values` is `None` | `for x in ;` | `for x in "$@";` |
 | `CaseItem` whose first pattern is the word `esac` | `esac)` | `(esac)` |
 
+The text of simple commands and redirections changed too, to what bash displays:
+
+| Command | 0.5.0 | Now |
+|---|---|---|
+| Redirections before or between words | `>f echo a` | `echo a > f` |
+| Duplicated descriptors | `echo a >& 2` | `echo a 1>&2` |
+| Process substitutions | `cat <(( a; b ))` | `cat <(a; b)` |
+
 Update expected output and snapshots that hold this text. Regenerate stored
 listings from the original source: the current parser reads a stored
 `for x in ;` as a loop over nothing, and rejects a stored `esac)`.

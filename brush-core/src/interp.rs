@@ -1270,54 +1270,42 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
-                    let mut next_args =
+                    // Only a word that's written as an alias's name is one, not `\name` or `$var`.
+                    // They're only expanded when `expand_aliases` is enabled; it's enabled by
+                    // default for interactive shells.
+                    //
+                    // TODO(#57): This is a total hack; aliases are supposed to be handled much
+                    // earlier in the process.
+                    let alias_value = (args.is_empty() && context.shell.options().expand_aliases)
+                        .then(|| context.shell.aliases().get(arg.value.as_str()))
+                        .flatten();
+
+                    let next_args = if let Some(alias_value) = alias_value {
+                        // N.B. Tokenizing first releases our borrow of the shell's aliases, so we
+                        // can take a mutable borrow of the shell to expand the words.
+                        let alias_words = tokenize_alias_body(&context.shell, alias_value);
+                        aliases.push((suffix_index, alias_words.join(" ")));
+                        expand_words(&mut context.shell, &params, alias_words).await?
+                    } else {
                         expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
-                            .await?;
+                            .await?
+                    };
 
-                    if args.is_empty() {
-                        if !next_args.is_empty() {
-                            // Only a word that's written as an alias's name is one, not `\name` or
-                            // `$var`. They're only expanded when `expand_aliases` is enabled; it's
-                            // enabled by default for interactive shells.
-                            if context.shell.options().expand_aliases
-                                && let Some(alias_value) =
-                                    context.shell.aliases().get(arg.value.as_str())
-                            {
-                                //
-                                // TODO(#57): This is a total hack; aliases are supposed to be
-                                // handled much earlier in the process.
-                                //
-                                // N.B. Tokenizing first releases our borrow of the shell's aliases,
-                                // so we can take a mutable borrow of the shell to expand the words.
-                                let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                aliases.push((suffix_index, alias_words.join(" ")));
-
-                                let mut alias_pieces =
-                                    expand_words(&mut context.shell, &params, alias_words).await?;
-
-                                next_args.remove(0);
-                                alias_pieces.append(&mut next_args);
-
-                                next_args = alias_pieces;
-                            }
-
-                            // Check if we're going to be invoking a special declaration builtin.
-                            // That will change how we parse and process args. (An alias with an
-                            // empty body leaves us with no words at all.)
-                            if let Some(first_arg) = next_args.first()
-                                && context
-                                    .shell
-                                    .builtins()
-                                    .get(first_arg.as_str())
-                                    .is_some_and(|r| {
-                                        r.is_enabled()
-                                            && r.declaration_role()
-                                                == builtins::DeclarationRole::Utility
-                                    })
-                            {
-                                command_takes_assignments = true;
-                            }
-                        }
+                    // Check if we're going to be invoking a special declaration builtin. That will
+                    // change how we parse and process args. (There may be no words at all, as for
+                    // an alias with an empty body.)
+                    if args.is_empty()
+                        && let Some(first_arg) = next_args.first()
+                        && context
+                            .shell
+                            .builtins()
+                            .get(first_arg.as_str())
+                            .is_some_and(|r| {
+                                r.is_enabled()
+                                    && r.declaration_role() == builtins::DeclarationRole::Utility
+                            })
+                    {
+                        command_takes_assignments = true;
                     }
 
                     let mut next_args = next_args.into_iter().map(CommandArg::String).collect();

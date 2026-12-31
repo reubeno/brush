@@ -1204,3 +1204,50 @@ cases:
       trap 'echo "${FUNCNAME[0]:-main}: $BASH_COMMAND"' DEBUG
       set -T
       f
+
+  - name: "DEBUG trap - doesn't run in a sourced script"
+    test_files:
+      - path: "sourced.sh"
+        contents: |
+          echo "in sourced"
+    stdin: |
+      f() { . ./sourced.sh; }
+      trap 'echo "$BASH_COMMAND"; [[ $BASH_COMMAND == *sourced\" ]] && exit 9' DEBUG
+      . ./sourced.sh
+      f
+      echo done
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      set -T
+      . ./sourced.sh
+
+  - name: "DEBUG trap - set in a sourced script, runs in it and after it"
+    test_files:
+      - path: "sets.sh"
+        contents: |
+          trap 'echo "$BASH_COMMAND"' DEBUG
+          echo "in sourced"
+      - path: "sourced.sh"
+        contents: |
+          echo "not traced"
+    stdin: |
+      . ./sets.sh
+      echo after
+      . ./sourced.sh
+
+  - name: "DEBUG trap - set in a function, runs in it and after it"
+    stdin: |
+      f() { trap 'echo "$BASH_COMMAND"' DEBUG; g; echo "in f"; }
+      g() { echo "in g"; }
+      f
+      echo after
+      f2() { echo "in f2"; }
+      f2
+
+  - name: "BASH_COMMAND after a pipeline"
+    stdin: |
+      trap 'echo "E: $BASH_COMMAND"' ERR
+      : before
+      true | false
+      set -o pipefail
+      : before
+      false | true x

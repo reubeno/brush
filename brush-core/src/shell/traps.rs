@@ -41,7 +41,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * **Inheritance** — in functions and subshells, some traps are only inherited when the
     ///   corresponding shell option is enabled (e.g. `errtrace` / `set -E` for `ERR`, `functrace` /
-    ///   `set -T` for `DEBUG`/`RETURN`).
+    ///   `set -T` for `DEBUG`/`RETURN`). For `DEBUG`, that goes for sourced scripts too, and a trap
+    ///   that's set in the function or script itself runs there.
     ///
     /// * **`$?` preservation** — `last_exit_status` is saved before and restored after the handler
     ///   runs so the trap does not clobber the status that triggered it.
@@ -69,11 +70,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(ExecutionResult::success());
         }
 
-        // In functions and subshells, some traps are only inherited when the
-        // corresponding option is enabled.
-        if (self.in_function() || self.is_subshell())
-            && !self.is_trap_inherited_in_current_scope(signal)
-        {
+        // In functions, subshells and (for `DEBUG`) sourced scripts, some traps are only inherited
+        // when the corresponding option is enabled.
+        let is_callers = match signal {
+            TrapSignal::Debug => self.traps.debug_trap_is_callers,
+            _ => self.in_function(),
+        };
+        if (is_callers || self.is_subshell()) && !self.is_trap_inherited_in_current_scope(signal) {
             return Ok(ExecutionResult::success());
         }
 
