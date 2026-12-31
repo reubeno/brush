@@ -3,6 +3,7 @@
 mod error;
 pub use error::ShellError;
 
+mod hangup;
 mod interactive_shell;
 pub use interactive_shell::{InteractiveExecutionResult, InteractiveOptions, InteractiveShell};
 

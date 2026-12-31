@@ -57,6 +57,11 @@ pub fn get_foreground_pid() -> Option<sys::process::ProcessId> {
     None
 }
 
+/// Returns whether stdin still has a live controlling terminal.
+pub const fn stdin_terminal_is_connected() -> bool {
+    true
+}
+
 /// Move the specified process to the foreground of the attached terminal.
 ///
 /// This is a stub implementation that takes no action.

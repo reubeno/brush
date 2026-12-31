@@ -404,9 +404,16 @@ async fn run_in_shell(
     // Otherwise read commands interactively: -s was given (positional args become parameters;
     // a script named among them is *not* run), or nothing to run was specified.
     } else if read_commands_from_stdin {
-        brush_interactive::InteractiveShell::new(shell_ref, input_backend, &interactive_options)?
-            .run_interactively()
-            .await?;
+        let mut interactive = brush_interactive::InteractiveShell::new(
+            shell_ref,
+            input_backend,
+            &interactive_options,
+        )?
+        .with_terminal_hangup();
+        interactive.run_interactively().await?;
+        if interactive.terminated_by_hangup() {
+            brush_core::sys::signal::terminate_by_hangup();
+        }
 
     // Otherwise a script path was given; run it. As with -c, its status is returned below.
     } else {

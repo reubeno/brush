@@ -148,6 +148,15 @@ impl Terminal for StdTerminal {
         Ok(())
     }
 
+    #[cfg(unix)]
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read as _;
+        if !crate::hangup::wait_for_stdin()? {
+            return Ok(0);
+        }
+        std::io::stdin().read(buf)
+    }
+
     fn columns(&self) -> Option<usize> {
         brush_core::sys::terminal::get_columns(&std::io::stdin().into())
     }
