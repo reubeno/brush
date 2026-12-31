@@ -8,11 +8,14 @@ Usage: python3 -m pytest scripts/install/tests
 (Set GH_TOKEN, e.g. to `$(gh auth token)`, to also verify a real build attestation.)
 """
 
+import hashlib
+import io
 import os
 import platform
 import re
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -24,6 +27,32 @@ VERSION = "0.3.0"
 
 # Shim name -> (tool it replaces, bash body). $REAL_CURL and $REAL_TAR name the real tools.
 SHIMS = {
+    # A completely local release fixture (no network calls).
+    "local-release": (
+        "curl",
+        """
+        output=""
+        url=""
+        while [[ $# -gt 0 ]]; do
+            if [[ $1 == -o ]]; then
+                output="$2"
+                shift 2
+            else
+                url="$1"
+                shift
+            fi
+        done
+        [[ -n $output ]] || exit 1
+        case "$url" in
+            */brush-*.tar.gz) cp "$BRUSH_TEST_ARCHIVE" "$output" ;;
+            */brush-*.sha256)
+                name="${url##*/}"
+                printf '%s  %s.tar.gz\\n' "$BRUSH_TEST_SHA256" "${name%.sha256}" >"$output"
+                ;;
+            *) exit 1 ;;
+        esac
+        """,
+    ),
     "bad-checksum": (
         "curl",
         """
@@ -366,6 +395,59 @@ def test_unwritable_dir(install, tmp_path):
     (tmp_path / "file").write_text("")
     dest = tmp_path / "file" / "bin"
     assert_failed(install("--version", VERSION, "--dir", dest), f"cannot write to {dest}")
+
+
+@pytest.fixture
+def local_release(tmp_path):
+    archive = tmp_path / "release.tar.gz"
+    binary = b"#!/bin/sh\nprintf 'brush 0.0.0-test\\n'\n"
+    info = tarfile.TarInfo("brush")
+    info.mode = 0o755
+    info.size = len(binary)
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.addfile(info, io.BytesIO(binary))
+    return {
+        "BRUSH_TEST_ARCHIVE": archive,
+        "BRUSH_TEST_SHA256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+    }
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_install_refuses_directory_at_binary_path(install, tmp_path, local_release, symlink):
+    """An existing directory (or symlink to a directory) must not absorb the staged binary."""
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    binary_path = dest / "brush"
+    directory = tmp_path / "existing" if symlink else binary_path
+    directory.mkdir()
+    if symlink:
+        binary_path.symlink_to(directory, target_is_directory=True)
+    (directory / "sentinel").write_text("keep")
+
+    result = install(
+        "--version", VERSION, "--dir", dest,
+        shims=["local-release", "gh-unauthenticated"],
+        **local_release,
+    )
+    assert_failed(result, "cannot replace directory")
+    assert list(directory.iterdir()) == [directory / "sentinel"]
+    assert (directory / "sentinel").read_text() == "keep"
+    assert list(dest.iterdir()) == [binary_path]
+
+
+def test_install_replaces_regular_file_from_local_release(install, tmp_path, local_release):
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    binary_path = dest / "brush"
+    binary_path.write_text("old binary")
+    result = install(
+        "--version", VERSION, "--dir", dest,
+        shims=["local-release", "gh-unauthenticated"],
+        **local_release,
+    )
+    assert_succeeded(result)
+    assert brush_version(binary_path).strip() == "brush 0.0.0-test"
+    assert list(dest.iterdir()) == [binary_path]
 
 
 def test_broken_binary_keeps_existing_one(install, tmp_path):
