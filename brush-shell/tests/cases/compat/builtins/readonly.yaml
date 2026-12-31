@@ -280,3 +280,15 @@ cases:
       readonly -p r=1 s; echo "status: $?"
       export -p e=2 f; echo "status: $?"
       declare -p r s e f
+
+  - name: "readonly of a variable that can't be converted ends a POSIX shell"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      declare -A m=([k]=v)
+      i=(1)
+      for cmd in 'readonly -a r=2' 'readonly -a m=2' 'readonly -A i=2'; do
+        (set -o posix; eval "$cmd"; echo "not reached: $cmd")
+        echo "posix: $?"
+        (eval "$cmd z=3"; echo "status: $?"; declare -p z)
+      done

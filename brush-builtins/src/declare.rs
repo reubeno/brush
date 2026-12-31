@@ -341,8 +341,10 @@ impl DeclareCommand {
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
                 if let Err(err) = self.convert_to_requested_kind(var) {
                     // As in bash, the operands after this one are still declared, except if it has
-                    // a list.
-                    if matches!(initial_value, Some(ShellValueLiteral::Array(_))) {
+                    // a list, or if the error ends the shell: `readonly` is a special builtin.
+                    let ends_shell =
+                        matches!(verb, DeclareVerb::Readonly) && context.shell.options().posix_mode;
+                    if ends_shell || matches!(initial_value, Some(ShellValueLiteral::Array(_))) {
                         return Err(err.for_variable(&name));
                     }
                     writeln!(context.stderr(), "{}: {name}: {err}", context.command_name)?;
