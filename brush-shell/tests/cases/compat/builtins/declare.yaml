@@ -416,21 +416,56 @@ cases:
       declare -f i
 
   - name: "Displaying a function with blanks next to the parentheses of an arithmetic command"
-    known_failure: true # TODO(parser): the blanks are dropped
     stdin: |
       f() { (( x + 1 )); }
       declare -f f
 
   - name: "Displaying a function with several blanks in a row in an arithmetic command"
-    known_failure: true # TODO(parser): they become one
     stdin: |
       f() { ((x  +  1)); }
       declare -f f
 
   - name: "Displaying a function with blanks next to the parentheses of an arithmetic for loop"
-    known_failure: true # TODO(parser): the blank before the `))` is dropped
     stdin: |
       f() { for (( i = 0; i < 2; i++ )); do :; done; }
+      declare -f f
+
+  - name: "Displaying a function with tabs in arithmetic text"
+    stdin: |
+      eval $'f() { ((\tx\t+\t\t1\t)); for ((\ti\t=\t0;\ti<2\t;i++\t)); do :; done; }'
+      declare -f f
+
+  - name: "Displaying a function with blanks around the parts of an arithmetic for loop"
+    stdin: |
+      f() { for ((  i  =  0  ;  ( i  <  2 )  ;  i++  )); do :; done; }
+      declare -f f
+
+  - name: "Displaying a function with empty parts in an arithmetic for loop"
+    stdin: |
+      f() { for ((;;)); do :; done; for ((  ; ;  )); do :; done; for ((i=0;;i++)); do :; done; }
+      declare -f f
+
+  - name: "Displaying a function with line continuations in arithmetic text"
+    stdin: |
+      f() { (( \
+        x  \
+        + 1 )); }
+      declare -f f
+
+  - name: "Displaying a function with an arithmetic command on several lines"
+    known_failure: true # TODO(parser): brush-parser's Display indents the lines after the first
+    stdin: |
+      f() { ((
+        x +
+          1
+      )); }
+      declare -f f
+
+  - name: "Displaying a function with a command substitution in arithmetic text"
+    known_failure: true # TODO(parser): bash writes the command anew, as `$(echo 1)`
+    min_oracle_version: 5.3
+    stdin: |
+      f() { ((x + $(  echo   1  ))); }
       declare -f f
 
   - name: "Displaying a function whose compound commands have redirections"

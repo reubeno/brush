@@ -2,9 +2,11 @@ use std::path::PathBuf;
 
 use bon::bon;
 
+use self::keeping_reader::KeepingReader;
 use crate::ast;
 use crate::tokenizer::{Token, TokenEndReason, Tokenizer, TokenizerOptions, Tokens};
 
+mod keeping_reader;
 pub mod peg;
 #[cfg(feature = "winnow-parser")]
 pub mod winnow_str;
@@ -151,8 +153,12 @@ impl<R: std::io::BufRead> Parser<R> {
         //
         match self.options.parser_impl {
             ParserImpl::Peg => {
-                let tokens = self.tokenize()?;
-                parse_tokens(&tokens, &self.options)
+                let (tokens, source) = self.tokenize()?;
+                let parse_result = peg::token_parser::program(
+                    &Tokens::with_source(&tokens, &source),
+                    &self.options,
+                );
+                parse_result_to_error(parse_result, &tokens)
             }
             #[cfg(feature = "winnow-parser")]
             ParserImpl::Winnow => {
@@ -180,15 +186,20 @@ impl<R: std::io::BufRead> Parser<R> {
     pub fn parse_function_parens_and_body(
         &mut self,
     ) -> Result<ast::FunctionBody, crate::error::ParseError> {
-        let tokens = self.tokenize()?;
-        let parse_result =
-            peg::token_parser::function_parens_and_body(&Tokens { tokens: &tokens }, &self.options);
+        let (tokens, source) = self.tokenize()?;
+        let parse_result = peg::token_parser::function_parens_and_body(
+            &Tokens::with_source(&tokens, &source),
+            &self.options,
+        );
         parse_result_to_error(parse_result, &tokens)
     }
 
-    fn tokenize(&mut self) -> Result<Vec<Token>, crate::error::ParseError> {
+    /// Tokenizes the input, also returning the source that was read. Tokens don't hold the blanks
+    /// between them, and some of the AST does.
+    fn tokenize(&mut self) -> Result<(Vec<Token>, String), crate::error::ParseError> {
         // First we tokenize the input, according to the policy implied by provided options.
-        let mut tokenizer = Tokenizer::new(&mut self.reader, &self.options.tokenizer_options());
+        let mut reader = KeepingReader::new(&mut self.reader);
+        let mut tokenizer = Tokenizer::new(&mut reader, &self.options.tokenizer_options());
 
         tracing::debug!(target: "tokenize", "Tokenizing...");
 
@@ -217,11 +228,23 @@ impl<R: std::io::BufRead> Parser<R> {
 
         tracing::debug!(target: "tokenize", "  => {} token(s)", tokens.len());
 
-        Ok(tokens)
+        // It's all been decoded by now, so it can only be valid.
+        let source = String::from_utf8(reader.kept)
+            .map_err(|err| crate::tokenizer::TokenizerError::from(std::io::Error::other(err)))
+            .map_err(|inner| crate::error::ParseError::Tokenizing {
+                inner,
+                position: None,
+            })?;
+
+        Ok((tokens, source))
     }
 }
 
 /// Parses a sequence of tokens into the abstract syntax tree (AST) of a shell program.
+///
+/// Tokens don't hold the blanks and comments between them. Where those are part of the AST's text
+/// (e.g., in [`ast::ArithmeticCommand`]), each run of blanks is a single space here, and comments
+/// are left out; a [`Parser`] keeps both as written.
 ///
 /// # Arguments
 ///
@@ -231,7 +254,7 @@ pub fn parse_tokens(
     tokens: &[Token],
     options: &ParserOptions,
 ) -> Result<ast::Program, crate::error::ParseError> {
-    let parse_result = peg::token_parser::program(&Tokens { tokens }, options);
+    let parse_result = peg::token_parser::program(&Tokens::without_source(tokens), options);
     parse_result_to_error(parse_result, tokens)
 }
 
@@ -247,8 +270,8 @@ pub(crate) fn parse_compound_assignment_value(
     options: &ParserOptions,
 ) -> Option<Vec<String>> {
     let mut parser = Parser::new(input.as_bytes(), options);
-    let tokens = parser.tokenize().ok()?;
-    let tokens = Tokens { tokens: &tokens };
+    let (tokens, source) = parser.tokenize().ok()?;
+    let tokens = Tokens::with_source(&tokens, &source);
     let elements = peg::token_parser::compound_assignment_value(&tokens, options).ok()?;
     Some(elements.into_iter().cloned().collect())
 }

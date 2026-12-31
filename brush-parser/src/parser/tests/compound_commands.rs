@@ -1,7 +1,7 @@
 //! Tests for compound command parsing.
 
 use super::{ParseResult, test_with_snapshot};
-use crate::assert_snapshot_redacted;
+use crate::{assert_snapshot_redacted, ast};
 use anyhow::Result;
 
 // Arithmetic commands
@@ -49,6 +49,79 @@ fn parse_arithmetic_open_with_line_continuations() -> Result<()> {
         result: &result
     });
     Ok(())
+}
+
+/// Returns the text of each arithmetic expression in the program's commands: that of an arithmetic
+/// command, and the three of an arithmetic for clause.
+fn arithmetic_texts(program: &ast::Program) -> Vec<String> {
+    let commands = program.complete_commands.iter().flat_map(|list| &list.0);
+    commands
+        .flat_map(|item| match item.0.first.seq.first() {
+            Some(ast::Command::Compound(ast::CompoundCommand::Arithmetic(command), _)) => {
+                vec![command.expr.value.clone()]
+            }
+            Some(ast::Command::Compound(ast::CompoundCommand::ArithmeticForClause(clause), _)) => {
+                [&clause.initializer, &clause.condition, &clause.updater]
+                    .into_iter()
+                    .flatten()
+                    .map(|expr| expr.value.clone())
+                    .collect()
+            }
+            _ => vec![],
+        })
+        .collect()
+}
+
+#[test]
+fn parse_arithmetic_text_as_written() {
+    let peg = &super::parser_configs()[0];
+    for (input, expected) in [
+        ("((x+1))", &["x+1"][..]),
+        ("(())", &[""]),
+        ("((  ))", &["  "]),
+        ("(( ( x )  ))", &[" ( x )  "]),
+        // Newlines stay, along with the blanks next to them; line continuations don't.
+        ("((\n  x +\n\t1\n))", &["\n  x +\n\t1\n"]),
+        ("(( \\\n x\\\n+ \\\n1))", &["  x+ 1"]),
+        // A `#` doesn't start a comment (although one that hides the `))` still does).
+        ("(( 1 #é  2\n))", &[" 1 #é  2\n"]),
+        // The text is taken from the right place after chars of several bytes, and after
+        // here-documents, whose bodies aren't read in order.
+        ("echo é #é\n((  é  ))", &["  é  "]),
+        (
+            "cat <<A $(cat <<B); ((  1  ))\nb\nB\na\nA\n((  2  ))",
+            &["  1  ", "  2  "],
+        ),
+        // Only spaces and tabs are dropped from the start of the parts of a for loop's header.
+        (
+            "for (( \ti = 0 ; \n i<2\t;  )); do :; done",
+            &["i = 0 ", "\n i<2\t", ""],
+        ),
+        ("for ((a;;  b )); do :; done", &["a", "", "b "]),
+    ] {
+        let program = super::parse_with_config(input, peg).unwrap();
+        assert_eq!(arithmetic_texts(&program), expected, "for {input:?}");
+    }
+
+    // Nor does it take a whole program.
+    let options = crate::ParserOptions::default();
+    let mut parser = crate::Parser::new(&b"() { ((\t1 )); }"[..], &options);
+    let body = parser.parse_function_parens_and_body().unwrap();
+    assert!(body.to_string().contains("((\t1 ))"), "{body}");
+}
+
+#[test]
+fn parse_arithmetic_text_from_tokens_alone() {
+    // The blanks themselves aren't known without the source, only where there are some.
+    for (input, expected) in [
+        ("((\tx  +1  ))", " x +1 "),
+        ("((a<b))", "a<b"),
+        ("((a<\\\nb #c\n))", "a<b \n"),
+    ] {
+        let tokens = crate::tokenize_str(input).unwrap();
+        let program = crate::parse_tokens(&tokens, &crate::ParserOptions::default()).unwrap();
+        assert_eq!(arithmetic_texts(&program), [expected], "for {input:?}");
+    }
 }
 
 // Arithmetic for clause

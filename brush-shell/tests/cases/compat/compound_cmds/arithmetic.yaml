@@ -42,6 +42,22 @@ cases:
       (( 1 / 0 )) || echo "after division by 0: $?"
       if (( 1 + )); then echo then; else echo "else: $?"; fi
 
+  - name: "A # in an arithmetic command on one line"
+    known_failure: true # TODO(tokenizer): brush takes the `))` as part of a comment, and refuses the script
+    ignore_stderr: true # error wording differs
+    stdin: |
+      (( 1 # c ))
+      echo $?
+      ((#x))
+      echo $?
+
+  - name: "A # in an arithmetic command that goes on past its line"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      (( 2 #3
+      ))
+      echo $?
+
   - name: "Arithmetic command holding a semicolon"
     known_failure: true # TODO(parser): bash reports an arithmetic error; brush runs it as nested subshells
     ignore_stderr: true # error wording differs
