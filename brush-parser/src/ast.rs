@@ -350,7 +350,7 @@ impl Display for Pipeline {
         }
         for (i, command) in self.seq.iter().enumerate() {
             if i > 0 {
-                write!(f, " |")?;
+                write!(f, " | ")?;
             }
             write!(f, "{command}")?;
         }
@@ -400,11 +400,12 @@ impl Display for Command {
             Self::Compound(compound_command, redirect_list) => {
                 write!(f, "{compound_command}")?;
                 if let Some(redirect_list) = redirect_list {
-                    write!(f, "{redirect_list}")?;
+                    write!(f, " {redirect_list}")?;
                 }
                 Ok(())
             }
-            Self::Function(function_definition) => write!(f, "{function_definition}"),
+            // As in bash, one within another command is shown with the reserved word.
+            Self::Function(function_definition) => write!(f, "function {function_definition}"),
         }
     }
 }
@@ -724,26 +725,28 @@ impl CompoundList {
         TerminatedCompoundList(self)
     }
 
+    /// Displays the list.
+    ///
+    /// # Arguments
+    ///
+    /// * `break_with` - What follows a `;` between items. As in bash, the item after a `&` stays on
+    ///   the same line.
+    /// * `keep_trailing_separator` - Whether to show a `;` at the end.
     fn fmt_items(
         &self,
         f: &mut std::fmt::Formatter<'_>,
+        break_with: &str,
         keep_trailing_separator: bool,
     ) -> std::fmt::Result {
         for (i, item) in self.0.iter().enumerate() {
-            if i > 0 {
-                writeln!(f)?;
-            }
-
-            // Write the and-or list.
+            let is_last = i == self.0.len() - 1;
             write!(f, "{}", item.0)?;
-
-            // Write the separator... unless we're on the last list item and it's a ';'
-            // that the enclosing construct doesn't want.
-            if keep_trailing_separator
-                || i < self.0.len() - 1
-                || !matches!(item.1, SeparatorOperator::Sequence)
-            {
-                write!(f, "{}", item.1)?;
+            match item.1 {
+                SeparatorOperator::Async if is_last => write!(f, " &")?,
+                SeparatorOperator::Async => write!(f, " & ")?,
+                SeparatorOperator::Sequence if !is_last => write!(f, ";{break_with}")?,
+                SeparatorOperator::Sequence if keep_trailing_separator => write!(f, ";")?,
+                SeparatorOperator::Sequence => (),
             }
         }
 
@@ -753,7 +756,7 @@ impl CompoundList {
 
 impl Display for CompoundList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.fmt_items(f, false)
+        self.fmt_items(f, "\n", false)
     }
 }
 
@@ -761,7 +764,7 @@ struct TerminatedCompoundList<'a>(&'a CompoundList);
 
 impl Display for TerminatedCompoundList<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt_items(f, true)
+        self.0.fmt_items(f, "\n", true)
     }
 }
 
@@ -1089,7 +1092,7 @@ impl Display for FunctionBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0)?;
         if let Some(redirect_list) = &self.1 {
-            write!(f, "{redirect_list}")?;
+            write!(f, " {redirect_list}")?;
         }
 
         Ok(())
@@ -1210,37 +1213,46 @@ impl SourceLocation for SimpleCommand {
     }
 }
 
+/// As in bash, the words come first, and then the redirections, wherever they were written.
 impl Display for SimpleCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut wrote_something = false;
+        let mut words: Vec<&dyn Display> = vec![];
+        let mut redirects = vec![];
 
-        if let Some(prefix) = &self.prefix {
-            if wrote_something {
-                write!(f, " ")?;
-            }
-
-            write!(f, "{prefix}")?;
-            wrote_something = true;
+        if let Some(CommandPrefix(items)) = &self.prefix {
+            separate_redirects(items, &mut words, &mut redirects);
         }
-
         if let Some(word_or_name) = &self.word_or_name {
-            if wrote_something {
-                write!(f, " ")?;
-            }
-
-            write!(f, "{word_or_name}")?;
-            wrote_something = true;
+            words.push(word_or_name);
+        }
+        if let Some(CommandSuffix(items)) = &self.suffix {
+            separate_redirects(items, &mut words, &mut redirects);
         }
 
-        if let Some(suffix) = &self.suffix {
-            if wrote_something {
+        for (i, word) in words.iter().enumerate() {
+            if i > 0 {
                 write!(f, " ")?;
             }
-
-            write!(f, "{suffix}")?;
+            write!(f, "{word}")?;
         }
+        if !words.is_empty() && !redirects.is_empty() {
+            write!(f, " ")?;
+        }
+        fmt_redirects(f, &redirects)
+    }
+}
 
-        Ok(())
+/// Adds the redirections among the items to `redirects`, and the others to `words`.
+fn separate_redirects<'a>(
+    items: &'a [CommandPrefixOrSuffixItem],
+    words: &mut Vec<&'a dyn Display>,
+    redirects: &mut Vec<&'a IoRedirect>,
+) {
+    for item in items {
+        match item {
+            CommandPrefixOrSuffixItem::IoRedirect(redirect) => redirects.push(redirect),
+            word => words.push(word),
+        }
     }
 }
 
@@ -1333,6 +1345,16 @@ impl Display for ProcessSubstitutionKind {
     }
 }
 
+fn fmt_process_substitution(
+    f: &mut std::fmt::Formatter<'_>,
+    kind: &ProcessSubstitutionKind,
+    command: &SubshellCommand,
+) -> std::fmt::Result {
+    write!(f, "{kind}(")?;
+    command.list.fmt_items(f, " ", false)?;
+    write!(f, ")")
+}
+
 /// A prefix or suffix for a simple command.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -1372,7 +1394,7 @@ impl Display for CommandPrefixOrSuffixItem {
             Self::Word(word) => write!(f, "{word}"),
             Self::AssignmentWord(_assignment, word) => write!(f, "{word}"),
             Self::ProcessSubstitution(kind, subshell_command) => {
-                write!(f, "{kind}({subshell_command})")
+                fmt_process_substitution(f, kind, subshell_command)
             }
         }
     }
@@ -1526,11 +1548,30 @@ impl SourceLocation for RedirectList {
 
 impl Display for RedirectList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for item in &self.0 {
-            write!(f, "{item}")?;
-        }
-        Ok(())
+        fmt_redirects(f, &self.0.iter().collect::<Vec<_>>())
     }
+}
+
+/// Displays redirections, followed by the bodies of the here-documents among them.
+fn fmt_redirects(f: &mut std::fmt::Formatter<'_>, redirects: &[&IoRedirect]) -> std::fmt::Result {
+    for (i, redirect) in redirects.iter().enumerate() {
+        if i > 0 {
+            write!(f, " ")?;
+        }
+        redirect.fmt_operation(f)?;
+    }
+
+    let mut here_docs = redirects
+        .iter()
+        .filter_map(|redirect| match redirect {
+            IoRedirect::HereDocument(_, here_doc) => Some(here_doc),
+            _ => None,
+        })
+        .peekable();
+    if here_docs.peek().is_some() {
+        writeln!(f)?;
+    }
+    here_docs.try_for_each(|here_doc| here_doc.fmt_body(f))
 }
 
 /// A file descriptor number.
@@ -1563,38 +1604,35 @@ impl SourceLocation for IoRedirect {
     }
 }
 
-/// Returns the file descriptor to display for a redirection that was written without one. As in
-/// bash, that's done for one that duplicates or closes a literal descriptor: `>&2` is `1>&2`.
-fn implied_fd(kind: &IoFileRedirectKind, target: &IoFileRedirectTarget) -> Option<IoFd> {
-    let fd = match kind {
-        IoFileRedirectKind::DuplicateInput => 0,
-        IoFileRedirectKind::DuplicateOutput => 1,
-        _ => return None,
-    };
-
-    let is_literal = match target {
-        IoFileRedirectTarget::Fd(_) => true,
-        // Digits, a `-`, or both: `2-` moves the descriptor.
-        IoFileRedirectTarget::Duplicate(word) => {
-            let digits = word.value.strip_suffix('-').unwrap_or(&word.value);
-            digits.bytes().all(|b| b.is_ascii_digit())
-        }
-        _ => false,
-    };
-
-    is_literal.then_some(fd)
-}
-
 impl Display for IoRedirect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt_redirects(f, &[self])
+    }
+}
+
+impl IoRedirect {
+    /// Displays the redirection, without the body of a here-document.
+    fn fmt_operation(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::File(fd_num, kind, target) => {
-                if let Some(fd_num) = fd_num.or_else(|| implied_fd(kind, target)) {
-                    write!(f, "{fd_num}")?;
+                // As in bash, `>&2` is shown in full, as `1>&2`, and `<&-` as `0>&-`.
+                if let Some(default_fd) = kind.duplicated_fd()
+                    && let Some(source) = target.literal_descriptor()
+                {
+                    let fd_num = fd_num.unwrap_or(default_fd);
+                    let kind = if source == "-" {
+                        &IoFileRedirectKind::DuplicateOutput
+                    } else {
+                        kind
+                    };
+                    return write!(f, "{fd_num}{kind}{source}");
                 }
 
+                if let Some(fd_num) = fd_num {
+                    write!(f, "{fd_num}")?;
+                }
                 write!(f, "{kind}")?;
-                if !kind.is_duplication() {
+                if kind.duplicated_fd().is_none() {
                     write!(f, " ")?;
                 }
                 write!(f, "{target}")?;
@@ -1611,7 +1649,11 @@ impl Display for IoRedirect {
                     write!(f, "{fd_num}")?;
                 }
 
-                write!(f, "<<{here_doc}")?;
+                write!(f, "<<")?;
+                if here_doc.remove_tabs {
+                    write!(f, "-")?;
+                }
+                write!(f, "{}", here_doc.here_end)?;
             }
             Self::HereString(fd_num, s) => {
                 if let Some(fd_num) = fd_num {
@@ -1651,9 +1693,13 @@ pub enum IoFileRedirectKind {
 }
 
 impl IoFileRedirectKind {
-    /// Returns whether this duplicates (or closes) a file descriptor.
-    const fn is_duplication(&self) -> bool {
-        matches!(self, Self::DuplicateInput | Self::DuplicateOutput)
+    /// Returns the file descriptor that's meant if none is given, if this duplicates one.
+    const fn duplicated_fd(&self) -> Option<IoFd> {
+        match self {
+            Self::DuplicateInput => Some(0),
+            Self::DuplicateOutput => Some(1),
+            _ => None,
+        }
     }
 }
 
@@ -1692,13 +1738,38 @@ pub enum IoFileRedirectTarget {
     Duplicate(Word),
 }
 
+impl IoFileRedirectTarget {
+    /// Returns the file descriptor to duplicate, if it's given literally: as a number, with a `-`
+    /// after it if it's to be moved, or as just a `-` to close one.
+    fn literal_descriptor(&self) -> Option<String> {
+        let text = match self {
+            Self::Fd(fd) => return Some(fd.to_string()),
+            Self::Duplicate(word) => word.value.as_str(),
+            Self::Filename(_) | Self::ProcessSubstitution(..) => return None,
+        };
+        if text == "-" {
+            return Some(text.to_owned());
+        }
+
+        let (digits, suffix) = match text.strip_suffix('-') {
+            Some(digits) => (digits, "-"),
+            None => (text, ""),
+        };
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let fd: IoFd = digits.parse().ok()?;
+        Some(std::format!("{fd}{suffix}"))
+    }
+}
+
 impl Display for IoFileRedirectTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Filename(word) => write!(f, "{word}"),
             Self::Fd(fd) => write!(f, "{fd}"),
             Self::ProcessSubstitution(kind, subshell_command) => {
-                write!(f, "{kind}{subshell_command}")
+                fmt_process_substitution(f, kind, subshell_command)
             }
             Self::Duplicate(word) => write!(f, "{word}"),
         }
@@ -1740,17 +1811,21 @@ impl SourceLocation for IoHereDocument {
     }
 }
 
+impl IoHereDocument {
+    /// Displays the lines that follow the command.
+    fn fmt_body(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.doc)?;
+        writeln!(f, "{}", tokenizer::unquote_str(&self.here_end.value))
+    }
+}
+
 impl Display for IoHereDocument {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.remove_tabs {
             write!(f, "-")?;
         }
-
         writeln!(f, "{}", self.here_end)?;
-        write!(f, "{}", self.doc)?;
-        writeln!(f, "{}", self.here_end)?;
-
-        Ok(())
+        self.fmt_body(f)
     }
 }
 

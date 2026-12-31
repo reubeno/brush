@@ -434,9 +434,6 @@ cases:
       declare -f f
 
   - name: "Displaying a function whose compound commands have redirections"
-    known_failure: true # brush-parser's Display puts no space between a compound command and its
-                        # redirections (`fi2>& 1`, which doesn't parse again; `}2> /dev/null`), and
-                        # prints `2>& 1` and `|cat` where bash prints `2>&1` and `| cat`
     stdin: |
       f() { if true; then :; fi 2>&1; while false; do :; done 3>/dev/null; { :; } 2>/dev/null; }
       declare -f f
@@ -450,9 +447,96 @@ cases:
       declare -f f g
 
   - name: "Displaying a function that closes descriptors for input"
-    known_failure: true # TODO(declare): bash shows `<&-` as `0>&-`; brush keeps the `<`
     stdin: |
       f() { a <&- 3<&-; }
+      declare -f f
+
+  - name: "Displaying a function with descriptors that have leading zeros"
+    stdin: |
+      f() { a >&02 3<&04-; }
+      declare -f f
+
+  - name: "Displaying a function with redirections before and between words"
+    stdin: |
+      f() { >o x=1 a 2>&1 b <i c; <i; x=1 >o; }
+      declare -f f
+
+  - name: "Displaying a function with process substitutions"
+    stdin: |
+      f() { a <(b) >(c; d) > >(e | f) < <(g & h); }
+      declare -f f
+
+  - name: "Displaying a function with pipelines and background commands"
+    stdin: |
+      f() { a | b |& c; ! a | b; a & b; { a; } | (b) & a & }
+      declare -f f
+
+  - name: "Displaying a function that defines functions"
+    stdin: |
+      f() { g() { a; }; function h { b; } >&2; }
+      declare -f f
+
+  - name: "A displayed function can be read back in"
+    stdin: |
+      f() {
+        { echo "group $1"; } 2>&1 >&2
+        (echo subshell) >&2 2>&1
+        if true; then echo if; fi 2>&1 | cat
+        while read -r x; do echo "$x"; done < <(echo a; echo b) 2>&1
+        [[ -n $1 ]] >&2 && echo cond >&1
+        >&2 echo hidden
+        cat <(echo c) <<<d
+      } 2>&1
+      text=$(declare -f f)
+      unset -f f
+      eval "$text"
+      [[ $(declare -f f) == "$text" ]] && echo same
+      f arg | sort
+
+  - name: "An exported function with redirections runs in a new shell"
+    stdin: |
+      f() { { echo "a $1"; } 2>&1; } >&2
+      export -f f
+      "$BASH" -c 'f b' 2>&1
+
+  - name: "Displaying a function with a command after a here-document"
+    known_failure: true # Issue #1580: the body is shown before the rest of the line
+    stdin: |
+      f() {
+        a <<X | b
+      text
+      X
+      }
+      declare -f f
+
+  - name: "Displaying a function with an elif"
+    known_failure: true # TODO(declare): bash shows it as an if in the else
+    stdin: |
+      f() { if a; then b; elif c; then d; fi; }
+      declare -f f
+
+  - name: "Displaying a function whose body is a subshell"
+    known_failure: true # TODO(declare): bash shows it in braces
+    stdin: |
+      f() ( a )
+      declare -f f
+
+  - name: "Displaying a function with a command substitution"
+    known_failure: true # TODO(declare): bash shows the parsed command; brush keeps it as written
+    stdin: |
+      f() { a $( b;c ); }
+      declare -f f
+
+  - name: "Displaying a function with ANSI-C quotes"
+    known_failure: true # TODO(declare): bash shows the resulting text in single quotes
+    stdin: |
+      f() { a $'b\tc'; }
+      declare -f f
+
+  - name: "Displaying a function with translated quotes"
+    known_failure: true # TODO(declare): bash shows them without the `$`
+    stdin: |
+      f() { a $"b"; }
       declare -f f
 
   - name: "Displaying a function with a quoted here-document delimiter"
