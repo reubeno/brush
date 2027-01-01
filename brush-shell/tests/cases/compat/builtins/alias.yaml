@@ -194,7 +194,6 @@ cases:
   #
 
   - name: "Quoting the command name suppresses alias expansion"
-    known_failure: true # Issue #57
     stdin: |
       shopt -s expand_aliases
       alias e='echo aliased'
@@ -388,3 +387,39 @@ cases:
       alias d='declare x=$v'
       d
       declare -p x
+
+  - name: "Only a word that's written as an alias's name is replaced"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      shopt -s expand_aliases
+      alias myalias='echo said'
+      cmd='myalias b' word=myalias
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      myalias a
+      $cmd
+      $word c
+      \myalias d
+      'myalias' e
+      "myalias" f
+
+  - name: "A word that's an alias's name is replaced before it's expanded"
+    stdin: |
+      shopt -s expand_aliases nullglob
+      alias '?=echo question' '{x,y}=echo braces' 'none*=echo none'
+      ? a
+      {x,y} b
+      none* c
+
+  - name: "A word after one that expands to nothing isn't an alias's name"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      shopt -s expand_aliases
+      alias myalias='echo said' empty='' var='$unset'
+      $unset myalias a
+      "$@" myalias b
+      var myalias c
+      # After an empty alias, or an assignment, it can be.
+      empty myalias d
+      empty <(true) myalias 2>/dev/null
+      echo "status: $?"
+      x=1 myalias e

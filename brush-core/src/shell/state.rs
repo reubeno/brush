@@ -103,6 +103,10 @@ pub trait ShellState {
     /// Returns the exit status of the last command executed in this shell.
     fn last_exit_status(&self) -> u8;
 
+    /// Returns the simple command that's running or ran last, as it was written. While a trap is
+    /// handled, it's the one that was running when the trap was triggered.
+    fn current_command(&self) -> &str;
+
     /// Updates the last exit status.
     fn set_last_exit_status(&mut self, status: u8);
 

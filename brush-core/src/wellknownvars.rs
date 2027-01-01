@@ -152,7 +152,15 @@ pub(crate) fn init_well_known_vars(
         }),
     )?;
 
-    // TODO(vars): implement BASH_COMMAND
+    // BASH_COMMAND
+    shell.env_mut().set_global(
+        "BASH_COMMAND",
+        ShellVariable::new(ShellValue::Dynamic {
+            getter: |shell| shell.current_command().into(),
+            setter: |_| (),
+        }),
+    )?;
+
     // TODO(vars): implement BASH_EXECUTION_STRING
 
     // BASH_LINENO

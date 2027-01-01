@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    fmt::{Display, Write as _},
+    fmt::Display,
     path::{Path, PathBuf},
 };
 
@@ -10,7 +10,7 @@ use brush_parser::ast;
 
 use crate::{
     ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionParameters, ExecutionResult,
-    Shell, ShellFd, builtins, commands, env, error, escape,
+    Shell, ShellFd, builtins, commands, error, escape,
     extensions::{self, ProcessLauncher as _, ShellExtensions, TaskSpawner as _},
     functions,
     interp::{self, Execute, ProcessGroupPolicy},
@@ -156,13 +156,6 @@ impl From<CommandArg> for String {
 }
 
 impl CommandArg {
-    const fn to_string_len_hint(&self) -> usize {
-        match self {
-            Self::String(s) => s.len(),
-            Self::Assignment(_) => 0,
-        }
-    }
-
     pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
         match self {
             Self::String(s) => escape::quote_if_needed(s, escape::QuoteMode::SingleQuote),
@@ -305,48 +298,49 @@ fn compose_env(
     env
 }
 
+/// Does what's to be done right before a command is executed. Returns a result if the command isn't
+/// to be executed; see [`run_debug_trap`].
+///
+/// # Arguments
+///
+/// * `cmd` - The command.
+/// * `source` - The command as it was written, for `BASH_COMMAND`.
 pub(crate) async fn on_preexecute(
     cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
-) -> Result<(), error::Error> {
-    // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
-    // executing commands). As in bash, `set -a` doesn't export it.
-    let full_cmd = format_command_args(&cmd.args);
-    cmd.shell.assign_env_var(
-        "BASH_COMMAND",
-        None,
-        variables::ShellValueLiteral::Scalar(full_cmd),
-        env::AssignmentOptions::builder()
-            .ignore_allexport(true)
-            .build(),
-    )?;
-
-    // Fire the DEBUG trap if one is registered.
-    if cmd.shell.traps().handles(traps::TrapSignal::Debug) {
-        let _ = cmd
-            .shell
-            .invoke_trap_handler(traps::TrapSignal::Debug, &cmd.params)
-            .await?;
+    source: &ast::SimpleCommand,
+) -> Option<ExecutionResult> {
+    // For the commands of a trap handler, BASH_COMMAND stays what it was when the trap was
+    // triggered.
+    if !cmd.shell.call_stack().is_any_trap_active() {
+        let command = source.to_string();
+        // A stage of a pipeline has a shell of its own, but it's a command of the parent's too. (Its
+        // own shell doesn't know that the parent is handling a trap.)
+        if let ShellForCommand::OwnedShell { parent, .. } = &mut cmd.shell
+            && !parent.call_stack().is_any_trap_active()
+        {
+            parent.set_current_command(command.clone());
+        }
+        cmd.shell.set_current_command(command);
     }
 
-    Ok(())
+    run_debug_trap(&mut cmd.shell, &cmd.params).await
 }
 
-fn format_command_args(args: &[CommandArg]) -> String {
-    let capacity = args
-        .iter()
-        .map(CommandArg::to_string_len_hint)
-        .sum::<usize>()
-        + args.len().saturating_sub(1);
-    let mut result = String::with_capacity(capacity);
-
-    for (i, arg) in args.iter().enumerate() {
-        if i > 0 {
-            result.push(' ');
-        }
-        let _ = write!(result, "{arg}");
+/// Runs the `DEBUG` trap if one is registered and applies here. Returns its result if the handler
+/// ends with a `return` or an `exit`, which takes effect in place of what the trap runs before.
+/// Otherwise, neither its status nor an error in it matters.
+async fn run_debug_trap(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Option<ExecutionResult> {
+    if !shell.traps().handles(traps::TrapSignal::Debug) {
+        return None;
     }
-
-    result
+    shell
+        .invoke_trap_handler(traps::TrapSignal::Debug, params)
+        .await
+        .ok()
+        .filter(ExecutionResult::is_return_or_exit)
 }
 
 /// Represents a simple command to be executed.
@@ -797,13 +791,6 @@ pub(crate) async fn invoke_shell_function(
 ) -> Result<ExecutionSpawnResult, error::Error> {
     let ast::FunctionBody(body, redirects) = &function.definition().body;
 
-    // Apply any redirects specified at function definition-time.
-    if let Some(redirects) = redirects {
-        for redirect in &redirects.0 {
-            interp::setup_redirect(context.shell, &mut context.params, redirect).await?;
-        }
-    }
-
     let positional_args = args.iter().map(|a| a.to_string());
 
     // Enter the function; it's left however its body ends, even if it's cancelled.
@@ -812,11 +799,25 @@ pub(crate) async fn invoke_shell_function(
             .shell
             .enter_function(context.command_name.as_str(), &function, positional_args)?;
 
-    // A function executes within the current shell process and shares its caller's open files,
-    // so the parameters are passed through by shared reference rather than cloned. This prevents
-    // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
-    // may still change the shell's persistent open files via builtins (e.g. `exec`).
-    let result = body.execute(&mut shell, &context.params).await;
+    // The `DEBUG` trap also runs before the body, if the function inherits it.
+    let result = if let Some(result) = run_debug_trap(&mut shell, &context.params).await {
+        Ok(result)
+    } else {
+        // Apply any redirects specified at function definition-time. They're part of the function:
+        // they see its arguments, and don't apply to the trap.
+        if let Some(redirects) = redirects {
+            for redirect in &redirects.0 {
+                interp::setup_redirect(&mut shell, &mut context.params, redirect).await?;
+            }
+        }
+
+        // A function executes within the current shell process and shares its caller's open files,
+        // so the parameters are passed through by shared reference rather than cloned. This
+        // prevents direct mutation of the caller's `ExecutionParameters` open-file table, though
+        // the function may still change the shell's persistent open files via builtins (e.g.
+        // `exec`).
+        body.execute(&mut shell, &context.params).await
+    };
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);

@@ -85,8 +85,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         args: impl IntoIterator<Item = String>,
     ) -> ShellGuard<'_, SE> {
         self.call_stack.push_script(call_type, source_info, args);
-        let frames = self.call_stack.depth();
-        ShellGuard::new(self, Leave::Script { frames })
+        let leave = Leave::Script {
+            frames: self.call_stack.depth(),
+            debug_trap_was_callers: self.traps.debug_trap_is_callers,
+        };
+        if matches!(call_type, callstack::ScriptCallType::Source) {
+            self.traps.debug_trap_is_callers = true;
+        }
+        ShellGuard::new(self, leave)
     }
 
     /// Enters a call to the shell function `name` on the shell, with its own scope for local
@@ -120,7 +126,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let leave = Leave::Function {
             frames: self.call_stack.depth(),
             scopes: self.env.scope_depth(),
+            debug_trap_was_callers: self.traps.debug_trap_is_callers,
         };
+        self.traps.debug_trap_is_callers = true;
 
         Ok(ShellGuard::new(self, leave))
     }
@@ -202,9 +210,11 @@ enum Leave {
     Function {
         frames: usize,
         scopes: usize,
+        debug_trap_was_callers: bool,
     },
     Script {
         frames: usize,
+        debug_trap_was_callers: bool,
     },
     TrapHandler {
         frames: usize,
@@ -262,6 +272,12 @@ impl<SE: crate::extensions::ShellExtensions> ShellGuard<'_, SE> {
         self.shell.env.scope_depth() == depth && self.shell.env.pop_scope(scope_type).is_ok()
     }
 
+    /// Goes back to whether the `DEBUG` trap was the caller's before this was entered. If a trap was
+    /// set in here, it's no longer that, here or in what called this.
+    const fn restore_debug_trap(&mut self, was_callers: bool) {
+        self.shell.traps.debug_trap_is_callers &= was_callers;
+    }
+
     /// Reports that what ran in this guard didn't leave everything it entered.
     fn report_imbalance(&self) {
         tracing::error!(
@@ -280,7 +296,12 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
         // entered is on top. If it isn't, report that and pop nothing, rather than risk
         // popping something else.
         let left = match self.leave {
-            Leave::Function { frames, scopes } => {
+            Leave::Function {
+                frames,
+                scopes,
+                debug_trap_was_callers,
+            } => {
+                self.restore_debug_trap(debug_trap_was_callers);
                 // Pop the frame and its scope together, or neither.
                 let left = self.frame_on_top(frames, callstack::FrameType::is_function)
                     && self.pop_scope(scopes, env::EnvironmentScope::Local);
@@ -295,7 +316,13 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
                 }
                 left
             }
-            Leave::Script { frames } => self.pop_frame(frames, callstack::FrameType::is_script),
+            Leave::Script {
+                frames,
+                debug_trap_was_callers,
+            } => {
+                self.restore_debug_trap(debug_trap_was_callers);
+                self.pop_frame(frames, callstack::FrameType::is_script)
+            }
             Leave::TrapHandler {
                 frames,
                 last_exit_status,
@@ -361,6 +388,30 @@ mod tests {
         script.start_command_string_mode();
         drop(script);
         assert_eq!(shell.call_stack.depth(), frames + 2);
+
+        Ok(())
+    }
+
+    /// A sourced script doesn't inherit the `DEBUG` trap. A script that the shell runs has no
+    /// caller to inherit it from: a trap that's set by then (e.g., in a profile) is its own.
+    #[tokio::test]
+    async fn only_sourced_scripts_have_their_callers_debug_trap() -> Result<(), error::Error> {
+        let mut shell = crate::Shell::builder()
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+
+        for (call_type, is_callers) in [
+            (callstack::ScriptCallType::Run, false),
+            (callstack::ScriptCallType::Source, true),
+        ] {
+            let script =
+                shell.enter_script(call_type, &crate::SourceInfo::default(), std::iter::empty());
+            assert_eq!(script.traps.debug_trap_is_callers, is_callers);
+            drop(script);
+            assert!(!shell.traps.debug_trap_is_callers);
+        }
 
         Ok(())
     }

@@ -351,3 +351,9 @@ cases:
       fi
 
       $0 $args test.sh 3>output.txt
+
+  - name: "A command's words are expanded before its redirections apply"
+    known_failure: true # TODO(redirection): redirections apply in the order they're written in
+    stdin: |
+      { 2>/dev/null echo "$(echo shown >&2)"; } 2>&1
+      { echo "$(echo shown too >&2)" 2>/dev/null; } 2>&1

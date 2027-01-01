@@ -41,7 +41,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * **Inheritance** — in functions and subshells, some traps are only inherited when the
     ///   corresponding shell option is enabled (e.g. `errtrace` / `set -E` for `ERR`, `functrace` /
-    ///   `set -T` for `DEBUG`/`RETURN`).
+    ///   `set -T` for `DEBUG`/`RETURN`). For `DEBUG`, that goes for sourced scripts too, and a trap
+    ///   that's set in the function, script or subshell itself runs there.
     ///
     /// * **`$?` preservation** — `last_exit_status` is saved before and restored after the handler
     ///   runs so the trap does not clobber the status that triggered it.
@@ -69,11 +70,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(ExecutionResult::success());
         }
 
-        // In functions and subshells, some traps are only inherited when the
-        // corresponding option is enabled.
-        if (self.in_function() || self.is_subshell())
-            && !self.is_trap_inherited_in_current_scope(signal)
-        {
+        // In functions, subshells and (for `DEBUG`) sourced scripts, some traps are only inherited
+        // when the corresponding option is enabled.
+        let is_callers = match signal {
+            TrapSignal::Debug => self.traps.debug_trap_is_callers,
+            // TODO(traps): this should go for `ERR` and `RETURN` too.
+            _ => self.in_function() || self.is_subshell(),
+        };
+        if is_callers && !self.is_trap_inherited_in_current_scope(signal) {
             return Ok(ExecutionResult::success());
         }
 
@@ -85,8 +89,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
 
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
-        self.enter_trap_handler(signal, Some(&handler))
-            .run_string(&handler.command, &handler.source_info, &params)
+        let mut shell = self.enter_trap_handler(signal, Some(&handler));
+
+        // Elsewhere, a syntax error may end the shell. Here it's only reported.
+        // TODO(traps): run the lines before the one with the error, as bash does.
+        let program = match shell.parse_string(handler.command.as_str()) {
+            Ok(program) => program,
+            Err(err) => {
+                let err = error::ErrorKind::ParseError(err, handler.source_info.clone()).into();
+                let _ = shell.display_error(&mut params.stderr(&shell), &err);
+                return Ok(ExecutionResult::success());
+            }
+        };
+        shell
+            .run_parsed_result(Ok(program), &handler.source_info, &params)
             .await
     }
 

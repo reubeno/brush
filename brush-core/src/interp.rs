@@ -1202,11 +1202,23 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
 
+        // The words that are aliases, by their position in the suffix (`None` for the command's
+        // name), and what they stand for. There can be several, as an alias may be empty.
+        let mut aliases = vec![];
+
+        // Whether the next word may be an alias's name. It's the first one that's written, even if
+        // that expands to nothing, or the one after an empty alias.
+        let mut may_be_alias = true;
+
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
         let status_change_count_before_expansion = context.shell.last_exit_status_change_count();
 
-        for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
+        let items = prefix_iter
+            .chain(cmd_name_items.iter())
+            .map(|item| (None, item))
+            .chain(suffix_iter.enumerate().map(|(i, item)| (Some(i), item)));
+        for (suffix_index, item) in items {
             match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
@@ -1227,6 +1239,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         .open_files
                         .set_fd(installed_fd_num, substitution_file);
 
+                    may_be_alias = false;
                     args.push(CommandArg::String(std::format!(
                         "/dev/fd/{installed_fd_num}"
                     )));
@@ -1262,51 +1275,44 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
-                    let mut next_args =
+                    // Only a word that's written as an alias's name is one, not `\name` or `$var`.
+                    // They're only expanded when `expand_aliases` is enabled; it's enabled by
+                    // default for interactive shells.
+                    //
+                    // TODO(#57): This is a total hack; aliases are supposed to be handled much
+                    // earlier in the process.
+                    let alias_value = (may_be_alias && context.shell.options().expand_aliases)
+                        .then(|| context.shell.aliases().get(arg.value.as_str()))
+                        .flatten();
+
+                    let next_args = if let Some(alias_value) = alias_value {
+                        // N.B. Tokenizing first releases our borrow of the shell's aliases, so we
+                        // can take a mutable borrow of the shell to expand the words.
+                        let alias_words = tokenize_alias_body(&context.shell, alias_value);
+                        may_be_alias = alias_words.is_empty();
+                        aliases.push((suffix_index, alias_words.join(" ")));
+                        expand_words(&mut context.shell, &params, alias_words).await?
+                    } else {
+                        may_be_alias = false;
                         expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
-                            .await?;
+                            .await?
+                    };
 
-                    if args.is_empty() {
-                        if let Some(cmd_name) = next_args.first() {
-                            // Aliases are only expanded when `expand_aliases` is enabled; it's
-                            // enabled by default for interactive shells.
-                            if context.shell.options().expand_aliases
-                                && let Some(alias_value) =
-                                    context.shell.aliases().get(cmd_name.as_str())
-                            {
-                                //
-                                // TODO(#57): This is a total hack; aliases are supposed to be
-                                // handled much earlier in the process.
-                                //
-                                // N.B. Tokenizing first releases our borrow of the shell's aliases,
-                                // so we can take a mutable borrow of the shell to expand the words.
-                                let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                let mut alias_pieces =
-                                    expand_words(&mut context.shell, &params, alias_words).await?;
-
-                                next_args.remove(0);
-                                alias_pieces.append(&mut next_args);
-
-                                next_args = alias_pieces;
-                            }
-
-                            // Check if we're going to be invoking a special declaration builtin.
-                            // That will change how we parse and process args. (An alias with an
-                            // empty body leaves us with no words at all.)
-                            if let Some(first_arg) = next_args.first()
-                                && context
-                                    .shell
-                                    .builtins()
-                                    .get(first_arg.as_str())
-                                    .is_some_and(|r| {
-                                        r.is_enabled()
-                                            && r.declaration_role()
-                                                == builtins::DeclarationRole::Utility
-                                    })
-                            {
-                                command_takes_assignments = true;
-                            }
-                        }
+                    // Check if we're going to be invoking a special declaration builtin. That will
+                    // change how we parse and process args. (There may be no words at all, as for
+                    // an alias with an empty body.)
+                    if args.is_empty()
+                        && let Some(first_arg) = next_args.first()
+                        && context
+                            .shell
+                            .builtins()
+                            .get(first_arg.as_str())
+                            .is_some_and(|r| {
+                                r.is_enabled()
+                                    && r.declaration_role() == builtins::DeclarationRole::Utility
+                            })
+                    {
+                        command_takes_assignments = true;
                     }
 
                     let mut next_args = next_args.into_iter().map(CommandArg::String).collect();
@@ -1340,7 +1346,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(context, params, cmd_name, &assignments, args).await {
+            // Boxed to keep this future small, as most commands have no alias.
+            let replaced = (!aliases.is_empty()).then(|| Box::new(replace_aliases(self, aliases)));
+            let source = replaced.as_deref().unwrap_or(self);
+            match execute_command(context, params, cmd_name, &assignments, args, source).await {
                 Ok(result) => Ok(result),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
@@ -1389,6 +1398,7 @@ async fn execute_command(
     cmd_name: String,
     assignments: &[&ast::Assignment],
     args: Vec<CommandArg>,
+    source: &ast::SimpleCommand,
 ) -> Result<ExecutionSpawnResult, error::Error> {
     // Run the command in a new ephemeral environment scope, for its variable assignments.
     let mut scoped;
@@ -1423,12 +1433,39 @@ async fn execute_command(
     let mut cmd = commands::SimpleCommand::new(shell, params, cmd_name, args);
     cmd.process_group_id = context.process_group_id;
 
-    // Run through any pre-execution hooks as best effort.
-    let _ = commands::on_preexecute(&mut cmd).await;
+    // Run through any pre-execution hooks.
+    if let Some(result) = commands::on_preexecute(&mut cmd, source).await {
+        return Ok(result.into());
+    }
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?
     cmd.execute().await
+}
+
+/// Returns the command with its aliases replaced.
+///
+/// # Arguments
+///
+/// * `command` - The command as it was written.
+/// * `aliases` - The position of each alias in the suffix, in order, or `None` for the command's
+///   name; and the text to put there. A word is removed if its text is empty.
+fn replace_aliases(
+    command: &ast::SimpleCommand,
+    aliases: Vec<(Option<usize>, String)>,
+) -> ast::SimpleCommand {
+    let mut command = command.clone();
+    // Go backwards, so that removing a word doesn't move those that are still to be replaced.
+    for (suffix_index, text) in aliases.into_iter().rev() {
+        let word = (!text.is_empty()).then(|| ast::Word::from(text));
+        match (suffix_index, &mut command.suffix) {
+            (Some(i), Some(ast::CommandSuffix(items))) => {
+                items.splice(i..=i, word.map(CommandPrefixOrSuffixItem::Word));
+            }
+            _ => command.word_or_name = word,
+        }
+    }
+    command
 }
 
 /// Tokenizes the body of an alias into the unexpanded words that should replace the aliased command

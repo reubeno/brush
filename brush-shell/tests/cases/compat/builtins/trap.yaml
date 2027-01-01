@@ -270,7 +270,6 @@ cases:
       echo "after"
 
   - name: "trap ERR - has access to BASH_COMMAND"
-    known_failure: true # TODO(traps): ERR trap basic execution not implemented
     stdin: |
       trap 'echo "ERR for: $BASH_COMMAND"' ERR
       nonexistent_command_xyz 2>/dev/null
@@ -923,7 +922,6 @@ cases:
       echo "done"
 
   - name: "DEBUG trap - BASH_COMMAND reports commands before expansion"
-    known_failure: true # TODO: BASH_COMMAND improvements required
     stdin: |
       value=world
       trap 'case $BASH_COMMAND in echo*|declare*|printf*) echo "cmd: <$BASH_COMMAND>";; esac' DEBUG
@@ -1005,7 +1003,6 @@ cases:
       echo "rc=$?"
 
   - name: "DEBUG trap - exit in the handler ends the shell"
-    known_failure: true # TODO(trap): an exit in the DEBUG trap is ignored
     stdin: |
       trap 'exit 4' DEBUG
       echo not-reached
@@ -1048,3 +1045,266 @@ cases:
     stdin: |
       trap 'echo x' USR1
       trap -P USR1
+
+  - name: "BASH_COMMAND shows a command as it was written, with aliases replaced"
+    stdin: |
+      shopt -s expand_aliases
+      alias say='echo "said"'
+      v="a  b"
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      say $v 'x' "$(true)"
+      x=1 y='a b' true <<< hi
+      declare q=(1 "$v")
+      cat <<X
+      $v
+      X
+
+  - name: "BASH_COMMAND doesn't change while a trap is handled"
+    stdin: |
+      f() { true; echo "in f: $BASH_COMMAND"; }
+      trap 'true; f; echo "$BASH_COMMAND"' DEBUG
+      true
+      trap - DEBUG
+      trap 'true; echo "$BASH_COMMAND"' ERR
+      false
+
+  - name: "DEBUG trap - runs in a function before its body"
+    stdin: |
+      f() { echo "body: $? $#"; }
+      trap '[[ ${FUNCNAME[0]} == f ]] && echo "$# args: $BASH_COMMAND"; false' DEBUG
+      set -T
+      (exit 2)
+      f 'a b' $HOME
+      set +T
+      f
+
+  - name: "DEBUG trap - an expansion error in the handler ends the shell"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      trap ': ${unset:?}' DEBUG
+      echo "not reached"
+
+  - name: "A syntax error in a trap handler doesn't end the shell"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      f() { echo "in f"; }
+      set -T
+      trap 'if' DEBUG
+      echo a; f
+      trap - DEBUG
+      trap 'echo "b' ERR
+      false; echo "status: $?"
+      trap 'fi' EXIT
+      (exit 3)
+
+  - name: "A trap handler with a syntax error runs the lines before it"
+    known_failure: true # TODO(traps): none of it runs
+    ignore_stderr: true # error wording differs
+    stdin: |
+      trap $'echo handler\nfi' ERR
+      false
+      echo done
+
+  - name: "set -e exits with the status of a syntax error in the ERR handler"
+    known_failure: true # TODO(errexit): it exits with the status of the command
+    ignore_stderr: true # error wording differs
+    stdin: |
+      set -e
+      trap 'if' ERR
+      false
+
+  - name: "BASH_COMMAND in a command's own arguments is that command"
+    known_failure: true # TODO(BASH_COMMAND): it's set after the arguments are expanded
+    stdin: |
+      true
+      echo "$BASH_COMMAND"
+
+  - name: "BASH_COMMAND doesn't change in a command substitution of a trap handler"
+    known_failure: true # TODO(BASH_COMMAND): the substitution's commands set it
+    stdin: |
+      trap 'echo "$(true; echo "$BASH_COMMAND")"' ERR
+      false
+
+  - name: "BASH_COMMAND shows a subshell that fails"
+    known_failure: true # TODO(BASH_COMMAND): a subshell doesn't set it
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' ERR
+      (exit 3)
+
+  - name: "BASH_COMMAND shows an eval that fails"
+    known_failure: true # TODO(BASH_COMMAND): the command in it replaces eval
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' ERR
+      eval 'false x'
+
+  - name: "BASH_COMMAND is set as written if it has the uppercase attribute"
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      declare -u BASH_COMMAND
+      true x
+
+  - name: "BASH_COMMAND is set even if it's readonly"
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      readonly BASH_COMMAND
+      true y
+
+  - name: "BASH_COMMAND can't be assigned to"
+    stdin: |
+      trap 'BASH_COMMAND=mine; echo "$BASH_COMMAND"' DEBUG
+      true x
+
+  - name: "BASH_COMMAND stays unset once it's unset"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      unset BASH_COMMAND
+      true
+      declare -p BASH_COMMAND
+      BASH_COMMAND=mine
+      true
+      echo "$BASH_COMMAND"
+
+  - name: "BASH_COMMAND doesn't replace a local variable with that name"
+    stdin: |
+      f() { local BASH_COMMAND=mine; true x; echo "$BASH_COMMAND"; }
+      f
+
+  - name: "BASH_COMMAND shows redirections after the words"
+    stdin: |
+      trap 'log+=("$BASH_COMMAND")' DEBUG
+      >/dev/null x=1 true a 2>&1 b
+      true >&02 <(true) >(true; true)
+      true <<X >/dev/null y
+      text
+      X
+      trap - DEBUG
+      printf '%s\n' "${log[@]}"
+
+  - name: "BASH_COMMAND shows the words of an alias one space apart"
+    stdin: |
+      shopt -s expand_aliases
+      alias padded='  true   "a  b"  ' empty=''
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      padded x
+      empty true
+
+  - name: "BASH_COMMAND shows aliases that follow empty ones"
+    stdin: |
+      shopt -s expand_aliases
+      alias empty='' say='echo'
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      empty say ok
+      x=1 empty empty say ok >&1
+      empty true say
+
+  - name: "BASH_COMMAND shows a here-document with a quoted delimiter"
+    known_failure: true # TODO(BASH_COMMAND): bash always shows it in single quotes
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      true <<"X"
+      text
+      X
+
+  - name: "DEBUG trap - return in the handler returns from the function"
+    stdin: |
+      set -T
+      f() { echo "f $1"; echo "end of f"; } >&2
+      trap '[[ ${FUNCNAME[0]}:$BASH_COMMAND == "$at" ]] && return 7' DEBUG
+      at="f:f 1"
+      f 1
+      echo "at the start: $?"
+      at='f:echo "end of f"'
+      f 2
+      echo "before a command: $?"
+
+  - name: "DEBUG trap - exit in the handler ends the shell from a function"
+    stdin: |
+      set -T
+      f() { echo "in f"; }
+      trap '[[ ${FUNCNAME[0]} == f ]] && exit 7' DEBUG
+      (f; echo "not reached")
+      echo "status: $?"
+      f
+      echo "not reached"
+
+  - name: "DEBUG trap - runs in a function before the function's own redirections"
+    stdin: |
+      f() { echo body; } >/dev/null
+      trap 'echo "${FUNCNAME[0]:-main}: $BASH_COMMAND"' DEBUG
+      set -T
+      f
+
+  - name: "DEBUG trap - doesn't run in a sourced script"
+    test_files:
+      - path: "sourced.sh"
+        contents: |
+          echo "in sourced"
+    stdin: |
+      f() { . ./sourced.sh; }
+      trap 'echo "$BASH_COMMAND"; [[ $BASH_COMMAND == *sourced\" ]] && exit 9' DEBUG
+      . ./sourced.sh
+      f
+      echo done
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      set -T
+      . ./sourced.sh
+
+  - name: "DEBUG trap - set in a sourced script, runs in it and after it"
+    test_files:
+      - path: "sets.sh"
+        contents: |
+          trap 'echo "$BASH_COMMAND"' DEBUG
+          echo "in sourced"
+      - path: "sourced.sh"
+        contents: |
+          echo "not traced"
+    stdin: |
+      . ./sets.sh
+      echo after
+      . ./sourced.sh
+
+  - name: "DEBUG trap - set in a function, runs in it and after it"
+    stdin: |
+      f() { trap 'echo "$BASH_COMMAND"' DEBUG; g; echo "in f"; }
+      g() { echo "in g"; }
+      f
+      echo after
+      f2() { echo "in f2"; }
+      f2
+
+  - name: "BASH_COMMAND after a pipeline"
+    stdin: |
+      trap 'echo "E: $BASH_COMMAND"' ERR
+      : before
+      true | false
+      set -o pipefail
+      : before
+      false | true x
+
+  - name: "BASH_COMMAND stays as it is after a pipeline in a trap handler"
+    stdin: |
+      f() { : a | : b; echo "$BASH_COMMAND"; }
+      trap ': a | : b; echo "$BASH_COMMAND"; f' ERR
+      false x
+
+  - name: "DEBUG trap - set in a subshell, runs in it"
+    stdin: |
+      trap 'echo "outer: $BASH_COMMAND"' DEBUG
+      (: not traced; trap 'echo "inner: $BASH_COMMAND"' DEBUG; : traced; (: nested))
+      trap - DEBUG
+      (trap 'echo "inner: $BASH_COMMAND"' DEBUG; : traced) &
+      wait
+      echo "$(trap 'echo "inner: $BASH_COMMAND"' DEBUG; : traced)"
+
+  - name: "ERR trap - set in a function, doesn't run in one that it calls"
+    stdin: |
+      f() { trap 'echo "$BASH_COMMAND"' ERR; g; true; }
+      g() { false; echo "in g"; }
+      f
+
+  - name: "RETURN trap - set in a function, runs when it returns"
+    known_failure: true # TODO(traps): it's taken to be the caller's, which isn't inherited
+    stdin: |
+      f() { trap 'echo "returned"' RETURN; g; echo "in f"; }
+      g() { echo "in g"; }
+      f
