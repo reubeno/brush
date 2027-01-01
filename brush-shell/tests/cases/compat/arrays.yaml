@@ -493,6 +493,7 @@ cases:
       echo [[; m=([e f]=3); declare -p m
 
   - name: "Compound assignment with a blank in a key, after a [[ that isn't a command"
+    ignore_stderr: true # error wording differs
     stdin: |
       declare -A m
       echo [[ x
@@ -504,6 +505,7 @@ cases:
       x
       [[
       m=([g h]=4); declare -p m
+      -- [[ || m=([i j]=5); declare -p m
 
   - name: "Compound assignment with an unclosed bracket at the start of an element"
     stdin: |

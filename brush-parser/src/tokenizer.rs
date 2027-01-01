@@ -354,8 +354,8 @@ struct ExpansionFrame {
     arithmetic_command_parens: usize,
     /// Current state of reading a compound array assignment.
     compound_assignment: CompoundAssignmentState,
-    /// Where the next word is in the command being read.
-    command_position: CommandPosition,
+    /// Current state of reading a regex.
+    regex: RegexState,
 }
 
 /// Where the tokenizer is in a compound array assignment, e.g. `a=(x [k]=y)`.
@@ -371,73 +371,51 @@ enum CompoundAssignmentState {
     InElements,
 }
 
-/// Where the tokenizer is in a command. This is here to find `[[ ... ]]` commands: one can't hold
-/// a compound array assignment, but a regex in it may look like one (e.g., `a=([^[]*)`).
-///
-/// It goes by tokens alone, so it can be wrong. For example, a pattern at the start of a line in a
-/// `case` command may be `[[`, though that ends at the `)` after it.
+/// Where the tokenizer is in the regex of a `[[ x =~ regex ]]` test. It's not split into words as
+/// other text is, and may hold what looks like a compound array assignment (e.g., `a=([^[]*)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum CommandPosition {
-    /// A command, or a reserved word, may come next.
+enum RegexState {
+    /// Not in one.
     #[default]
-    Start,
-    /// A word that's no command comes next, and then a command (or a reserved word) may. After
-    /// `coproc` that word is optional.
-    BeforeName { optional: bool },
-    /// In a command's arguments, or anywhere else that a command can't start.
-    InCommand,
-    /// In a `[[ ... ]]` command, with this many parens open.
-    InExtendedTest { parens: usize },
+    None,
+    /// After the `=~`.
+    BeforeRegex,
+    /// In the regex, with this many parens open. Outside parens, a blank ends it.
+    InRegex { open_parens: usize },
 }
 
-impl CommandPosition {
-    /// Returns the position after the given token, which is at this one.
+impl RegexState {
+    /// Returns the state after the given token.
     fn after(self, token: &str, is_operator: bool) -> Self {
         // Where blanks are kept, they may lead the token.
         let token = token.trim_start_matches(is_blank);
 
-        match (self, token) {
-            // These can only be in a `[[ ... ]]` in the parens of a regex. Otherwise, the `[[`
-            // didn't start one.
-            (Self::InExtendedTest { parens: 0 }, ")" | ";" | "&") if is_operator => Self::Start,
-            (Self::InExtendedTest { parens: 0 }, "]]") => Self::Start,
-            (Self::InExtendedTest { parens }, "(") if is_operator => {
-                Self::InExtendedTest { parens: parens + 1 }
-            }
-            (Self::InExtendedTest { parens }, ")") if is_operator => {
-                Self::InExtendedTest { parens: parens - 1 }
-            }
-            (Self::InExtendedTest { .. }, _) => self,
-
-            (
-                _,
-                "\n" | ";" | "&" | "&&" | "||" | "|" | "|&" | "(" | ")" | ";;" | ";&" | ";;&",
-            ) if is_operator => Self::Start,
-            // The others redirect.
-            _ if is_operator => Self::InCommand,
-
+        let open_parens = match self {
+            // Elsewhere than in a test, `=~` is just a word, and no assignment can follow it.
+            Self::None if token == "=~" => return Self::BeforeRegex,
+            Self::None => return Self::None,
             // Only blanks.
-            (_, "") => self,
+            _ if token.is_empty() => return self,
+            Self::BeforeRegex => 0,
+            Self::InRegex { open_parens } => open_parens,
+        };
 
-            (Self::Start | Self::BeforeName { optional: true }, "[[") => {
-                Self::InExtendedTest { parens: 0 }
-            }
-            (Self::BeforeName { .. }, _) => Self::Start,
+        match token {
+            "(" if is_operator => Self::InRegex {
+                open_parens: open_parens + 1,
+            },
+            ")" if is_operator && open_parens > 0 => Self::InRegex {
+                open_parens: open_parens - 1,
+            },
+            ")" | ";" | "&" | "\n" if is_operator && open_parens == 0 => Self::None,
+            _ => Self::InRegex { open_parens },
+        }
+    }
 
-            (Self::Start, "for" | "select" | "case" | "function") => {
-                Self::BeforeName { optional: false }
-            }
-            (Self::Start, "coproc") => Self::BeforeName { optional: true },
-            (
-                Self::Start,
-                "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "{" | "!" | "time"
-                // Options of `time`.
-                | "-p" | "--"
-                // A reserved word may come right after the end of a compound command.
-                | "fi" | "done" | "esac" | "}",
-            ) => Self::Start,
-
-            _ => Self::InCommand,
+    /// Takes note of an unquoted blank, which ends the regex unless it's in parens.
+    fn end_at_blank(&mut self) {
+        if *self == (Self::InRegex { open_parens: 0 }) {
+            *self = Self::None;
         }
     }
 }
@@ -618,13 +596,13 @@ impl TokenParseState {
 
         let current_here_state = std::mem::take(&mut cross_token_state.frame.here_state);
 
-        // The tag and the body of a here-document aren't part of the command.
+        // The tag and the body of a here-document aren't part of a test.
         if !matches!(
             current_here_state,
             HereState::CurrentTokenIsHereTag { .. } | HereState::InHereDocs
         ) {
-            let position = &mut cross_token_state.frame.command_position;
-            *position = position.after(&self.token_so_far, self.token_is_operator);
+            let regex = &mut cross_token_state.frame.regex;
+            *regex = regex.after(&self.token_so_far, self.token_is_operator);
         }
 
         match current_here_state {
@@ -922,7 +900,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
     fn starts_compound_assignment(&self, word: &str) -> bool {
         let frame = &self.cross_state.frame;
         !self.options.sh_mode
-            && !matches!(frame.command_position, CommandPosition::InExtendedTest { .. })
+            && frame.regex == RegexState::None
             && frame.arithmetic_command_parens == 0
             // Where blanks are kept, they may lead the word.
             && is_start_of_assignment(word.trim_start_matches(is_blank))
@@ -1706,13 +1684,18 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                         &mut self.cross_state,
                     )?;
 
+                    self.cross_state.frame.regex.end_at_blank();
+
                     // Where blanks are kept, this one begins the next token, as written.
                     if include_space {
                         continue;
                     }
                 } else if include_space {
+                    self.cross_state.frame.regex.end_at_blank();
                     state.append_char(c);
                 } else {
+                    self.cross_state.frame.regex.end_at_blank();
+
                     // Make sure we don't include this char in the token range.
                     state.start_position.column += 1;
                     state.start_position.byte_offset += c.len_utf8();
@@ -2779,74 +2762,54 @@ HERE2
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
-    fn tokenize_extended_test_brackets() -> Result<()> {
+    fn tokenize_regex_like_compound_assignment() -> Result<()> {
         let options = TokenizerOptions::default();
 
-        // The `b=(` in these is part of a regex.
-        for before in [
-            "",
-            "\n",
-            "a;",
-            "a&",
-            "a &&",
-            "a ||",
-            "a |",
-            "a |&",
-            "(",
-            "case a in a)",
-            "case a in a) ;;& b)",
-            "if",
-            "if #a\n",
-            "if a; then",
-            "if { a; } then",
-            "if [[ a ]] then",
-            "if ((a)) then",
-            "if a; then a; elif",
-            "if a; then a; else",
-            "while",
-            "until",
-            "for a do",
-            "for a in b; do",
-            "{",
-            "!",
-            "time",
-            "time -p --",
-            "coproc",
-            "coproc a",
-            "a()",
-            "function a",
-            "cat <<a;",
+        // The regex holds everything up to a blank that's not in parens.
+        for regex in [
+            "b=([c d)",
+            "(;|\n|]])b=([c d)",
+            "x|b=([c d)",
+            "x||b=([c d)",
+            "(x (y) =~)b=([c d)",
         ] {
-            let mut input = std::format!("{before} [[ a =~ b=([c d) ]]");
-            if before.contains("<<") {
-                input.push_str("\n[[\na\n");
+            for test in [
+                std::format!("[[ a =~ {regex} ]]"),
+                std::format!("if [[ a &&\n( a  =~  {regex} ) ]]"),
+            ] {
+                assert!(
+                    words(&test, &options)?.contains(&"[c".to_owned()),
+                    "for {test:?}"
+                );
+                // It's the same in a command substitution, where blanks are kept.
+                let substitution = std::format!("$( {test}; a=([)]))");
+                assert_eq!(
+                    words(&std::format!("{substitution} x"), &options)?,
+                    [substitution.as_str(), "x"],
+                );
             }
-            assert!(
-                words(&input, &options)?.contains(&"[c".to_owned()),
-                "for {input:?}"
-            );
         }
 
-        // The `[[` in these is just a word, or the end of one.
+        // These don't hold, or no longer hold, a regex.
         for before in [
+            "[[ a =~ b ]] &&",
+            "[[ a =~ b=(c) ]];",
+            "[[ a =~ (b) && c ]] ||",
+            "[[ ( a =~ b) ]] &&",
+            "echo =~\n",
+            "echo =~;",
+            "echo '=~' x;",
             "echo [[ a\n",
-            "echo [[ &&",
-            "echo if [[ |",
-            "a=b [[ a\n",
-            "\\[[ a\n",
-            "cat >[[ &&",
-            "cat <<[[ &&",
-            "cat <<a\n[[\na\n",
-            "function [[ {",
-            "for a in [[\ndo",
-            "case [[ in a)",
-            "case a in [[ | b)",
-            "case a in\n[[)",
-            "case a in\n[[ | b)",
+            "echo [[ ||",
+            "-- [[ ||",
+            "coproc echo [[ x\n",
+            "coproc [[ a ]]\n",
+            "case [[ in [[) ",
+            "cat <<=~ &&",
         ] {
             let mut input = std::format!("{before} b=([c d])");
-            if before.contains("<<[[") {
-                input.push_str("\na\n[[\n");
+            if before.contains("<<") {
+                input.push_str("\na\n=~\n");
             }
             assert!(
                 words(&input, &options)?.contains(&"[c d]".to_owned()),
