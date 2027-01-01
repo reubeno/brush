@@ -181,6 +181,19 @@ cases:
       declare -a w+=(a b)
       declare -p w
 
+  - name: "declare refuses an element of a readonly dynamic variable"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare BASHOPTS[0]=x; echo "status: $?"
+      declare SHELLOPTS[0]=x; echo "status: $?"
+      f() { declare -g BASHOPTS[0]=x; echo "status: $?"; }; f
+
+  - name: "declare ignores an element of a writable dynamic variable"
+    stdin: |
+      i=0
+      declare RANDOM[i++]=x; echo "status: $? i=$i"
+      declare -i SECONDS[0]+=1; echo "status: $?"
+
   - name: "declare -a refuses readonly and associative variables"
     ignore_stderr: true
     stdin: |
@@ -214,7 +227,6 @@ cases:
       declare -p BASH_ALIASES
 
   - name: "declare reports a failing operand and goes on"
-    known_failure: true # TODO(declare): stops at the first operand it can't apply instead of going on to the next
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -225,15 +237,36 @@ cases:
       echo "status: $?"
       declare -p o p
 
+  - name: "declare -A reports each operand it can't convert and goes on"
+    stdin: |
+      readonly r=1
+      declare -a i=(1)
+      { declare -A r i=x o=2; echo "status: $?"; declare -p r i o; } 2>&1 | sed 's/^.*line [0-9]*: //'
+
+  - name: "Errors of declarations name the variable"
+    stdin: |
+      # Whether the command is named too differs.
+      show() { sed -E 's/^.*(line [0-9]+|error): ((declare|local|unset): )?//'; }
+      readonly r=1
+      readonly -a a=(1)
+      declare -a i=(1)
+      declare -A m=([k]=v)
+      { declare -A i=([k]=x) o=2; } 2>&1 | show
+      { declare -a m=(1); } 2>&1 | show
+      { declare -A r=([k]=x); } 2>&1 | show
+      { declare a[0]=(1); } 2>&1 | show
+      { declare a[0]=2; } 2>&1 | show
+      { declare +r r; } 2>&1 | show
+      f() { local -I +r r; }
+      { f; } 2>&1 | show
+
   - name: "declare -A keeps an unset variable unset"
-    known_failure: true # TODO(declare): the associative-array conversion gives an unset value an empty element zero
     stdin: |
       declare v
       declare -A v
       declare -p v
 
   - name: "declare -A refuses readonly and indexed variables"
-    known_failure: true # TODO(declare): the associative-array conversion converts a readonly or unset indexed variable and returns 0
     ignore_stderr: true
     stdin: |
       readonly r=1
@@ -402,6 +435,24 @@ cases:
       i() { until :; do echo x; done; ( echo s; echo t ); }
       declare -f i
 
+  - name: "Displaying a function with blanks next to the parentheses of an arithmetic command"
+    known_failure: true # TODO(parser): the blanks are dropped
+    stdin: |
+      f() { (( x + 1 )); }
+      declare -f f
+
+  - name: "Displaying a function with several blanks in a row in an arithmetic command"
+    known_failure: true # TODO(parser): they become one
+    stdin: |
+      f() { ((x  +  1)); }
+      declare -f f
+
+  - name: "Displaying a function with blanks next to the parentheses of an arithmetic for loop"
+    known_failure: true # TODO(parser): the blank before the `))` is dropped
+    stdin: |
+      f() { for (( i = 0; i < 2; i++ )); do :; done; }
+      declare -f f
+
   - name: "Displaying a function whose compound commands have redirections"
     known_failure: true # brush-parser's Display puts no space between a compound command and its
                         # redirections (`fi2>& 1`, which doesn't parse again; `}2> /dev/null`), and
@@ -427,6 +478,21 @@ cases:
       unset -f f
       eval "$src"
       y=1 f
+
+  - name: "Displaying a function with esac as a case pattern"
+    stdin: |
+      f() {
+        case "$1" in
+          (esac) echo alone;;
+          (esac|b) echo first;;
+          c|esac) echo last;;
+          "esac") echo quoted;;
+          esac*) echo prefix;;
+        esac
+      }
+      declare -f f
+      eval "$(declare -f f)"
+      f esac; f b; f c; f esac1
 
   - name: "Displaying a function with case patterns"
     stdin: |
@@ -558,6 +624,15 @@ cases:
       declare -u another
       another+=efg
       declare -p another
+
+  - name: "Case attributes and characters that aren't ASCII"
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      declare -c s=éA; declare -p s
+      s=ßA; s+=B; declare -p s
+      declare -c a; a=(éA ÉA ''); a[0]+=B; declare -p a
+      declare -u u=ßé; declare -p u
 
   - name: "Lowercase attribute"
     stdin: |
@@ -1143,7 +1218,7 @@ cases:
   # deliberately expands to command-substitution syntax, so a second expansion is visible in the
   # result and the two cases cannot be collapsed without failing.
   - name: "Subscript of a parsed element assignment is expanded a second time"
-    known_failure: true # TODO: declare improvements required
+    known_failure: true # Not expanded again, on purpose: see cases/brush/arrays.yaml
     stdin: |
       key='$(echo SECOND)'
       declare -A m
@@ -1165,7 +1240,6 @@ cases:
       declare -p m
 
   - name: "Parsed indexed subscript is arithmetically evaluated"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       index=3
       declare arr[index+1]=v
@@ -1178,7 +1252,6 @@ cases:
       declare -p m
 
   - name: "Compound indexed key is arithmetically evaluated"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a a=([2+2]=v)
       declare -p a
@@ -1468,6 +1541,17 @@ cases:
       declare -ai a=(1+1 2*3)
       declare -p a
 
+  - name: "declare -g updates the global variable instead of a shadowing local scalar"
+    stdin: |
+      x=outer
+      f() {
+        local x=inner
+        declare -g x=new
+        printf '%s\n' "$x"
+      }
+      f
+      printf '%s\n' "$x"
+
   #
   # `declare -g` names a global, but a shell resolves a subscripted operand's kind against the
   # local that shadows it and then assigns there -- so the global is left untouched.
@@ -1552,3 +1636,145 @@ cases:
       echo "status: $?"
       declare -pF f
       declare -p f
+
+  #
+  # A list that a declaration can't assign is an assignment error, which drops the rest of the line.
+  #
+  - name: "Declaring an array element with a list drops the rest of the line"
+    known_failure: true # TODO(declare): runs the rest of the line
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare a[1]=(x y); echo "same line: $?"
+      echo "next line: $?"
+
+  - name: "Attributes aren't set when a readonly variable refuses the value"
+    known_failure: true # TODO(declare): the attributes are set before the value is refused
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly r=1
+      declare -x r=2
+      echo "status: $?"
+      declare -p r
+
+  - name: "A readonly variable refuses attributes that change values"
+    known_failure: true # TODO(declare): they're set and removed as for any other variable
+    min_oracle_version: "5.3" # bash 5.2 sets them
+    ignore_stderr: true # error wording differs
+    stdin: |
+      readonly n=abc
+      for flag in -i +i -l +l -u +u -c +c -n; do
+        declare $flag n; echo "$flag: $?"
+      done
+      declare -p n
+
+  - name: "Declaring a local scalar as an array drops its value"
+    known_failure: true # TODO(declare): the value becomes element 0, as it does for a global
+    stdin: |
+      f() {
+        local s=x t=y
+        declare -a s; declare -p s
+        declare -A t; declare -p t
+      }
+      f
+
+  - name: "Declaring a local scalar with an appended list drops its value"
+    known_failure: true # TODO(declare): the value becomes element 0, as it does for a global
+    stdin: |
+      f() { local s=x; declare s+=(y); declare -p s; }
+      f
+
+  - name: "Declaring a subscripted name makes an existing variable an array"
+    known_failure: true # TODO(declare): the variable is left as it is
+    stdin: |
+      v=x
+      declare 'v[0]'
+      declare -p v
+      declare u
+      declare 'u[0]'
+      declare -p u
+
+  - name: "Declaring a name with text after its subscript fails"
+    known_failure: true # TODO(declare): the name before the first bracket is declared as an array
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare 'a[1][2]'; echo "status: $?"
+      declare 'b[1]x]'; echo "status: $?"
+      declare -p a b
+
+  - name: "Quoted declarations see what the ones before them assigned"
+    known_failure: true # TODO(declare): a quoted declaration with a subscript or a list isn't assigned
+    stdin: |
+      i=5
+      declare 'a[i]=x' i=9 'b[i]=y'
+      declare -p a b
+      declare -a 'c=(1 2)' 'd=(${c[@]} 3)'
+      declare -p d
+
+  - name: "Quoted declaration of a list splits expansions, but not literal text"
+    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
+    stdin: |
+      IFS=,
+      v=p,q
+      declare -a 'a=(x,y $v)'
+      declare -p a
+
+  - name: "Quoted declaration of a list appends"
+    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
+    stdin: |
+      a=(1)
+      declare -a 'a+=(2 3)'
+      declare -p a
+
+  - name: "Quoted declaration of an element takes a list as text without -a"
+    known_failure: true # TODO(declare): a quoted declaration with a subscript isn't assigned
+    stdin: |
+      a=(1 2)
+      declare 'a[0]=(x y)'
+      declare -p a
+
+  - name: "Quoted declaration of a list with an empty subscript succeeds"
+    known_failure: true # TODO(declare): a quoted declaration with a list isn't assigned
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # Unlike in an unquoted list, that's only a warning.
+      declare -a 'a=([2]=x []=y)'; echo "same line: $?"
+      declare -p a
+
+  - name: "declare -f with an attribute and no names displays only matching functions"
+    known_failure: true # TODO(declare): displays every function, without attributes
+    stdin: |
+      f() { echo f; }
+      g() { echo g; }
+      declare -fx g
+      declare -fx
+
+  - name: "Listing by attribute without -p prints declarations"
+    known_failure: true # TODO(declare): prints NAME=VALUE
+    stdin: |
+      declare -x zz_x=1
+      declare -i zz_i=2
+      declare -a zz_a=(3)
+      declare -r zz_r=4
+      declare -x | grep zz_
+      declare -i | grep zz_
+      declare -a | grep zz_
+      declare -r | grep zz_
+
+  - name: "declare takes +I as -I"
+    known_failure: true # TODO(declare): +I is rejected as an unknown flag
+    stdin: |
+      v=outer
+      f() { local +I v; echo "status: $? $v"; }
+      f
+
+  - name: "A process substitution in a quoted list"
+    known_failure: true # TODO(parser): text with one isn't read as a list
+    stdin: |
+      declare -a 'a=(<(true) x)'
+      echo "${#a[@]} ${a[1]}"
+
+  - name: "Operands that are assignments are expanded from left to right"
+    stdin: |
+      i=0
+      declare a[$((i++))]=$i b=([$((i++))]=$i)
+      declare -p a b

@@ -5,6 +5,10 @@ use brush_core::{ExecutionResult, builtins};
 
 use crate::write_alias_definition;
 
+/// The characters that bash doesn't allow in the name of an alias. A name with one of them couldn't
+/// be used unquoted, and `alias` prints names as they are.
+const INVALID_NAME_CHARS: &str = "\t\n \"$&'()/;<>\\`|";
+
 /// Manage aliases within the shell.
 #[derive(winnow_args::Args)]
 #[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
@@ -42,6 +46,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for AliasCommand {
                 if let Some((name, unexpanded_value)) = alias.split_once('=')
                     && !name.is_empty()
                 {
+                    if name.contains(|c| INVALID_NAME_CHARS.contains(c)) {
+                        writeln!(
+                            context.stderr(),
+                            "{}: `{name}': invalid alias name",
+                            context.command_name
+                        )?;
+                        exit_code = ExecutionResult::general_error();
+                        continue;
+                    }
+
                     context
                         .shell
                         .aliases_mut()

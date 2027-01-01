@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
 
+use brush_parser::ast;
+
 use crate::shell::{Shell, ShellState};
 use crate::{error, escape, extensions};
 
@@ -187,62 +189,59 @@ impl ShellVariable {
         self
     }
 
-    /// Converts the variable to an indexed array. An unset value stays unset.
-    pub fn convert_to_indexed_array(&mut self) -> Result<(), error::Error> {
-        // As in bash, a readonly variable is refused even when it is already an array.
+    /// Makes the variable an array of the given kind. An unset one stays unset. Text becomes the
+    /// element 0.
+    ///
+    /// It's an error if the variable is an array of the other kind, or if it's readonly, even if
+    /// it's such an array already.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - The kind of array.
+    pub fn convert_to_array_kind(&mut self, kind: ArrayKind) -> Result<(), error::Error> {
         if self.is_readonly() {
             return Err(error::ErrorKind::ReadonlyVariable.into());
         }
-        match self.value() {
-            ShellValue::IndexedArray(_) | ShellValue::Unset(ShellValueUnsetType::IndexedArray) => {
-                Ok(())
-            }
-            ShellValue::AssociativeArray(_)
-            | ShellValue::Unset(ShellValueUnsetType::AssociativeArray) => {
-                Err(error::ErrorKind::ConvertingAssociativeArrayToIndexedArray.into())
-            }
-            ShellValue::Unset(_) => {
-                self.value = ShellValue::Unset(ShellValueUnsetType::IndexedArray);
-                Ok(())
-            }
-            _ => {
-                let mut new_values = BTreeMap::new();
-                new_values.insert(
-                    0,
-                    self.value.to_cow_str_without_dynamic_support().to_string(),
-                );
-                self.value = ShellValue::IndexedArray(new_values);
-                Ok(())
-            }
-        }
-    }
 
-    /// Converts the variable to an associative array.
-    pub fn convert_to_associative_array(&mut self) -> Result<(), error::Error> {
-        match self.value() {
-            ShellValue::AssociativeArray(_) => Ok(()),
-            ShellValue::IndexedArray(_) => {
-                Err(error::ErrorKind::ConvertingIndexedArrayToAssociativeArray.into())
+        match self.value.array_kind() {
+            Some(existing) if existing == kind => return Ok(()),
+            Some(ArrayKind::Associative) => {
+                return Err(error::ErrorKind::ConvertingAssociativeArrayToIndexedArray.into());
             }
-            _ => {
-                let mut new_values: BTreeMap<String, String> = BTreeMap::new();
-                new_values.insert(
-                    String::from("0"),
-                    self.value.to_cow_str_without_dynamic_support().to_string(),
-                );
-                self.value = ShellValue::AssociativeArray(new_values);
-                Ok(())
+            Some(ArrayKind::Indexed) => {
+                return Err(error::ErrorKind::ConvertingIndexedArrayToAssociativeArray.into());
             }
+            None => (),
         }
+
+        let text = match &self.value {
+            ShellValue::Unset(_) => {
+                self.value = ShellValue::Unset(kind.into());
+                return Ok(());
+            }
+            value => value.to_cow_str_without_dynamic_support().into_owned(),
+        };
+        self.value = match kind {
+            ArrayKind::Indexed => ShellValue::IndexedArray(BTreeMap::from([(0, text)])),
+            ArrayKind::Associative => {
+                ShellValue::AssociativeArray(BTreeMap::from([("0".to_owned(), text)]))
+            }
+        };
+        Ok(())
     }
 
     /// Assign the given value to the variable, conditionally appending to the preexisting value.
+    ///
+    /// The subscripts of an array literal are taken as they are: keys, or for an indexed array,
+    /// numbers, with any other text counting as 0. To have them evaluated, as in an assignment in a
+    /// script, use [`Shell::assign_env_var`].
+    ///
+    /// Assigning text to a dynamic variable succeeds without storing anything.
     ///
     /// # Arguments
     ///
     /// * `value` - The value to assign to the variable.
     /// * `append` - Whether or not to append the value to the preexisting value.
-    #[expect(clippy::too_many_lines)]
     pub fn assign(&mut self, value: ShellValueLiteral, append: bool) -> Result<(), error::Error> {
         if self.is_readonly() {
             return Err(error::ErrorKind::ReadonlyVariable.into());
@@ -272,7 +271,7 @@ impl ShellVariable {
                 // If we're trying to append an array to a string, we first promote the string to be
                 // an array with the string being present at index 0.
                 (ShellValue::String(_), ShellValueLiteral::Array(_)) => {
-                    self.convert_to_indexed_array()?;
+                    self.convert_to_array_kind(ArrayKind::Indexed)?;
                 }
                 _ => (),
             }
@@ -283,17 +282,7 @@ impl ShellVariable {
             match &mut self.value {
                 ShellValue::String(base) => match value {
                     ShellValueLiteral::Scalar(suffix) => {
-                        if treat_as_int {
-                            let int_value = base
-                                .parse::<i64>()
-                                .unwrap_or(0)
-                                .wrapping_add(suffix.parse::<i64>().unwrap_or(0));
-                            base.clear();
-                            base.push_str(int_value.to_string().as_str());
-                        } else {
-                            base.push_str(suffix.as_str());
-                            Self::apply_value_transforms(base, treat_as_int, update_transform);
-                        }
+                        Self::append_to_value(base, &suffix, treat_as_int, update_transform);
                         Ok(())
                     }
                     ShellValueLiteral::Array(_) => {
@@ -378,8 +367,24 @@ impl ShellVariable {
         }
     }
 
+    /// Returns the index that follows the largest one in use, if the variable is an indexed array;
+    /// 0 for any other. There's none if the largest index possible is in use.
+    pub(crate) fn next_index(&self) -> Option<i64> {
+        match &self.value {
+            ShellValue::IndexedArray(values) => {
+                values.last_key_value().map_or(Some(0), |(largest, _)| {
+                    i64::try_from(*largest).ok()?.checked_add(1)
+                })
+            }
+            _ => Some(0),
+        }
+    }
+
     /// Assign the given value to the variable at the given index, conditionally appending to the
     /// preexisting value present at that element within the value.
+    ///
+    /// The index is taken as it is, as in [`Self::assign`]. Assigning to an element of a dynamic
+    /// variable succeeds without storing anything.
     ///
     /// # Arguments
     ///
@@ -405,12 +410,13 @@ impl ShellVariable {
                 self.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
             }
             ShellValue::String(_) => {
-                self.convert_to_indexed_array()?;
+                self.convert_to_array_kind(ArrayKind::Indexed)?;
             }
             _ => (),
         }
 
         let treat_as_int = self.is_treated_as_integer();
+        let update_transform = self.get_update_transform();
         let value = self.convert_value_str_for_assignment(value);
 
         match &mut self.value {
@@ -418,49 +424,25 @@ impl ShellVariable {
                 let key = get_key_for_indexed_array(arr, array_index.as_str())?;
 
                 if append {
-                    let existing_value = arr.get(&key).map_or("", |v| v.as_str());
-
-                    let mut new_value;
-                    if treat_as_int {
-                        new_value = existing_value
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                            .wrapping_add(value.parse::<i64>().unwrap_or(0))
-                            .to_string();
-                    } else {
-                        new_value = existing_value.to_owned();
-                        new_value.push_str(value.as_str());
-                    }
-
-                    arr.insert(key, new_value);
+                    let element = arr.entry(key).or_default();
+                    Self::append_to_value(element, &value, treat_as_int, update_transform);
                 } else {
                     arr.insert(key, value);
                 }
-
                 Ok(())
             }
             ShellValue::AssociativeArray(arr) => {
                 if append {
-                    let existing_value = arr.get(array_index.as_str()).map_or("", |v| v.as_str());
-
-                    let mut new_value;
-                    if treat_as_int {
-                        new_value = existing_value
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                            .wrapping_add(value.parse::<i64>().unwrap_or(0))
-                            .to_string();
-                    } else {
-                        new_value = existing_value.to_owned();
-                        new_value.push_str(value.as_str());
-                    }
-
-                    arr.insert(array_index, new_value.clone());
+                    let element = arr.entry(array_index).or_default();
+                    Self::append_to_value(element, &value, treat_as_int, update_transform);
                 } else {
                     arr.insert(array_index, value);
                 }
                 Ok(())
             }
+            // Handle updates to dynamic values; for now we just drop them, as `assign` does.
+            // TODO(dynamic): Allow updates to dynamic values
+            ShellValue::Dynamic { .. } => Ok(()),
             _ => {
                 tracing::error!("assigning to index {array_index} of {:?}", self.value);
                 error::unimp("assigning to index of non-array variable")
@@ -493,6 +475,23 @@ impl ShellVariable {
         s
     }
 
+    /// Appends to the text of a variable or an element, as the variable's attributes say: an integer
+    /// is added to, and the case of the whole text is converted.
+    fn append_to_value(
+        base: &mut String,
+        suffix: &str,
+        treat_as_int: bool,
+        update_transform: ShellVariableUpdateTransform,
+    ) {
+        if treat_as_int {
+            let number = |s: &str| s.parse::<i64>().unwrap_or(0);
+            *base = number(base).wrapping_add(number(suffix)).to_string();
+        } else {
+            base.push_str(suffix);
+            Self::apply_value_transforms(base, treat_as_int, update_transform);
+        }
+    }
+
     fn apply_value_transforms(
         s: &mut String,
         treat_as_int: bool,
@@ -504,12 +503,12 @@ impl ShellVariable {
             match update_transform {
                 ShellVariableUpdateTransform::None => (),
                 ShellVariableUpdateTransform::Lowercase => *s = (*s).to_lowercase(),
-                ShellVariableUpdateTransform::Uppercase => *s = (*s).to_uppercase(),
+                ShellVariableUpdateTransform::Uppercase => *s = s.chars().map(uppercase).collect(),
                 ShellVariableUpdateTransform::Capitalize => {
                     // This isn't really title-case; only the first character is capitalized.
                     *s = s.to_lowercase();
                     if let Some(c) = s.chars().next() {
-                        s.replace_range(0..1, &c.to_uppercase().to_string());
+                        s.replace_range(..c.len_utf8(), uppercase(c).encode_utf8(&mut [0; 4]));
                     }
                 }
             }
@@ -676,6 +675,24 @@ pub enum ShellValueUnsetType {
     IndexedArray,
 }
 
+/// The kind of an array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayKind {
+    /// An indexed array, whose subscripts are arithmetic.
+    Indexed,
+    /// An associative array, whose subscripts are keys.
+    Associative,
+}
+
+impl From<ArrayKind> for ShellValueUnsetType {
+    fn from(kind: ArrayKind) -> Self {
+        match kind {
+            ArrayKind::Indexed => Self::IndexedArray,
+            ArrayKind::Associative => Self::AssociativeArray,
+        }
+    }
+}
+
 /// A shell value literal; used for assignment.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -687,6 +704,19 @@ pub enum ShellValueLiteral {
 }
 
 impl ShellValueLiteral {
+    /// Returns the value of an assignment whose words have been expanded.
+    pub(crate) fn from_expanded(value: ast::AssignmentValue) -> Self {
+        match value {
+            ast::AssignmentValue::Scalar(word) => Self::Scalar(word.value),
+            ast::AssignmentValue::Array(elements) => Self::Array(ArrayLiteral(
+                elements
+                    .into_iter()
+                    .map(|(subscript, value)| (subscript.map(|word| word.value), value.value))
+                    .collect(),
+            )),
+        }
+    }
+
     pub(crate) fn fmt_for_tracing(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Scalar(s) => Self::fmt_scalar_for_tracing(s.as_str(), f),
@@ -746,7 +776,8 @@ impl From<Vec<String>> for ShellValueLiteral {
     }
 }
 
-/// An array literal.
+/// An array literal: the elements of a list that's assigned to an array. Any subscripts are text
+/// that hasn't been evaluated.
 #[derive(Clone, Debug)]
 pub struct ArrayLiteral(pub(crate) Vec<(Option<String>, String)>);
 
@@ -773,26 +804,36 @@ pub enum FormatStyle {
 }
 
 impl ShellValue {
+    /// Returns what kind of array the value is, if it's one, including a declared but unset one.
+    /// A dynamic value isn't, whatever it resolves to.
+    pub const fn array_kind(&self) -> Option<ArrayKind> {
+        match self {
+            Self::IndexedArray(_) | Self::Unset(ShellValueUnsetType::IndexedArray) => {
+                Some(ArrayKind::Indexed)
+            }
+            Self::AssociativeArray(_) | Self::Unset(ShellValueUnsetType::AssociativeArray) => {
+                Some(ArrayKind::Associative)
+            }
+            Self::Unset(ShellValueUnsetType::Untyped) | Self::String(_) | Self::Dynamic { .. } => {
+                None
+            }
+        }
+    }
+
     /// Returns whether or not the value is an indexed array, including a declared but unset one.
     pub const fn is_indexed_array(&self) -> bool {
-        matches!(
-            self,
-            Self::IndexedArray(_) | Self::Unset(ShellValueUnsetType::IndexedArray)
-        )
+        matches!(self.array_kind(), Some(ArrayKind::Indexed))
     }
 
     /// Returns whether or not the value is an associative array, including a declared but unset
     /// one.
     pub const fn is_associative_array(&self) -> bool {
-        matches!(
-            self,
-            Self::AssociativeArray(_) | Self::Unset(ShellValueUnsetType::AssociativeArray)
-        )
+        matches!(self.array_kind(), Some(ArrayKind::Associative))
     }
 
     /// Returns whether or not the value is an array.
     pub const fn is_array(&self) -> bool {
-        self.is_indexed_array() || self.is_associative_array()
+        self.array_kind().is_some()
     }
 
     /// Returns whether or not the value is set.
@@ -848,7 +889,7 @@ impl ShellValue {
         literal_values: ArrayLiteral,
     ) {
         let mut new_key = if let Some((largest_index, _)) = existing_values.last_key_value() {
-            largest_index + 1
+            largest_index.wrapping_add(1)
         } else {
             0
         };
@@ -859,7 +900,7 @@ impl ShellValue {
             }
 
             existing_values.insert(new_key, value);
-            new_key += 1;
+            new_key = new_key.wrapping_add(1);
         }
     }
 
@@ -1094,30 +1135,31 @@ impl ShellValue {
     }
 }
 
+/// Returns the uppercase form of a character. As in bash, one whose form is longer (e.g. `ß`) stays.
+fn uppercase(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) => upper,
+        _ => c,
+    }
+}
+
 fn get_key_for_indexed_array(
     values: &BTreeMap<u64, String>,
     index_str: &str,
 ) -> Result<u64, error::Error> {
-    let mut index_value = index_str.parse::<i64>().unwrap_or(0);
-
-    // Handle negative indices, but check for out-of-range values. A negative index is
-    // relative to one greater than the maximum index (not the element count, which
-    // differs for sparse arrays).
-    #[expect(clippy::cast_possible_wrap)]
-    if index_value < 0 {
-        let end = values
-            .last_key_value()
-            .map_or(0, |(k, _)| (*k as i64).saturating_add(1));
-        index_value += end;
-        if index_value < 0 {
-            return Err(error::ErrorKind::ArrayIndexOutOfRange(index_str.to_owned()).into());
-        }
+    let index_value = index_str.parse::<i64>().unwrap_or(0);
+    if index_value >= 0 {
+        return Ok(index_value.unsigned_abs());
     }
 
-    // Now that we've confirmed that the index is non-negative, we can safely convert it
-    // to a u64 without any fuss.
-    #[expect(clippy::cast_sign_loss)]
-    Ok(index_value as u64)
+    // A negative index is relative to one greater than the maximum index (not the element
+    // count, which differs for sparse arrays), so -1 is the maximum index itself. Counting
+    // back from the maximum keeps a key at u64::MAX reachable.
+    values
+        .last_key_value()
+        .and_then(|(max, _)| max.checked_sub(index_value.unsigned_abs() - 1))
+        .ok_or_else(|| error::ErrorKind::ArrayIndexOutOfRange(index_str.to_owned()).into())
 }
 
 impl From<&str> for ShellValue {
@@ -1153,5 +1195,30 @@ impl From<Vec<String>> for ShellValue {
 impl From<Vec<&str>> for ShellValue {
     fn from(values: Vec<&str>) -> Self {
         Self::indexed_array_from_strs(values.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_index_with_a_key_above_i64_max() {
+        // Such a key is out of bash's range, but array literals can still create one.
+        let values = BTreeMap::from([(1_u64 << 63, String::new())]);
+        assert_eq!(
+            get_key_for_indexed_array(&values, "-9223372036854775807").ok(),
+            Some(2)
+        );
+
+        let values = BTreeMap::from([(u64::MAX, String::new())]);
+        assert_eq!(
+            get_key_for_indexed_array(&values, "-1").ok(),
+            Some(u64::MAX)
+        );
+        assert_eq!(
+            get_key_for_indexed_array(&values, "-9223372036854775808").ok(),
+            Some(1_u64 << 63)
+        );
     }
 }

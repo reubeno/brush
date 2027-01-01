@@ -242,12 +242,11 @@ async fn apply_binary_predicate(
                     .collect(),
             ));
 
-            shell.env_mut().update_or_add(
+            shell.assign_env_var(
                 "BASH_REMATCH",
+                None,
                 captures_value,
-                |_| Ok(()),
-                env::EnvironmentLookup::Anywhere,
-                env::EnvironmentScope::Global,
+                env::AssignmentOptions::default(),
             )?;
 
             Ok(matches)

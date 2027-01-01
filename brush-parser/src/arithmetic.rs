@@ -82,8 +82,13 @@ peg::parser! {
             x:(@) _ "<<" _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::ShiftLeft, Box::new(x), Box::new(y)) }
             x:(@) _ ">>" _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::ShiftRight, Box::new(x), Box::new(y)) }
             --
-            x:(@) _ "+" _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::Add, Box::new(x), Box::new(y)) }
-            x:(@) _ "-" _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::Subtract, Box::new(x), Box::new(y)) }
+            // NOTE: As in bash, a doubled sign is an increment or a decrement only if something that
+            // can be assigned to follows it; otherwise it's two separate signs. So `1++2` is
+            // `1 + (+2)`, but `1++x` is an error: `++x` would be left without an operator before it.
+            // The unary signs below have the same lookahead, so `++2` is `+(+2)`, but `++x` is an
+            // increment.
+            x:(@) _ "+" !("+" _ lvalue()) _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::Add, Box::new(x), Box::new(y)) }
+            x:(@) _ "-" !("-" _ lvalue()) _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::Subtract, Box::new(x), Box::new(y)) }
             --
             x:(@) _ "*" _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::Multiply, Box::new(x), Box::new(y)) }
             x:(@) _ "%" _ y:@ { ast::ArithmeticExpr::BinaryOp(ast::BinaryOperator::Modulo, Box::new(x), Box::new(y)) }
@@ -94,9 +99,10 @@ peg::parser! {
             "!" _ x:(@) { ast::ArithmeticExpr::UnaryOp(ast::UnaryOperator::LogicalNot, Box::new(x)) }
             "~" _ x:(@) { ast::ArithmeticExpr::UnaryOp(ast::UnaryOperator::BitwiseNot, Box::new(x)) }
             --
-            // NOTE: We add negative lookahead to avoid ambiguity with the pre-increment/pre-decrement operators.
-            "+" !['+'] _ x:(@) { ast::ArithmeticExpr::UnaryOp(ast::UnaryOperator::UnaryPlus, Box::new(x)) }
-            "-" !['-'] _ x:(@) { ast::ArithmeticExpr::UnaryOp(ast::UnaryOperator::UnaryMinus, Box::new(x)) }
+            // NOTE: The negative lookahead avoids ambiguity with the pre-increment/pre-decrement
+            // operators; see the note on the binary signs above.
+            "+" !("+" _ lvalue()) _ x:(@) { ast::ArithmeticExpr::UnaryOp(ast::UnaryOperator::UnaryPlus, Box::new(x)) }
+            "-" !("-" _ lvalue()) _ x:(@) { ast::ArithmeticExpr::UnaryOp(ast::UnaryOperator::UnaryMinus, Box::new(x)) }
             --
             "++" _ x:lvalue() { ast::ArithmeticExpr::UnaryAssignment(ast::UnaryAssignmentOperator::PrefixIncrement, x) }
             "--" _ x:lvalue() { ast::ArithmeticExpr::UnaryAssignment(ast::UnaryAssignmentOperator::PrefixDecrement, x) }
@@ -109,6 +115,10 @@ peg::parser! {
             "(" _ expr:expression() _ ")" { expr }
         }
 
+        // Cached: an operand is tried as the target of an assignment, of `++` and of `--` before
+        // it's taken as a plain reference. Each attempt parses its subscript, so nested subscripts
+        // would otherwise take time exponential in their depth.
+        #[cache]
         rule lvalue() -> ast::ArithmeticTarget =
             name:variable_name() "[" index:expression() "]" {
                 ast::ArithmeticTarget::ArrayElement(name.to_owned(), Box::new(index))
@@ -206,5 +216,22 @@ mod tests {
     #[test]
     fn parse_rejects_an_incomplete_expression() {
         assert!(parse("1 +").is_err());
+    }
+
+    #[test]
+    fn parse_nested_subscripts_quickly() {
+        // An operand is tried as several kinds of assignment before it's taken as a reference;
+        // unless its parse is memoized, each of them parses the subscript again, taking time
+        // exponential in the nesting depth.
+        let nested = |suffix: &str| std::format!("{}0{}", "a[".repeat(30), suffix);
+        assert!(matches!(
+            parse(&nested(&"]".repeat(30))),
+            Ok(ast::ArithmeticExpr::Reference(_))
+        ));
+        assert!(matches!(
+            parse(&nested(&"]++".repeat(30))),
+            Ok(ast::ArithmeticExpr::UnaryAssignment(..))
+        ));
+        assert!(parse(&nested("")).is_err());
     }
 }

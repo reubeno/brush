@@ -14,6 +14,7 @@ pub(crate) async fn expand_prompt(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     spec: &str,
+    options: &expansion::ExpanderOptions,
 ) -> Result<String, error::Error> {
     // Parse the prompt spec into its pieces.
     let prompt_pieces = parse_prompt(spec)?;
@@ -46,7 +47,7 @@ pub(crate) async fn expand_prompt(
     }
 
     if expand {
-        match expansion::basic_expand_prompt_word(shell, params, &formatted_prompt).await {
+        match expansion::basic_expand_prompt_word(shell, params, &formatted_prompt, options).await {
             Ok(expanded) => formatted_prompt = expanded,
             // As in bash, a prompt that fails to expand (e.g., a bad substitution) is reported
             // and shown as it was before this expansion. It's done here, not in the callers,

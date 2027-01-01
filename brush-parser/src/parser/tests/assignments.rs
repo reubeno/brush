@@ -202,6 +202,17 @@ fn parse_assignment_with_command() -> Result<()> {
 }
 
 #[test]
+fn parse_assignment_with_reserved_word_as_command() -> Result<()> {
+    let input = "y=1 }";
+    let result = test_with_snapshot(input)?;
+    assert_snapshot_redacted!(ParseResult {
+        input,
+        result: &result
+    });
+    Ok(())
+}
+
+#[test]
 fn parse_multiple_assignments_with_command() -> Result<()> {
     let input = "A=1 B=2 command";
     let result = test_with_snapshot(input)?;

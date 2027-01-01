@@ -579,6 +579,16 @@ cases:
       echo "\${arr[@]//world/WORLD}: ${arr[@]//world/WORLD}"
       echo "\${arr[*]//world/WORLD}: ${arr[*]//world/WORLD}"
 
+  - name: "Global substring replacement with a pattern starting with a slash"
+    stdin: |
+      path="/usr/local/bin/"
+      echo "${path////-}" "${path///l/_}" "${path///}" "${path////}" "${path/////}"
+      echo "${path/#//-}" "${path/%//-}" "${path//\//-}"
+      echo ${path////-}
+
+      paths=(/a/b c/d)
+      echo "${paths[@]////-}"
+
   - name: "Substring replacement with an empty pattern or an empty value"
     known_failure: true # an empty pattern matches nothing unless anchored, and an empty value is left alone; brush matches at every position and anchors in an empty value
     stdin: |
@@ -832,6 +842,48 @@ cases:
       offset=7
       length=5
       echo "\${var:\$offset:\${length}}: ${var:$offset:${length}}"
+
+  - name: "Substring with conditional expressions as offset and length"
+    stdin: |
+      var="Hello, world!"
+      echo "[${var:1?2:3}] [${var:0?2:3}] [${var:1 ? 2 : 3 : 4}]"
+      echo "[${var:0:1?2:3}] [${var:0:0?2:3}] [${var:1?0:1:0?2:3}]"
+      echo "[${var:1?0?1:2:3:4}] [${var:0?1:1?2:3:4}] [${var:(1?2:3):4}]"
+
+      arr=(a b c d e)
+      echo "[${arr[*]:1?2:3}] [${arr[*]:1?2:3:0?1:2}]"
+
+  - name: "Substring with assignments and commas in its offset"
+    stdin: |
+      var="Hello, world!"
+      echo "[${var:y=3:2}] $y [${var:y==3?1:2:1}] [${var:1,2:2}] [${var:1?1,2:3:2}]"
+
+  - name: "Substring with expansions in its offset"
+    stdin: |
+      var="Hello, world!"
+      y=ab
+      echo "[${var:${#y}}] [${var:${u:-1}:2}] [${var:${#y}?3:4:2}]"
+
+  - name: "Substring with $? as its offset"
+    known_failure: true # bash pairs the `?` of `$?` with the `:` and reports an error; brush reads `$?` as the offset
+    ignore_stderr: true
+    stdin: |
+      var="Hello, world!"
+      true
+      echo "${var:$?:3}"
+
+  - name: "Substring with nothing after the colon"
+    known_failure: true # TODO(word): bash reports a bad substitution; brush takes the missing offset as 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      var="Hello, world!"
+      ( echo "[${var:}]" ); echo "status: $?"
+
+  - name: "Substring with too many colons"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      var="Hello, world!"
+      ( echo "[${var:0:1:2}]" ); echo "status: $?"
 
   - name: "String length counts characters, not bytes"
     # brush counts UTF-8 bytes. Under the suite's default LC_ALL=C bash agrees, so

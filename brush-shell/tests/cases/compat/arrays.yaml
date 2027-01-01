@@ -419,6 +419,57 @@ cases:
       d[(i+1)*2]=y
       declare -p d
 
+  - name: "Blanks in an assignment's subscript"
+    known_failure: true # TODO(tokenizer): a blank in the subscript ends the word, so brush runs `x[1` as a command
+    stdin: |
+      x[1 + 1]=5
+      declare -p x
+
+  - name: "Parentheses in a subscript that isn't assigned to"
+    known_failure: true # TODO(tokenizer): '(' inside the subscript is tokenized as an operator (see #1211 for assignments)
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # With no `=` after the subscript, this is the name of a command, which doesn't exist.
+      x[(a b)]
+      echo "status: $?"
+
+  - name: "Compound assignment with a bracket in an element's key"
+    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted, escaped or nested one
+    ignore_stderr: true
+    stdin: |
+      # One element at a time, since the order in which they're listed can differ.
+      declare -A m
+      m=(["x]"]=1); declare -p m
+      m=(['a]=b']=1); declare -p m
+      m=([y\]]=1); declare -p m
+      m=([a[1]]=1); declare -p m
+
+  - name: "Associative array with a bracket in a key is read back from declare -p"
+    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted one
+    stdin: |
+      declare -A m
+      m["x]"]=1
+      saved=$(declare -p m)
+      unset m
+      eval "$saved"
+      echo "${m["x]"]}"
+
+  - name: "Compound assignment with an unquoted blank in an element's key"
+    known_failure: true # TODO(tokenizer): the blank ends the word, so brush stores the key `[a` with the value `b]=1`
+    stdin: |
+      declare -A m
+      m=([a b]=1)
+      declare -p m
+
+  - name: "An unclosed bracket after a name that starts a command"
+    known_failure: true # TODO(tokenizer): bash looks for the subscript's `]` and reports a syntax error; brush runs `x[[]*y` as a command
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # Elsewhere, or not after a name, the bracket is ordinary text.
+      echo x[[]*y
+      x[[]*y
+      echo "not reached"
+
   - name: "Compound assignment appends to an element with [key]+="
     known_failure: true # TODO(parser): an element's += isn't parsed, so the word is taken as a value
     stdin: |
@@ -433,13 +484,278 @@ cases:
       declare -p d
 
   - name: "Compound assignment evaluates an indexed array's subscripts"
-    known_failure: true # TODO(arrays): an element's subscript isn't evaluated as arithmetic
     stdin: |
       a=([1+1]=x)
       declare -p a
       i=1
       declare -a b=([i+1]=y [i*5]=z)
       declare -p b
+
+  - name: "Compound assignment evaluates subscripts after it expands all elements"
+    stdin: |
+      i=0
+      a=([i++]=$i [i++]=$((i++)) $i)
+      declare -p a i
+      declare -a b=([i++]=$i $i) c=([i++]=x)
+      declare -p b c i
+
+  - name: "Compound assignment with a negative subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # It counts from the end of what the array holds by then.
+      a=(1 2 3)
+      a+=([-1]=x y)
+      declare -p a
+      a=(4 5 [-1]=z w)
+      declare -p a
+      a=(4 [-5]=x y); echo "not reached"
+      echo "$?"
+
+  - name: "Compound assignment with an error in a subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=0
+      a=([i++]=x [1/0]=y [i++]=z); echo "not reached"
+      echo "$? $i"
+      (set -u; a=([unset_var]=x); echo "not reached")
+      echo "$?"
+
+  - name: "Compound assignment that can't be made doesn't evaluate subscripts"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=0
+      readonly a=(1)
+      a=([i++]=x)
+      declare a=([i++]=x)
+      declare a[i++]=x
+      export a=([i++]=x)
+      declare -A m
+      declare -a m=([i++]=x)
+      echo "$i"
+
+  - name: "A list for a single command doesn't stop it because of a subscript"
+    stdin: |
+      f() { echo "ran"; }
+      i=0; u=
+      a=([i++]=x [1+]=y) f; echo "$? $i"
+      a=([1/0]=x) f; echo "$?"
+      a=([-5]=x) f; echo "$?"
+      a=([$u]=x) f; echo "$?"
+      a=([9223372036854775807]=x y) f; echo "$?"
+      a=([18446744073709551615]=x y) f; echo "$?"
+
+  - name: "Assigning a list to GROUPS doesn't evaluate its subscripts"
+    stdin: |
+      i=0
+      GROUPS=([i++]=x)
+      echo "$i"
+
+  - name: "Declaration builtins evaluate the subscripts of indexed arrays"
+    stdin: |
+      i=1
+      readonly r=([i+1]=x); declare -p r
+      export e=([i+1]=x); declare -p e
+      export e+=([i+2]=y); declare -p e
+      declare -A m=([i+1]=x)
+      # A new local array is an indexed one, whatever the variable that it shadows.
+      f() { local m=([i+1]=x); declare -p m; }; f
+
+  - name: "Declaration builtins take the subscripts of associative arrays as text"
+    stdin: |
+      f() { local -A l=([1+1]=x); declare -p l; }; f
+      declare -A m
+      declare m=([1+1]=x); declare -p m
+      export m=([1+2]=x); declare -p m
+      g() { local -I m=([1+3]=x); declare -p m; }; g
+      h() { local m; declare -g m=([1+4]=x); }; h; declare -p m
+      declare m[1+4]=y; declare -p m
+
+  - name: "Compound assignment's subscripts see the elements before them"
+    stdin: |
+      # They don't see what the array held before, unless it's appended to.
+      a=(5 6 7)
+      a=([a]=x [a+1]=y)
+      declare -p a
+      b=([0]=3 [b]=x)
+      declare -p b
+      c=(4 5)
+      c+=([c]=x [c+3]=y)
+      declare -p c
+      # A scalar becomes an element first.
+      s=5; s+=([s]=x); declare -p s
+
+  - name: "Compound assignment with a subscript that changes the array"
+    stdin: |
+      a=([1]=x [a=3]=y [a+=1]=z w)
+      declare -p a
+
+  - name: "Declaration builtins' subscripts see the elements before them"
+    stdin: |
+      a=(5 6 7)
+      f() { local a=([a]=x [0]=8 [a]=y); declare -p a; }; f
+      g() { local -I a+=([a]=x); declare -p a; }; g
+      # The array that they see can be another than the one that's assigned to.
+      h() { local a=(1 2); declare -g a=([0]=8 [a+1]=x); declare -p a; }; h
+      declare -p a
+      export a+=([a]=x); declare -p a
+      b=(1); declare -u b+=([b+1]=y); declare -p b
+      c=(4 5); readonly c=([0]=1 [c]=x); declare -p c
+
+  - name: "An error in a compound assignment leaves the elements before it"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1 2 3)
+      a=(4 [-5]=x y)
+      declare -p a
+      a+=(5 [1/0]=x y)
+      declare -p a
+      b=(4 [1/0]=x y)
+      declare -p b
+
+  - name: "An error in a declaration of an array leaves the elements before it"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -i a=(4 [1/0]=x y)
+      declare -p a
+      # The variable isn't readonly yet.
+      readonly b=(4 [-5]=x y)
+      b+=(5); declare -p b
+      # Without any, a variable that was unset still is.
+      declare c=([1/0]=x)
+      declare -p c
+
+  - name: "An error in the first subscript of a new array leaves the array empty"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=([1/0]=x); echo "not reached"
+      declare -p a
+
+  - name: "A tilde in a subscript of a list isn't expanded for an indexed array"
+    stdin: |
+      a=(p [~0]=x); declare -p a
+      a=(p q r); a+=([1?~1:~0]=x); declare -p a
+      declare -A m
+      m=([~]=x); declare -p m
+      m=([~/k]=y); declare -p m
+      m=([k:~]=z); echo "${m["k:~"]}"
+      declare b=([1?0:~0]=x); declare -p b
+
+  - name: "A tilde in the subscript of an element isn't expanded for an indexed array"
+    stdin: |
+      a=(p q); a[~0]=x; declare -p a
+      a=(p q); a[~0]+=x; a[1?~1:~0]=y; declare -p a
+      declare -A m
+      m[~]=x; declare -p m
+      m=(); m[~/k]=y; declare -p m
+      m=(); m["~"]=z; declare -p m
+
+  - name: "A tilde in the subscript of a declared element isn't expanded for an indexed array"
+    known_failure: true # TODO(arrays): the subscript is expanded before the kind of the array is known
+    ignore_stderr: true
+    stdin: |
+      a=(p q); declare a[~0]=x; declare -p a
+
+  - name: "A tilde in a subscript of a declared list isn't expanded for an indexed array"
+    known_failure: true # TODO(arrays): the list is expanded before the kind of the array is known
+    ignore_stderr: true
+    stdin: |
+      declare a=(p [~0]=x); declare -p a
+      export b=(p [~0]=x); declare -p b
+
+  - name: "Reading an element before the start of an array in a subscript isn't fatal"
+    known_failure: true # TODO(arithmetic): the assignment fails; bash reports the element and takes it as 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      v="a[-1]"
+      a=(); a+=([$v]=2); declare -p a
+      b=(); b[b[-1]]=1; declare -p b
+
+  - name: "A declaration evaluates subscripts before it assigns any variable"
+    known_failure: true # TODO(arrays): the builtin evaluates them when it gets to the array
+    stdin: |
+      i=5
+      f() { local i=7 a=([i]=x); declare -p a; }
+      f
+
+  - name: "Declaring an array element evaluates its index and keeps the others"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(5 6)
+      declare a[a]=x; declare -p a
+      declare a[-1]=y; declare -p a
+      declare a[-9]=z; echo "$?"
+      # A scalar becomes the first element.
+      s=5; declare s[1]=x; declare -p s
+      f() { local a[1]=v; declare -p a; }; f
+      declare -u u[1]=abc; declare -p u
+
+  - name: "Negative subscript for an array that doesn't exist"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a[-1]=x
+      echo "$?"
+      declare -p a
+
+  - name: "Assigning a list to an array element doesn't evaluate the subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=1
+      a[i++]=(1 2)
+      echo "$? $i"
+      declare -p a
+
+  - name: "Evaluating the subscript of an element assigns to the same array"
+    stdin: |
+      a[a=5]=x; declare -p a
+      b=(1); b[b[2]=1]+=y; declare -p b
+
+  - name: "Assignment to an array element for a single command is skipped"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=1 a=(1 2 3)
+      a[i++]=x echo "status: $?"
+      a[1/0]=x v=1 eval 'echo "v: $v"'
+      declare -A m=([k]=1)
+      m[k]=x eval 'declare -p m'
+      echo "$i"
+      declare -p a
+
+  - name: "An assignment to an element of a dynamic variable is ignored"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      i=0
+      GROUPS[i++]=x; echo "status: $? i=$i"
+      RANDOM[i++]+=x; echo "status: $? i=$i"
+      printf -v 'SECONDS[i++]' x; echo "status: $? i=$i"
+      ((LINENO[i++] = 1)); echo "status: $? i=$i"
+      (RANDOM[1/0]=x; echo "not reached")
+
+  - name: "A refused assignment to an array element expands nothing"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      k=0
+      a[$((k++))]=$((k++)) true; echo "status: $? $k"
+      a[$((k++))]=(1 $((k++))) true; echo "status: $? $k"
+      a[$((1/0))]=x true; echo "status: $? $k"
+      b=$((k++)) a[0]=$((k++)) c=$((k++)) eval 'echo "$b $c"'
+      (a[$(echo subscript >out)0]=($(echo value >out)); echo "not reached")
+      [[ -e out ]] || echo "nothing ran"
+
+  - name: "set -x traces a refused list for an array element as it was written"
+    stdin: |
+      exec 2>trace
+      set -x
+      a[$((k++))]+=(1 $((k++)) [2]="$k")
+      { set +x; } 2>/dev/null
+      head -n 1 trace; rm trace
+
+  - name: "Declaring an array element with += appends to it"
+    stdin: |
+      a=(1 2)
+      declare a[0]+=x a[i=1]+=y; declare -p a
+      declare -i n=(1 2); declare n[1]+=5; declare -p n
+      declare -A m=([1+1]=x); declare m[1+1]+=y; declare -p m
+      f() { local -I a[1]+=v; declare -p a; }; f
 
   #
   # Ordering between value expansion and subscript evaluation. A shell expands an
@@ -476,6 +792,56 @@ cases:
       m[$k]=v
       declare -p m
 
+  # What a subscript expands to is arithmetic, but it isn't expanded again.
+  - name: "A subscript's value isn't expanded again"
+    ignore_stderr: true
+    stdin: |
+      k='$(touch ran; echo 1)'
+      (a[$k]=x; echo "assigned"); echo "status: $?"
+      (a=(p q); a["1+$k"]+=x; echo "appended"); echo "status: $?"
+      (a[$k]=x true)
+      [[ -e ran ]] && echo "the value was run"
+
+  - name: "Text in a subscript isn't expanded a second time"
+    ignore_stderr: true
+    stdin: |
+      i=3
+      (a['$i']=x; declare -p a); echo "status: $?"
+      (a[\$i]=x; declare -p a); echo "status: $?"
+      for v in '$i' '${i}' '$((i))' '"1"' '\1'; do
+        (a[$v]=x; declare -p a); echo "$v: $?"
+      done
+
+  - name: "Subscript is expanded once, then evaluated"
+    stdin: |
+      b=(1 2)
+      v='b[1]+1'
+      a[$v]=x
+      a["${b[$((0+1))]}"]+=y
+      a[$(echo ran >>log; echo "b[0]")]=z
+      declare -p a
+      cat log
+
+  # Within what it expanded to, bash does expand the subscripts of arrays, wherever it evaluates
+  # arithmetic.
+  - name: "A nested subscript in a value is expanded in an assignment's subscript"
+    known_failure: true # Not expanded, on purpose: see "A subscript's value isn't expanded again"
+    ignore_stderr: true
+    stdin: |
+      b=(1 2 3 4)
+      i=3
+      v='b[$i]'
+      a[$v]=x; declare -p a
+
+  - name: "A nested subscript in a value is expanded in an arithmetic expansion"
+    known_failure: true # TODO(arithmetic): an array's subscript isn't expanded when a value is evaluated
+    ignore_stderr: true
+    stdin: |
+      b=(1 2 3 4)
+      i=3
+      v='b[$i]'
+      echo "$((v))"
+
   #
   # An empty subscript in a parameter reference is rejected while the word is parsed, before any
   # array is consulted.
@@ -489,13 +855,27 @@ cases:
       echo "status: $?"
 
   - name: "Compound assignment with a subscript at the edge of the index range"
-    known_failure: true # TODO(arrays): subscripts aren't evaluated, so the next index overflows (a panic in debug builds)
     ignore_stderr: true
     stdin: |
       (a=([0]=keep [18446744073709551615]=x y); declare -p a)
       (a=([18446744073709551615]=x y); declare -p a); echo "rc=$?"
       (a=([9223372036854775807]=x y); declare -p a); echo "rc=$?"
       (a=([18446744073709551614]=x); a+=(y z); declare -p a); echo "rc=$?"
+      (a=([9223372036854775807]=x); a+=(y); declare -p a); echo "rc=$?"
+
+  - name: "A negative index with the largest index in use"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a[9223372036854775807]=z
+      a+=([-1]=y); declare -p a
+      a[-1]=x; declare -p a
+      a+=([-2]=w); declare -p a
+      echo "${a[-1]} ${a[-2]}"
+      unset "a[-1]"; declare -p a
+      # There's no index left for the next element.
+      a=([9223372036854775807]=x [-1]=y z); echo "not reached"
+      echo "$?"; declare -p a
+      a=([9223372036854775807]=x [-2]=y z); declare -p a
 
   - name: "Negative index into sparse indexed array"
     stdin: |
@@ -506,6 +886,13 @@ cases:
       b[-1]+=r
       declare -p b
       unset 'b[-3]'
+      declare -p b
+
+  - name: "Negative index into an array whose highest index is the largest"
+    stdin: |
+      b=([0]=zero [5]=five [9223372036854775807]=max)
+      echo "<${b[-1]}> <${b[-9223372036854775803]}> <${b[-9223372036854775808]}>"
+      b[-1]=new
       declare -p b
 
   #
@@ -542,3 +929,86 @@ cases:
       read -r "m[k]" <<< 1
       read -r "m[{c,d}]" <<< 2
       for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done | sort
+
+  - name: "Negative subscript of a new array in an expansion"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      (: "${a[-1]:=x}"; echo "not reached") || echo "failed"
+      printf -v 'b[-1]' %s x; echo "rc=$?"
+      echo "${#a[@]} ${#b[@]}"
+
+  - name: "Negative subscript of a new array in arithmetic"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ((a[-1] = 5))
+      echo "${#a[@]}"
+
+  - name: "The line continues after arithmetic can't assign to an element"
+    known_failure: true # TODO(arithmetic): the error ends the line
+    ignore_stderr: true # error wording differs
+    stdin: |
+      ((a[-1] = 5)); echo "status: $?"
+      echo "${#a[@]}"
+
+  - name: "Subscripts in an assigning expansion"
+    stdin: |
+      i=1 k='x y'
+      : "${a[i + 1]:=p}" "${a[$i]:=q}" "${a[-1]:=unused}"
+      declare -p a
+      declare -A m
+      : "${m[$k]:=p}" "${m[i + 1]:=q}"
+      echo "${m[x y]} ${m[i + 1]} ${#m[@]}"
+
+  - name: "The value of an element's assignment is expanded before its subscript"
+    known_failure: true # TODO(arrays): the subscript is expanded first
+    stdin: |
+      i=0
+      a[$((i++))]=$i
+      declare -p a
+
+  - name: "Assigning to an element with an empty subscript fails"
+    known_failure: true # TODO(arrays): an empty subscript is taken as element 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1)
+      a[]=x
+      echo "status: $?"
+      declare -p a
+
+  - name: "Assigning to an element with an empty key fails"
+    known_failure: true # TODO(arrays): the element is stored under an empty key
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m[$unset]=1
+      echo "status: $?"
+      m[""]=1
+      echo "status: $?"
+      declare -p m
+
+  - name: "Arithmetic takes the subscript of an associative array as a key"
+    known_failure: true # TODO(arithmetic): it's evaluated as a number
+    stdin: |
+      declare -A m
+      ((m[k] = 5))
+      let 'm[k]+=1'
+      echo "${m[k]} ${#m[@]}"
+
+  - name: "The integer attribute applies to lists and appended text"
+    known_failure: true # TODO(variables): they aren't evaluated
+    stdin: |
+      declare -ai a
+      a=(1+1 2*3)
+      a+=(1+2)
+      declare -i n=5
+      n+=n
+      echo "${a[*]} $n"
+
+  - name: "Case attributes convert the whole of an element that's appended to"
+    stdin: |
+      a=(AB); declare -l a[0]+=C; declare -p a
+      b=(ab); declare -u b[0]+=c; declare -p b
+      c=(aB); declare -c c[0]+=C; declare -p c
+      d=(AB CD); declare -l d; d[1]+=E; d+=F; declare -p d
+      declare -A m=([k]=AB); declare -l m[k]+=C; declare -p m
+      declare -A n=([k]=ab [0]=cd); declare -u n; n[k]+=c; n+=e; declare -p n | tr ' ' '\n' | sort

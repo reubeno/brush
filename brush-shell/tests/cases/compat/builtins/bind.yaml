@@ -79,6 +79,19 @@ cases:
           bind -q ${well_known_func}
           echo "bind -q (after -u) result: $?"
 
+  - name: "bind -X escapes quotes in the command"
+    known_failure: true # TODO(bind): the command is printed as it is
+    args: ["run.sh"]
+    removed_default_args: ["--input-backend=basic"]
+    additional_test_args: ["--input-backend=reedline"]
+    min_oracle_version: "5.3" # -X output changed in 5.3
+    ignore_stderr: true
+    test_files:
+      - path: "run.sh"
+        contents: |
+          bind -x '"\C-t":echo "a b"'
+          bind -X
+
   - name: "bind keyseq"
     args: ["run.sh"]
     removed_default_args: ["--input-backend=basic"]

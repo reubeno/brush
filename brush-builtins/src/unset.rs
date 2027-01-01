@@ -128,7 +128,8 @@ fn unset_array_index(
         .get(name)
         .is_some_and(|(_, var)| var.is_readonly())
     {
-        return Err(brush_core::ErrorKind::ReadonlyVariable.into());
+        let err = brush_core::Error::from(brush_core::ErrorKind::ReadonlyVariable);
+        return Err(err.for_variable(name));
     }
 
     // First check to see if it's an associative array.

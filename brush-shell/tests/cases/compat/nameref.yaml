@@ -2286,3 +2286,12 @@ cases:
       declare -n ref='arr[1]'
       declare -p ref
       echo "ref value: $ref"
+
+  - name: "local -I of a nameref inherits the target's name, but not the attribute"
+    known_failure: true # TODO(local): the local is a nameref too
+    stdin: |
+      target=hello
+      declare -n ref=target
+      f() { local -I ref; declare -p ref; ref=changed; }
+      f
+      declare -p target

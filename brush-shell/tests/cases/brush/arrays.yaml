@@ -1,0 +1,48 @@
+name: "Arrays"
+# Bash expands some subscripts twice: an indexed array's in a list, `a=([sub]=x)`, and any array's in a
+# declaration, `declare a[sub]=x`. brush expands them once, on purpose, as both do for `a[sub]=x`.
+cases:
+  - name: "The value of a list's subscript isn't expanded again"
+    ignore_stderr: true
+    stdin: |
+      k='$(touch ran; echo 1)'
+      (a=([$k]=x); echo "not reached"); echo "plain: $?"
+      (a=(p q); a+=(["1+$k"]=x); echo "not reached"); echo "append: $?"
+      (declare a=([$k]=x)); echo "declare: $?"
+      (declare a[$k]=x); echo "declare element: $?"
+      (f() { local a=([$k]=x); }; f); echo "local: $?"
+      (readonly a=([$k]=x)); echo "readonly: $?"
+      (export a=([$k]=x)); echo "export: $?"
+      [[ -e ran ]] && echo "the value was run"
+      echo "done"
+    expected_exit_code: 0
+    expected_stdout: |
+      plain: 1
+      append: 1
+      declare: 1
+      declare element: 1
+      local: 1
+      readonly: 1
+      export: 1
+      done
+
+  - name: "Text in a list's subscript isn't expanded a second time"
+    ignore_stderr: true
+    stdin: |
+      i=3
+      (a=(['$i']=x); echo "not reached"); echo "quoted: $?"
+      (a=([\$i]=x); echo "not reached"); echo "escaped: $?"
+      for v in '${i}' '$((i))' '"1"' '\1'; do
+        (a=([$v]=x); echo "not reached"); echo "$v: $?"
+      done
+      # What's expanded once is evaluated.
+      v='i+1'; a=([$v]=x ["$i"]=y [$(echo i*2)]=z); declare -p a
+    expected_exit_code: 0
+    expected_stdout: |
+      quoted: 1
+      escaped: 1
+      ${i}: 1
+      $((i)): 1
+      "1": 1
+      \1: 1
+      declare -a a=([3]="y" [4]="x" [6]="z")

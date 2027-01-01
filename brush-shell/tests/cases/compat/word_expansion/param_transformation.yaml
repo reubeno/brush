@@ -138,6 +138,12 @@ cases:
       echo "ref @A: ${ref@A}"
       echo "target @A: ${target@A}"
 
+  - name: "Parameter transformation @A of the positional parameters"
+    known_failure: true # TODO(expansion): it yields nothing
+    stdin: |
+      set -- "it's" b
+      echo "${@@A}"
+
   - name: "Parameter quote transformations - Q with embedded single quotes"
     stdin: |
       for var in "a'b" "a''b" "'" "''" "'a" "a'" "'''" "" "a 'b c' d"; do

@@ -7,7 +7,7 @@ use std::collections::hash_map;
 use crate::Shell;
 use crate::error;
 use crate::extensions;
-use crate::variables::{self, ShellValue, ShellValueUnsetType, ShellVariable};
+use crate::variables::{ShellValue, ShellValueUnsetType, ShellVariable};
 
 /// Represents the policy for looking up variables in a shell environment.
 #[derive(Clone, Copy)]
@@ -26,7 +26,7 @@ pub enum EnvironmentLookup {
 impl EnvironmentLookup {
     /// Returns a filter that, given the environment's scopes' types from the innermost
     /// out, says whether this policy looks in each.
-    fn scope_filter(self) -> impl FnMut(EnvironmentScope) -> bool {
+    pub(crate) fn scope_filter(self) -> impl FnMut(EnvironmentScope) -> bool {
         let mut found_current = false;
         move |scope_type| match self {
             Self::Anywhere => true,
@@ -53,6 +53,32 @@ pub enum EnvironmentScope {
     Command,
 }
 
+/// Options for assigning to a variable, with [`Shell::assign_env_var`](crate::Shell::assign_env_var).
+///
+/// Build them with [`AssignmentOptions::builder`]. By default, an assignment replaces the variable's
+/// value wherever the variable is, and creates a global one if there's none.
+#[derive(Clone, Copy, bon::Builder)]
+pub struct AssignmentOptions {
+    /// Whether to add to the present value, instead of replacing it.
+    #[builder(default)]
+    pub(crate) append: bool,
+    /// The policy to use when looking up the variable. If it finds none, a global variable is created,
+    /// or it's an error if the policy doesn't look there.
+    #[builder(default = EnvironmentLookup::Anywhere)]
+    pub(crate) lookup_policy: EnvironmentLookup,
+    /// Whether to leave the variable's export attribute as it is, even if the shell's `allexport`
+    /// option (`set -a`) is on. It makes no difference when assigning a list or to an element, since
+    /// these never export the variable.
+    #[builder(default)]
+    pub(crate) ignore_allexport: bool,
+}
+
+impl Default for AssignmentOptions {
+    fn default() -> Self {
+        Self::builder().build()
+    }
+}
+
 impl std::fmt::Display for EnvironmentScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -69,8 +95,6 @@ impl std::fmt::Display for EnvironmentScope {
 pub struct ShellEnvironment {
     /// Stack of scopes, with the top of the stack being the current scope.
     scopes: Vec<(EnvironmentScope, ShellVariableMap)>,
-    /// Whether or not to auto-export variables on creation or modification.
-    export_variables_on_modification: bool,
     /// Count of total entries (may include duplicates with shadowed variables).
     entry_count: usize,
 }
@@ -86,7 +110,6 @@ impl ShellEnvironment {
     pub fn new() -> Self {
         Self {
             scopes: vec![(EnvironmentScope::Global, ShellVariableMap::default())],
-            export_variables_on_modification: false,
             entry_count: 0,
         }
     }
@@ -297,7 +320,7 @@ impl ShellEnvironment {
     /// * `index` - The index of the element to unset.
     pub fn unset_index(&mut self, name: &str, index: &str) -> Result<bool, error::Error> {
         if let Some((_, var)) = self.get_mut(name) {
-            var.unset_index(index)
+            var.unset_index(index).map_err(|err| err.for_variable(name))
         } else {
             Ok(false)
         }
@@ -308,7 +331,10 @@ impl ShellEnvironment {
         name: &str,
     ) -> Result<Option<ShellVariable>, error::Error> {
         match map.get(name).map(|v| v.is_readonly()) {
-            Some(true) => Err(error::ErrorKind::ReadonlyVariable.into()),
+            Some(true) => {
+                let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
+                Err(err.for_variable(name))
+            }
             Some(false) => Ok(map.unset(name)),
             None => Ok(None),
         }
@@ -354,83 +380,6 @@ impl ShellEnvironment {
             .find_map(|(_, var_map)| var_map.get_mut(name.as_ref()))
     }
 
-    /// Update a variable in the environment, or add it if it doesn't already exist.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The name of the variable to update or add.
-    /// * `value` - The value to assign to the variable.
-    /// * `updater` - A function to call to update the variable after assigning the value.
-    /// * `lookup_policy` - The policy to use when looking up the variable.
-    /// * `scope_if_creating` - The scope to create the variable in if it doesn't already exist.
-    pub fn update_or_add<N: Into<String>>(
-        &mut self,
-        name: N,
-        value: variables::ShellValueLiteral,
-        updater: impl Fn(&mut ShellVariable) -> Result<(), error::Error>,
-        lookup_policy: EnvironmentLookup,
-        scope_if_creating: EnvironmentScope,
-    ) -> Result<(), error::Error> {
-        let name = name.into();
-
-        let auto_export = self.export_variables_on_modification;
-        if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
-            var.assign(value, false)?;
-            if auto_export {
-                var.export();
-            }
-            updater(var)
-        } else {
-            let mut var = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
-            var.assign(value, false)?;
-            if auto_export {
-                var.export();
-            }
-            updater(&mut var)?;
-
-            self.add(name, var, scope_if_creating)
-        }
-    }
-
-    /// Update an array element in the environment, or add it if it doesn't already exist.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The name of the variable to update or add.
-    /// * `index` - The index of the element to update or add.
-    /// * `value` - The value to assign to the variable.
-    /// * `updater` - A function to call to update the variable after assigning the value.
-    /// * `lookup_policy` - The policy to use when looking up the variable.
-    /// * `scope_if_creating` - The scope to create the variable in if it doesn't already exist.
-    pub fn update_or_add_array_element<N: Into<String>>(
-        &mut self,
-        name: N,
-        index: String,
-        value: String,
-        updater: impl Fn(&mut ShellVariable) -> Result<(), error::Error>,
-        lookup_policy: EnvironmentLookup,
-        scope_if_creating: EnvironmentScope,
-    ) -> Result<(), error::Error> {
-        let name = name.into();
-
-        if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
-            var.assign_at_index(index, value, false)?;
-            updater(var)
-        } else {
-            let mut var = ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::Untyped));
-            var.assign(
-                variables::ShellValueLiteral::Array(variables::ArrayLiteral(vec![(
-                    Some(index),
-                    value,
-                )])),
-                false,
-            )?;
-            updater(&mut var)?;
-
-            self.add(name, var, scope_if_creating)
-        }
-    }
-
     /// Adds a variable to the environment.
     ///
     /// # Arguments
@@ -441,13 +390,9 @@ impl ShellEnvironment {
     pub fn add<N: Into<String>>(
         &mut self,
         name: N,
-        mut var: ShellVariable,
+        var: ShellVariable,
         target_scope: EnvironmentScope,
     ) -> Result<(), error::Error> {
-        if self.export_variables_on_modification {
-            var.export();
-        }
-
         for (scope_type, map) in self.scopes.iter_mut().rev() {
             if *scope_type == target_scope {
                 let prev_var = map.set(name, var);

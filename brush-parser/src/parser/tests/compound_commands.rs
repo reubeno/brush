@@ -219,6 +219,80 @@ fn parse_for_no_in() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn parse_for_with_empty_list() {
+    // Without an `in`, the loop is over the positional parameters; with one, it's over the words
+    // after it, even if there are none.
+    let peg = &super::parser_configs()[0];
+    for (head, expected_listing) in [
+        ("for x in; ", "for x in ;"),
+        ("for x in\n", "for x in ;"),
+        ("for x\nin; ", "for x in ;"),
+        ("for x; ", "for x in \"$@\";"),
+        ("for x\n", "for x in \"$@\";"),
+    ] {
+        for body in ["do echo $x; done", "{ echo $x; }"] {
+            let input = std::format!("{head}{body}");
+            let listing = super::parse_with_config(&input, peg).unwrap().to_string();
+            assert_eq!(
+                listing.lines().next(),
+                Some(expected_listing),
+                "for {input:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parse_for_with_body_in_braces() {
+    // The body in braces parses to the same as one between `do` and `done`.
+    let peg = &super::parser_configs()[0];
+    let listing = |input: &str| {
+        super::parse_with_config(input, peg)
+            .map(|program| program.to_string())
+            .unwrap()
+    };
+    for head in [
+        "for x in a b; ",
+        "for x in a b\n",
+        "for x in; ",
+        "for x;\n\n",
+        "for x\n",
+        "for ((;;)) ",
+        "for ((;;)); ",
+        "for ((;;))\n",
+    ] {
+        assert_eq!(
+            listing(&std::format!("{head}{{ echo $x; }}")),
+            listing(&std::format!("{head}do echo $x; done")),
+            "for {head:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_for_with_misplaced_body_in_braces() {
+    let peg = &super::parser_configs()[0];
+    for input in [
+        // As in bash, a `{` needs a separator before it (a `do` doesn't, without an `in`).
+        "for x { echo $x; }",
+        "for x in a b { echo $x; }",
+        // Only braces will do.
+        "for x in a b; ( echo $x )",
+        "for x in a b; echo $x",
+    ] {
+        assert!(super::parse_with_config(input, peg).is_err(), "for {input}");
+    }
+
+    // Not in sh mode.
+    let options = crate::parser::ParserOptions {
+        sh_mode: true,
+        ..Default::default()
+    };
+    let mut parser = crate::parser::Parser::new(&b"for x in a b; { echo $x; }"[..], &options);
+    assert!(parser.parse_program().is_err());
+}
+
 // Case clause
 
 #[test]
@@ -267,6 +341,104 @@ fn parse_case_continue() -> Result<()> {
         result: &result
     });
     Ok(())
+}
+
+#[test]
+fn parse_case_items_without_terminator() {
+    // An item right before `esac` may go without `;;`, with or without commands.
+    let peg = &super::parser_configs()[0];
+    let listing = |input: &str| {
+        super::parse_with_config(input, peg)
+            .map(|program| program.to_string())
+            .unwrap()
+    };
+    for (input, with_terminators) in [
+        ("case x in a) b; esac", "case x in a) b;; esac"),
+        ("case x in a) b\nesac", "case x in a) b;; esac"),
+        ("case x in a) esac", "case x in a) ;; esac"),
+        ("case x in (a)\n\nesac", "case x in (a) ;; esac"),
+        ("case x in a) b;; c) esac", "case x in a) b;; c) ;; esac"),
+        (
+            "case x in a) b;& c|d) e & esac",
+            "case x in a) b;& c|d) e & ;; esac",
+        ),
+    ] {
+        assert_eq!(listing(input), listing(with_terminators), "for {input:?}");
+    }
+    for input in [
+        "case x in a) b; c) d;; esac",
+        "case x in a) (b) c) d;; esac",
+        "case x in a) b",
+        "case x in a) b esac",
+    ] {
+        assert!(
+            super::parse_with_config(input, peg).is_err(),
+            "for {input:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_case_item_locations() {
+    use crate::ast::{Command, CompoundCommand};
+
+    // An item runs from its `(` or first pattern to its terminator or, without one, to the end of
+    // its commands or to its `)`.
+    for (item, expected) in [
+        ("a) b;;", "a) b;;"),
+        ("(a) b;;", "(a) b;;"),
+        ("a) ;;", "a) ;;"),
+        ("(a|b) ;&", "(a|b) ;&"),
+        ("a) b\n", "a) b"),
+        ("(a) b\n", "(a) b"),
+        ("a)", "a)"),
+        ("(a)\n\n", "(a)"),
+    ] {
+        let input = std::format!("case x in {item} esac");
+        let program = super::parse_with_config(&input, &super::parser_configs()[0]).unwrap();
+        let Command::Compound(CompoundCommand::CaseClause(case), _) =
+            &program.complete_commands[0].0[0].0.first.seq[0]
+        else {
+            unreachable!("not a case command");
+        };
+        let loc = case.cases[0].loc.as_ref().unwrap();
+        assert_eq!(
+            input.get(loc.start.byte_offset..loc.end.byte_offset),
+            Some(expected),
+            "for {input:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_nested_case_without_terminators_quickly() {
+    // If the last item were parsed once with and once without a terminator, each of these would take
+    // time exponential in the nesting depth.
+    let peg = &super::parser_configs()[0];
+    let nested = |depth, close: &str| {
+        std::format!("{}:{}", "case a in a) ".repeat(depth), close.repeat(depth))
+    };
+    assert!(super::parse_with_config(&nested(30, "; esac"), peg).is_ok());
+    assert!(super::parse_with_config(&nested(30, " ;; esac )"), peg).is_err());
+    assert!(super::parse_with_config(&nested(30, ""), peg).is_err());
+}
+
+#[test]
+fn parse_case_ended_by_esac_before_paren() {
+    // Where an item could start, `esac` ends the command, even if a `)` follows.
+    let peg = &super::parser_configs()[0];
+    for input in [
+        "( case x in x) echo x;; esac )",
+        "( case x in (x) echo x;; esac)",
+        "( case x in x) echo x;& y) ;; esac )",
+        "( case x in esac )",
+        // `esac` is still a pattern after a `(` or a `|`.
+        "case x in (esac) echo x;; esac",
+        "case x in x|esac) echo x;; esac",
+    ] {
+        assert!(super::parse_with_config(input, peg).is_ok(), "for {input}");
+    }
+    assert!(super::parse_with_config("case x in esac) echo x;; esac", peg).is_err());
 }
 
 // If clause
@@ -370,4 +542,50 @@ fn parse_arith_and_non_arith_parens() -> Result<()> {
         result: &result
     });
     Ok(())
+}
+
+// Runs of parentheses that turn out not to be arithmetic (or not to be closed)
+
+#[test]
+fn parse_nested_parens_quickly() {
+    // A `(` is tried as the start of an arithmetic command or group before it's read as anything
+    // else. Unless each is read as arithmetic only once, a run of them takes time exponential in
+    // its length.
+    let peg = &super::parser_configs()[0];
+
+    // Never closed.
+    for (open, n) in [
+        ("(", 40),
+        ("( ", 40),
+        ("{ ((", 13),
+        ("for ((", 40),
+        ("[[ a =~ ((", 40),
+        ("[[ a =~ ( (", 40),
+    ] {
+        let input = open.repeat(n);
+        assert!(
+            matches!(
+                super::parse_with_config(&input, peg),
+                Err(crate::error::ParseError::ParsingAtEndOfInput)
+            ),
+            "for {input}"
+        );
+    }
+
+    // Closed, but not arithmetic: read as nested subshells.
+    for (open, close, n) in [("(", ";:)", 40), ("( ", " )", 40), ("{ (( ", " )); }", 13)] {
+        let input = std::format!("{}:{}", open.repeat(n), close.repeat(n));
+        assert!(super::parse_with_config(&input, peg).is_ok(), "for {input}");
+    }
+}
+
+#[test]
+fn parse_error_in_nested_subshells_is_reported_where_it_is() {
+    // `( (` can't start an arithmetic command, so what's in it isn't read as one: the error is at
+    // the `;;`, and not at the end of the input, which would suggest that more input is needed.
+    let result = super::parse_with_config("( (echo ;;", &super::parser_configs()[0]);
+    assert!(
+        matches!(&result, Err(crate::error::ParseError::ParsingNear(position)) if position.column == 9),
+        "{result:?}"
+    );
 }

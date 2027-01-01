@@ -230,3 +230,22 @@ cases:
         [[ "$s" == [--/] ]] && echo "2. matched: $s"
       done
       echo "done"
+
+  - name: "Unterminated extended globs are ordinary text"
+    stdin: |
+      shopt -s extglob
+      p='@(@(@('
+      [[ '@(@(@(' == $p ]] && echo "1. matched"
+      [[ x == $p ]] || echo "2. not matched"
+      p='+(a|@(b'
+      [[ '+(a|@(b' == $p ]] && echo "3. matched"
+      p='@(@(a))'
+      [[ a == $p ]] && echo "4. matched"
+
+  - name: "Negated extended globs nested in one another"
+    skip: true # TODO(patterns): the regex doubles in size with each level, so brush doesn't finish
+    stdin: |
+      shopt -s extglob
+      p=1
+      for i in {1..25}; do p="!(a|$p)"; done
+      [[ x == $p ]]; echo "status: $?"

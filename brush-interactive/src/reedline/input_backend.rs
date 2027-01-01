@@ -100,6 +100,7 @@ impl ReedlineInputBackend {
             .use_bracketed_paste(!options.disable_bracketed_paste)
             .with_completer(Box::new(completer))
             .with_quick_completions(true)
+            .with_partial_completions(true)
             .with_validator(Box::new(validator))
             .with_hinter(Box::new(hinter))
             .with_menu(reedline::ReedlineMenu::EngineCompleter(completion_menu))
@@ -167,7 +168,11 @@ impl InputBackend for ReedlineInputBackend {
         };
 
         match reedline.read_line(&prompt) {
-            Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
+            Ok(reedline::Signal::Success(mut line)) => {
+                // Reedline leaves out the newline that ended the last line.
+                line.push('\n');
+                Ok(ReadResult::Input(line))
+            }
             Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
             Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
             Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),

@@ -67,7 +67,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
         }
 
         // Every -O and -u given is checked before reading, and the last one is used.
-        if let Some(origin) = self.origin.iter().find(|origin| **origin < 0) {
+        // As in bash, an origin has to fit in 32 bits.
+        let is_invalid = |origin: &&i64| u32::try_from(**origin).is_err();
+        if let Some(origin) = self.origin.iter().find(is_invalid) {
             writeln!(
                 context.stderr(),
                 "{}: {origin}: invalid array origin",
@@ -100,34 +102,49 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
             .try_fd(fd)
             .ok_or_else(|| ErrorKind::BadFileDescriptor(fd))?;
 
+        if !env::valid_variable_name(&self.array_var_name) {
+            if self.array_var_name.is_empty() {
+                writeln!(
+                    context.stderr(),
+                    "{}: empty array variable name",
+                    context.command_name
+                )?;
+                return Ok(ExecutionExitCode::InvalidUsage.into());
+            }
+            writeln!(
+                context.stderr(),
+                "{}: `{}': not a valid identifier",
+                context.command_name,
+                self.array_var_name
+            )?;
+            return Ok(ExecutionExitCode::GeneralError.into());
+        }
+
+        // Assigning would refuse a readonly array too, but only once the input is read.
+        if let Some((_, var)) = context.shell.env().get(&self.array_var_name)
+            && var.is_readonly()
+        {
+            return Err(ErrorKind::ReadonlyVariable.into());
+        }
+
         // Read!
         let lines = self.read_lines(input_file).await?;
 
-        if let Some(origin) = origin {
-            // -O: preserve existing array, assign at offset.
-            for (elem_idx, value) in lines.into_iter().enumerate() {
-                // If the user is getting to wraparounds in *bash*, they got bigger problems.
-                #[allow(clippy::cast_possible_wrap)]
-                let elem_idx = elem_idx as i64;
-                context.shell.env_mut().update_or_add_array_element(
-                    &self.array_var_name,
-                    (elem_idx + origin).to_string(),
-                    value,
-                    |_| Ok(()),
-                    env::EnvironmentLookup::Anywhere,
-                    env::EnvironmentScope::Global,
-                )?;
-            }
-        } else {
-            // No -O: replace the entire variable (clears existing).
-            context.shell.env_mut().update_or_add(
-                &self.array_var_name,
-                variables::ShellValueLiteral::from(lines),
-                |_| Ok(()),
-                env::EnvironmentLookup::Anywhere,
-                env::EnvironmentScope::Global,
-            )?;
-        }
+        // With -O, keep the array's elements, and store the first line at the origin; the others
+        // follow it. Without, replace the whole variable.
+        let mut subscript = origin.map(|origin| origin.to_string());
+        let elements = lines
+            .into_iter()
+            .map(|line| (subscript.take(), line))
+            .collect();
+        context.shell.assign_env_var(
+            &self.array_var_name,
+            None,
+            variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(elements)),
+            env::AssignmentOptions::builder()
+                .append(origin.is_some())
+                .build(),
+        )?;
 
         Ok(ExecutionResult::success())
     }
@@ -138,7 +155,8 @@ impl MapFileCommand {
         &self,
         mut input_file: brush_core::openfiles::OpenFile,
     ) -> Result<Vec<String>, brush_core::Error> {
-        let _term_mode = setup_terminal_settings(&input_file)?;
+        // Present only for terminal input, where it also restores the settings on drop.
+        let term_mode = setup_terminal_settings(&input_file)?;
 
         let mut entries = vec![];
         let mut read_count = 0;
@@ -157,9 +175,11 @@ impl MapFileCommand {
 
             loop {
                 match input_file.read(&mut buf) {
-                    Ok(0) => break,                                         // End of input
-                    Ok(1) if buf[0] == b'\x03' => break,                    // Ctrl+C
-                    Ok(1) if buf[0] == b'\x04' && line.is_empty() => break, // Ctrl+D
+                    Ok(0) => break, // End of input
+                    // Ctrl+C and Ctrl+D are keystrokes only on a terminal; in a pipe
+                    // or a file these bytes are data.
+                    Ok(1) if term_mode.is_some() && buf[0] == b'\x03' => break,
+                    Ok(1) if term_mode.is_some() && buf[0] == b'\x04' && line.is_empty() => break,
                     Ok(1) => {
                         let byte = buf[0];
                         line.push(byte);
@@ -203,6 +223,11 @@ impl MapFileCommand {
 fn setup_terminal_settings(
     file: &brush_core::openfiles::OpenFile,
 ) -> Result<Option<brush_core::terminal::AutoModeGuard>, brush_core::Error> {
+    // The terminal settings stubs can create a guard for any file.
+    if !file.is_terminal() {
+        return Ok(None);
+    }
+
     let mode = brush_core::terminal::AutoModeGuard::new(file.to_owned()).ok();
     if let Some(mode) = &mode {
         let config = brush_core::terminal::Settings::builder()

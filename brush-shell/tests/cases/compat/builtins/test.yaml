@@ -293,6 +293,14 @@ cases:
       test ! \( "a" = "b" \) && echo "complex 2"
       test "a" = "a" -a \( "b" = "b" -o "c" = "d" \) && echo "complex 3"
 
+  - name: "test: -a binds tighter than -o"
+    stdin: |
+      [ 1 = 1 -o 1 = 2 -a 1 = 2 ]; echo "a=$?"
+      [ 1 = 2 -a 1 = 2 -o 1 = 1 ]; echo "b=$?"
+      test x -o "" -a ""; echo "c=$?"
+      test ! 1 = 2 -o 1 = 1 -a 1 = 2; echo "d=$?"
+      [ \( 1 = 1 -o 1 = 2 \) -a 1 = 2 ]; echo "e=$?"
+
   # Edge cases
   - name: "test: single argument (non-empty string is true)"
     stdin: |

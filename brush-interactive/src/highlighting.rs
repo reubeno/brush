@@ -579,4 +579,21 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    #[should_panic(expected = "spans should be contiguous")]
+    async fn highlight_covers_unterminated_here_document_without_gaps() {
+        // TODO(highlighting): known failure, found by the `fuzz_highlight` fuzz target; when it's
+        // fixed, drop the `should_panic`.
+        let shell = brush_core::Shell::builder().build().await.unwrap();
+        let line = "<<!\n!";
+        let highlighted = highlight_command(&shell, line, line.len());
+
+        let mut end = 0;
+        for span in highlighted.spans() {
+            assert_eq!(span.range.start, end, "spans should be contiguous");
+            end = span.range.end;
+        }
+        assert_eq!(end, line.len(), "spans should cover the input");
+    }
 }

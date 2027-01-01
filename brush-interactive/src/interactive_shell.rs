@@ -271,13 +271,14 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let buffer_info = self.input.get_read_buffer();
 
         // If the user interface has a read buffer -- even an empty one -- reflect it to the
-        // shell so that bound commands see READLINE_LINE/READLINE_POINT, as they do in bash.
-        let had_buffer = if let Some((buffer, cursor)) = buffer_info {
+        // shell so that bound commands see READLINE_LINE/READLINE_POINT. As in bash, only they
+        // do: scripts take these variables to mean that a key binding is being handled.
+        let had_buffer = buffer_info.is_some();
+        if let Some((buffer, cursor)) = buffer_info
+            && !user_input
+        {
             shell.set_edit_buffer(buffer, cursor)?;
-            true
-        } else {
-            false
-        };
+        }
 
         // If the line came from direct user input (as opposed to a key binding, say), then we
         // need to do a few more things before executing it. A hook that exited the shell
@@ -296,8 +297,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // Terminal integration brackets the command with a matched pair of markers, so both
         // are emitted here, around the one call that runs it: no failure between them can
         // leave a started command unclosed, and nothing below this writes to the terminal.
+        // Like history and hooks, the terminal gets the command without the newlines at its end.
         self.terminal_integration
-            .on_pre_exec_command(&read_result)?;
+            .on_pre_exec_command(read_result.trim_end_matches('\n'))?;
 
         // Execute the command.
         let params = shell.default_exec_params();

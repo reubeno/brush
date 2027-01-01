@@ -326,22 +326,20 @@ fn update_variables<SE: brush_core::ShellExtensions>(
     result: GetOptsResult,
 ) -> Result<ExecutionResult, brush_core::Error> {
     // Update variable value.
-    context.shell.env_mut().update_or_add(
+    context.shell.assign_env_var(
         variable_name,
+        None,
         variables::ShellValueLiteral::Scalar(result.variable_value),
-        |_| Ok(()),
-        brush_core::env::EnvironmentLookup::Anywhere,
-        brush_core::env::EnvironmentScope::Global,
+        brush_core::env::AssignmentOptions::default(),
     )?;
 
     // Update OPTARG
     if let Some(optarg) = result.optarg {
-        context.shell.env_mut().update_or_add(
+        context.shell.assign_env_var(
             "OPTARG",
+            None,
             variables::ShellValueLiteral::Scalar(optarg),
-            |_| Ok(()),
-            brush_core::env::EnvironmentLookup::Anywhere,
-            brush_core::env::EnvironmentScope::Global,
+            brush_core::env::AssignmentOptions::default(),
         )?;
     } else {
         context.shell.env_mut().unset("OPTARG")?;
@@ -349,12 +347,11 @@ fn update_variables<SE: brush_core::ShellExtensions>(
 
     // Update OPTIND and record it so we can detect external modifications.
     let optind_str = result.optind.to_string();
-    context.shell.env_mut().update_or_add(
+    context.shell.assign_env_var(
         "OPTIND",
+        None,
         variables::ShellValueLiteral::Scalar(optind_str),
-        |_| Ok(()),
-        brush_core::env::EnvironmentLookup::Anywhere,
-        brush_core::env::EnvironmentScope::Global,
+        brush_core::env::AssignmentOptions::default(),
     )?;
     context.state_mut::<GetOptsState>().last_optind = i32::try_from(result.optind).ok();
 

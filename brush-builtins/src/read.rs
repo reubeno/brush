@@ -181,22 +181,20 @@ fn assign_input_to_variables(
 ) -> Result<(), brush_core::Error> {
     if let Some(array_variable) = array_variable {
         let literal_fields = build_array_fields(input_line, ifs, skip_ifs_splitting);
-        shell.env_mut().update_or_add(
+        shell.assign_env_var(
             array_variable,
+            None,
             variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(literal_fields)),
-            |_| Ok(()),
-            env::EnvironmentLookup::Anywhere,
-            env::EnvironmentScope::Global,
+            env::AssignmentOptions::default(),
         )?;
     } else if !variable_names.is_empty() {
         assign_to_named_variables(shell, input_line, ifs, skip_ifs_splitting, variable_names)?;
     } else {
-        shell.env_mut().update_or_add(
+        shell.assign_env_var(
             "REPLY",
+            None,
             variables::ShellValueLiteral::Scalar(input_line.unwrap_or_default().to_owned()),
-            |_| Ok(()),
-            env::EnvironmentLookup::Anywhere,
-            env::EnvironmentScope::Global,
+            env::AssignmentOptions::default(),
         )?;
     }
     Ok(())
@@ -229,12 +227,11 @@ fn assign_to_named_variables(
             fields.pop_front().unwrap_or_default()
         };
 
-        shell.env_mut().update_or_add(
+        shell.assign_env_var(
             name,
+            None,
             variables::ShellValueLiteral::Scalar(value),
-            |_| Ok(()),
-            env::EnvironmentLookup::Anywhere,
-            env::EnvironmentScope::Global,
+            env::AssignmentOptions::default(),
         )?;
 
         if is_last {

@@ -13,6 +13,16 @@ stop implementation and disclose the exposure; do not translate, summarize, or
 rewrite it into brush. Disclose this to the human contributor to clarify how
 to proceed.
 
+## Agent Skills
+
+Task-specific skills live in [`.agents/skills/`](.agents/skills/). Use the
+[brush-code-review skill](.agents/skills/brush-code-review/SKILL.md) when
+reviewing a change, including your own before opening a pull request.
+`.claude/skills` and `.github/skills` are symlinks to `.agents/skills` for tools
+that read only those paths. On Windows, Git checks symlinks out as plain files
+unless `core.symlinks` is enabled (which needs Developer Mode or administrator
+rights).
+
 ## 1. Architecture Overview & Navigation
 
 ### Architecture
@@ -197,7 +207,7 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 
 - Whenever changing public API shape, evaluate whether downstream users must
   change their code. Consult the
-  [breaking-api-change skill](.github/skills/breaking-api-change/SKILL.md) for that
+  [breaking-api-change skill](.agents/skills/breaking-api-change/SKILL.md) for that
   assessment and, when migration is required, use its authoring and validation
   workflow. Include migration guidance in the same contribution, following the
   [authoring policy](docs/reference/migrations.md#maintaining-guides).

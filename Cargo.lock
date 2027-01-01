@@ -393,7 +393,7 @@ dependencies = [
  "brush-parser",
  "brush-winnow-args-adapter",
  "cfg-if",
- "fancy-regex 0.21.0",
+ "fancy-regex 0.22.0",
  "futures",
  "itertools 0.16.0",
  "nix 0.32.0",
@@ -401,7 +401,7 @@ dependencies = [
  "procfs",
  "rlimit",
  "strum",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "utf8-chars",
@@ -425,7 +425,7 @@ dependencies = [
  "anyhow",
  "brush-core",
  "clap",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
 ]
 
@@ -443,7 +443,7 @@ dependencies = [
  "check_elevation",
  "color-print",
  "command-fds",
- "fancy-regex 0.21.0",
+ "fancy-regex 0.22.0",
  "futures",
  "getrandom 0.4.4",
  "hostname",
@@ -463,7 +463,7 @@ dependencies = [
  "tempfile",
  "terminal_size",
  "terminfo",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "uuid",
@@ -595,7 +595,7 @@ dependencies = [
  "pretty_assertions",
  "radix_trie",
  "reedline",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "unicode-width 0.2.3",
@@ -619,7 +619,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
  "utf8-chars",
  "uuid",
@@ -670,7 +670,7 @@ dependencies = [
  "strip-ansi-escapes",
  "tempfile",
  "test-with",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "toml",
  "tracing",
@@ -759,7 +759,7 @@ dependencies = [
  "cached_proc_macro_types",
  "hashbrown 0.16.1",
  "parking_lot",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "web-time",
 ]
 
@@ -963,7 +963,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f7cac61f94c3dde1a995a8819fa609572d309118648f02d166c21ed1bdfd977"
 dependencies = [
  "nix 0.32.0",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -1541,9 +1541,9 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+checksum = "1996b6de38a7c9efb92dddfc0f5da1a909aa1bee8a91641da1372caa861157b7"
 dependencies = [
  "bit-set",
  "regex-automata",
@@ -1667,7 +1667,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2607,7 +2607,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed8f9eb8ae55e4c44155141078ac86bd512540cad97adcfc34b287b26cf521ea"
 dependencies = [
  "quick-xml 0.42.0",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2674,9 +2674,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -3659,16 +3659,18 @@ dependencies = [
 
 [[package]]
 name = "reedline"
-version = "0.53.0"
+version = "0.54.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b061d8059603bc95c569166a79ca60c01ccc8f8b6065035aed66a3753fdb06c"
+checksum = "8e9f6264605c18ca0419704a2be6557c26d43ee6807753048fe8892307d0e8af"
 dependencies = [
  "crossterm",
  "crossterm_winapi",
  "fd-lock",
+ "libc",
  "nu-ansi-term",
  "rustix",
  "serde",
+ "signal-hook",
  "strip-ansi-escapes",
  "strum",
  "unicode-segmentation",
@@ -3796,15 +3798,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4299,11 +4301,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -4319,9 +4321,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4399,9 +4401,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
@@ -4410,7 +4412,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -4727,7 +4729,7 @@ dependencies = [
  "fluent",
  "memchr",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -4779,7 +4781,7 @@ dependencies = [
  "libc",
  "nix 0.31.4",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "walkdir 2.5.1",
  "windows-sys 0.61.2",
@@ -4794,7 +4796,7 @@ dependencies = [
  "clap",
  "fluent",
  "regex",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -4827,7 +4829,7 @@ dependencies = [
  "libc",
  "parse_datetime",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -4843,7 +4845,7 @@ dependencies = [
  "gcd",
  "libc",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -4856,7 +4858,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-width 0.2.3",
  "uucore",
 ]
@@ -4904,7 +4906,7 @@ dependencies = [
  "fluent",
  "glob",
  "rustc-hash",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -4930,7 +4932,7 @@ dependencies = [
  "fluent",
  "nix 0.31.4",
  "rust-ini",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -4943,7 +4945,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -4958,7 +4960,7 @@ dependencies = [
  "fluent",
  "num-bigint",
  "num-traits",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -4995,7 +4997,7 @@ checksum = "9180eae586d5947c9c85915dfeb14bfdef2316c143c1b713b85a3dd630a3be77"
 dependencies = [
  "clap",
  "fluent",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5020,7 +5022,7 @@ dependencies = [
  "clap",
  "fluent",
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5045,7 +5047,7 @@ dependencies = [
  "clap",
  "fluent",
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5069,7 +5071,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5087,7 +5089,7 @@ dependencies = [
  "lscolors",
  "rustc-hash",
  "terminal_size",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "uutils_term_grid",
 ]
@@ -5126,7 +5128,7 @@ dependencies = [
  "fluent",
  "rand 0.10.5",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5155,7 +5157,7 @@ dependencies = [
  "nix 0.31.4",
  "rustc-hash",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -5195,7 +5197,7 @@ dependencies = [
  "clap",
  "fluent",
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5235,7 +5237,7 @@ dependencies = [
  "itertools 0.15.0",
  "memchr",
  "regex",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5271,7 +5273,7 @@ dependencies = [
  "fluent",
  "regex",
  "rustc-hash",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5318,7 +5320,7 @@ dependencies = [
  "fluent",
  "indicatif",
  "libc",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5345,7 +5347,7 @@ dependencies = [
  "fluent",
  "num-bigint",
  "num-traits",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5468,7 +5470,7 @@ dependencies = [
  "rustix",
  "self_cell",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5482,7 +5484,7 @@ dependencies = [
  "fluent",
  "memchr",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5524,7 +5526,7 @@ dependencies = [
  "memmap2",
  "regex",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5566,7 +5568,7 @@ dependencies = [
  "fluent",
  "libc",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -5584,7 +5586,7 @@ dependencies = [
  "libc",
  "parse_datetime",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -5636,7 +5638,7 @@ dependencies = [
  "memchr",
  "rustc-hash",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
  "windows-sys 0.61.2",
 ]
@@ -5662,7 +5664,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "uucore",
 ]
 
@@ -5710,7 +5712,7 @@ dependencies = [
  "fluent",
  "libc",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-width 0.2.3",
  "uucore",
 ]
@@ -5785,7 +5787,7 @@ dependencies = [
  "sha3",
  "shake",
  "sm3",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unic-langid",
  "unicode-width 0.2.3",
  "unit-prefix",
@@ -6374,9 +6376,9 @@ dependencies = [
 
 [[package]]
 name = "winnow-args"
-version = "0.6.8"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd901df62b62acb2c97c90a45f7d1e8871b8d61d88befe170ba135c7b00ba71a"
+checksum = "2645046148520ddd682332d6a5ed9c235c5dc7d852c7c6a6d7b16c722a84a6d6"
 dependencies = [
  "terminal_size",
  "winnow",
@@ -6385,20 +6387,21 @@ dependencies = [
 
 [[package]]
 name = "winnow-args-derive"
-version = "0.6.8"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0039c046d226ada2407b073db584bad25b38ea968325abeb568e14d6364b711f"
+checksum = "a6208cb8c852e605059ecfbf7414c57a9ee45360e310bffada3f0968a9d04d3b"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "winnow",
+ "winnow-syn",
 ]
 
 [[package]]
 name = "winnow-args-man"
-version = "0.6.8"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce6da1662c06bd94745496d199d16fa6e18ab5d16d8c77681a4a67efd59c22ea"
+checksum = "197d225a013185337512a21f67641408dce1a6d88ebf00c9f262694f38b577c1"
 dependencies = [
  "roff",
  "winnow-args-spec",
@@ -6406,20 +6409,31 @@ dependencies = [
 
 [[package]]
 name = "winnow-args-markdown"
-version = "0.6.8"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a5207a23b6ebaabacc74bd5ceba1e9b37f8799cbf57d7d1dc681227b0546b3d"
+checksum = "3454c753e9e2be06cae857168a61660fca27e13a829cd14b828bbd75a799a474"
 dependencies = [
  "winnow-args-spec",
 ]
 
 [[package]]
 name = "winnow-args-spec"
-version = "0.6.8"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25a26edcab8ad4b3a45a00751a1a3f209ca80dae1c0c762bdbdc374b8250b759"
+checksum = "adfd448ed98467d8bd0bcc06964f39f046881713c26c83ff89ab97fa0dd8d4b0"
 dependencies = [
  "toml",
+]
+
+[[package]]
+name = "winnow-syn"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07de335ac4ff17221c0fdf4e03b250c308f2083faf607b2de39dcfae3a5125b9"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "winnow",
 ]
 
 [[package]]

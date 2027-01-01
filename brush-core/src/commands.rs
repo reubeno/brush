@@ -309,14 +309,15 @@ pub(crate) async fn on_preexecute(
     cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
 ) -> Result<(), error::Error> {
     // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
-    // executing commands).
+    // executing commands). As in bash, `set -a` doesn't export it.
     let full_cmd = format_command_args(&cmd.args);
-    cmd.shell.env_mut().update_or_add(
+    cmd.shell.assign_env_var(
         "BASH_COMMAND",
+        None,
         variables::ShellValueLiteral::Scalar(full_cmd),
-        |_| Ok(()),
-        env::EnvironmentLookup::Anywhere,
-        env::EnvironmentScope::Global,
+        env::AssignmentOptions::builder()
+            .ignore_allexport(true)
+            .build(),
     )?;
 
     // Fire the DEBUG trap if one is registered.

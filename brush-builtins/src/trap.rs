@@ -1,7 +1,8 @@
 use std::io::Write;
 
 use brush_core::traps::TrapSignal;
-use brush_core::{ExecutionResult, builtins};
+use brush_core::{ExecutionResult, builtins, escape};
+use itertools::Itertools as _;
 
 /// Manage signal traps.
 #[derive(winnow_args::Args)]
@@ -77,7 +78,11 @@ impl TrapCommand {
     fn display_all_handlers(
         context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
     ) -> Result<(), brush_core::Error> {
-        for (signal, _) in context.shell.traps().iter_handlers() {
+        // Handlers are stored unordered; bash lists them by signal number, starting with EXIT, and
+        // then the ones that have no number, by name.
+        let signals = context.shell.traps().iter_handlers().map(|(s, _)| s);
+        for signal in signals.sorted_by_key(|s| (i32::try_from(*s).unwrap_or(i32::MAX), s.as_str()))
+        {
             Self::display_handlers_for(context, signal)?;
         }
         Ok(())
@@ -90,8 +95,8 @@ impl TrapCommand {
         if let Some(handler) = context.shell.traps().get_handler(signal_type) {
             writeln!(
                 context.stdout(),
-                "trap -- '{}' {signal_type}",
-                handler.command
+                "trap -- {} {signal_type}",
+                escape::single_quote(&handler.command)
             )?;
         }
         Ok(())

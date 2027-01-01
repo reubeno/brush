@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 use normalize_path::NormalizePath as _;
 
 use crate::{
-    ExecutionParameters, ShellFd,
-    env::{EnvironmentLookup, EnvironmentScope},
-    error, openfiles, pathsearch,
-    sys::users,
+    ExecutionParameters, ShellFd, env::AssignmentOptions, error, openfiles, pathsearch, sys::users,
     variables,
 };
 
@@ -37,21 +34,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         let pwd = cleaned_path.to_string_lossy().to_string();
 
-        self.env.update_or_add(
+        self.assign_env_var(
             "PWD",
+            None,
             variables::ShellValueLiteral::Scalar(pwd),
-            |_| Ok(()),
-            EnvironmentLookup::Anywhere,
-            EnvironmentScope::Global,
+            AssignmentOptions::default(),
         )?;
         let oldpwd = std::mem::replace(self.working_dir_mut(), cleaned_path);
 
-        self.env.update_or_add(
+        self.assign_env_var(
             "OLDPWD",
+            None,
             variables::ShellValueLiteral::Scalar(oldpwd.to_string_lossy().to_string()),
-            |_| Ok(()),
-            EnvironmentLookup::Anywhere,
-            EnvironmentScope::Global,
+            AssignmentOptions::default(),
         )?;
 
         Ok(())

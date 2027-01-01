@@ -8,6 +8,68 @@ cases:
     stdin: |
       echo then
 
+  - name: "Reserved words after an assignment are ordinary words"
+    ignore_stderr: true
+    stdin: |
+      y=1 }
+      echo "brace: $?"
+
+      y=1 [[ a == a ]]
+      echo "extended test: $?"
+
+      { y=1 }; echo "still in the group"; }
+      echo "group: $?"
+
+      if true; then y=1 fi; echo "still in the if"; fi
+      echo "if: $?"
+
+      # Here `else` is a command name in the branch that isn't taken.
+      if false; then y=1 else echo "not an else branch"; fi
+      echo "else: $?"
+
+  - name: "Reserved words after a redirection are ordinary words"
+    ignore_stderr: true
+    stdin: |
+      >/dev/null }
+      echo "brace: $?"
+
+      { </dev/null }; echo "still in the group"; }
+      echo "group: $?"
+
+  - name: "Stray brace after an array assignment in a case arm"
+    ignore_stderr: true
+    stdin: |
+      # bash-completion 2.19.0 has an arm like this one.
+      case x in
+        a) y=(1)} ;;
+      esac
+      echo "not taken: $?"
+
+      case a in
+        a) y=(1) } ;;
+      esac
+      echo "taken: $?"
+
+  - name: "Function named after a reserved word can be called after an assignment"
+    stdin: |
+      function fi { echo "fi: y=$y args=$*"; }
+      y=1 fi a b
+      if true; then y=2 fi c; fi
+
+  - name: "Brace group isn't closed by a brace right after an assignment"
+    ignore_stderr: true
+    args: ["-c", "{ y=1 }"]
+
+  - name: "Brace group is closed after a terminated assignment"
+    stdin: |
+      { y=1; }
+      echo "y: $y"
+      { y=2
+      }
+      echo "y: $y"
+      { (y=3) }
+      echo "y: $y"
+
   - name: "Command that's a directory"
     ignore_stderr: true
     stdin: |
