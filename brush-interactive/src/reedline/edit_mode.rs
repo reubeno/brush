@@ -655,6 +655,7 @@ fn translate_reedline_event_to_action(event: &reedline::ReedlineEvent) -> Option
                     reedline::ReedlineEvent::HistoryHintComplete
                     | reedline::ReedlineEvent::HistoryHintWordComplete
                     | reedline::ReedlineEvent::Menu(_)
+                    | reedline::ReedlineEvent::MenuCancel
                     | reedline::ReedlineEvent::MenuDown
                     | reedline::ReedlineEvent::MenuUp
                     | reedline::ReedlineEvent::MenuLeft
@@ -687,5 +688,26 @@ fn translate_reedline_event_to_action(event: &reedline::ReedlineEvent) -> Option
             tracing::debug!(target: trace_categories::INPUT, "unhandled event: {evt:?}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ctrl_g_binding_is_reported_as_redo() {
+        let bindings = reedline::default_emacs_keybindings();
+        let action = bindings
+            .find_binding(
+                reedline::KeyModifiers::CONTROL,
+                reedline::KeyCode::Char('g'),
+            )
+            .and_then(|event| translate_reedline_event_to_action(&event));
+
+        assert!(matches!(
+            action,
+            Some(KeyAction::DoInputFunction(InputFunction::ViRedo))
+        ));
     }
 }
