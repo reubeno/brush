@@ -260,7 +260,7 @@ impl ShellVariable {
                     ),
                     _,
                 ) => {
-                    self.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
+                    self.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
                 }
                 // If we're appending a scalar to a declared-but-unset variable, then
                 // start with the empty string. This will result in the right thing happening,
@@ -407,7 +407,7 @@ impl ShellVariable {
 
         match &self.value {
             ShellValue::Unset(_) => {
-                self.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
+                self.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
             }
             ShellValue::String(_) => {
                 self.convert_to_array_kind(ArrayKind::Indexed)?;
@@ -455,9 +455,9 @@ impl ShellVariable {
             ShellValueLiteral::Scalar(s) => {
                 ShellValueLiteral::Scalar(self.convert_value_str_for_assignment(s))
             }
-            ShellValueLiteral::Array(literals) => ShellValueLiteral::Array(ArrayLiteral(
+            ShellValueLiteral::Array(literals) => ShellValueLiteral::Array(ArrayLiteral::new(
                 literals
-                    .0
+                    .elements
                     .into_iter()
                     .map(|(k, v)| (k, self.convert_value_str_for_assignment(v)))
                     .collect(),
@@ -704,16 +704,21 @@ pub enum ShellValueLiteral {
 }
 
 impl ShellValueLiteral {
-    /// Returns the value of an assignment whose words have been expanded.
-    pub(crate) fn from_expanded(value: ast::AssignmentValue) -> Self {
+    /// Returns the value of an assignment in a script, whose words have been expanded.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value, as in the assignment that a declaration utility is given.
+    pub fn from_expanded(value: ast::AssignmentValue) -> Self {
         match value {
             ast::AssignmentValue::Scalar(word) => Self::Scalar(word.value),
-            ast::AssignmentValue::Array(elements) => Self::Array(ArrayLiteral(
-                elements
+            ast::AssignmentValue::Array(elements) => Self::Array(ArrayLiteral {
+                elements: elements
                     .into_iter()
                     .map(|(subscript, value)| (subscript.map(|word| word.value), value.value))
                     .collect(),
-            )),
+                is_written: true,
+            }),
         }
     }
 
@@ -722,7 +727,7 @@ impl ShellValueLiteral {
             Self::Scalar(s) => Self::fmt_scalar_for_tracing(s.as_str(), f),
             Self::Array(elements) => {
                 write!(f, "(")?;
-                for (i, (key, value)) in elements.0.iter().enumerate() {
+                for (i, (key, value)) in elements.elements.iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
                     }
@@ -764,7 +769,7 @@ impl From<String> for ShellValueLiteral {
 
 impl From<Vec<&str>> for ShellValueLiteral {
     fn from(value: Vec<&str>) -> Self {
-        Self::Array(ArrayLiteral(
+        Self::Array(ArrayLiteral::new(
             value.into_iter().map(|s| (None, s.to_owned())).collect(),
         ))
     }
@@ -772,14 +777,21 @@ impl From<Vec<&str>> for ShellValueLiteral {
 
 impl From<Vec<String>> for ShellValueLiteral {
     fn from(value: Vec<String>) -> Self {
-        Self::Array(ArrayLiteral(value.into_iter().map(|s| (None, s)).collect()))
+        Self::Array(ArrayLiteral::new(
+            value.into_iter().map(|s| (None, s)).collect(),
+        ))
     }
 }
 
 /// An array literal: the elements of a list that's assigned to an array. Any subscripts are text
 /// that hasn't been evaluated.
 #[derive(Clone, Debug)]
-pub struct ArrayLiteral(pub(crate) Vec<(Option<String>, String)>);
+pub struct ArrayLiteral {
+    pub(crate) elements: Vec<(Option<String>, String)>,
+    /// Whether the elements were written in a script, as in `a=([1]=x)`. If so, an indexed array
+    /// finds the subscripts in the expanded text of the elements.
+    pub(crate) is_written: bool,
+}
 
 impl ArrayLiteral {
     /// Returns an array literal with the given elements, in order. An element
@@ -790,7 +802,10 @@ impl ArrayLiteral {
     ///
     /// * `elements` - The elements, each an optional key and a value.
     pub const fn new(elements: Vec<(Option<String>, String)>) -> Self {
-        Self(elements)
+        Self {
+            elements,
+            is_written: false,
+        }
     }
 }
 
@@ -894,7 +909,7 @@ impl ShellValue {
             0
         };
 
-        for (key, value) in literal_values.0 {
+        for (key, value) in literal_values.elements {
             if let Some(key) = key {
                 new_key = key.parse().unwrap_or(0);
             }
@@ -921,7 +936,7 @@ impl ShellValue {
         literal_values: ArrayLiteral,
     ) -> Result<(), error::Error> {
         let mut current_key = None;
-        for (key, value) in literal_values.0 {
+        for (key, value) in literal_values.elements {
             if let Some(current_key) = current_key.take() {
                 if key.is_some() {
                     return error::unimp("misaligned keys/values in associative array literal");

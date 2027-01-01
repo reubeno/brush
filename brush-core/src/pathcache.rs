@@ -44,7 +44,7 @@ impl PathCache {
             .map(|(k, v)| (Some(k.to_owned()), v.to_string_lossy().to_string()))
             .collect::<Vec<_>>();
 
-        variables::ShellValue::associative_array_from_literals(variables::ArrayLiteral(pairs))
+        variables::ShellValue::associative_array_from_literals(variables::ArrayLiteral::new(pairs))
     }
 
     /// Removes the path associated with the given name, if there is one.

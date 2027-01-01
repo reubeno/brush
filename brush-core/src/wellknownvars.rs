@@ -92,7 +92,7 @@ pub(crate) fn init_well_known_vars(
         "BASH_ALIASES",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| {
-                let values = variables::ArrayLiteral(
+                let values = variables::ArrayLiteral::new(
                     shell
                         .aliases()
                         .iter()

@@ -534,6 +534,27 @@ cases:
       declare -a c=(["1]"]=v); declare -p c
       declare -A m=(["1]"]=v); declare -p m
 
+  - name: "A list for an indexed array with brackets that are quoted in expanded text"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # The quotes hide the brackets, so these are subscripts, if not valid ones.
+      for k in '\]' '"]"' "'['"; do
+        (a=([$k]=v); echo "not reached"); echo "status: $?"
+      done
+
+  - name: "A list for an indexed array with an element that has an empty subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1); a=(x []=v y); echo "not reached"
+      echo "status: $?"; declare -p a
+      k=; a+=([$k]=v); echo "not reached"
+      echo "status: $?"; declare -p a
+
+  - name: "A list for an indexed array with blanks and parentheses in subscripts"
+    stdin: |
+      i=1
+      a=([(i+1)*2]=x [ i + 5 ]=y); declare -p a
+
   - name: "Subscripts with brackets, quotes and blanks in expansions"
     stdin: |
       declare -A m

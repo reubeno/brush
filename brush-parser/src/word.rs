@@ -848,6 +848,22 @@ fn zero_padded_width(start: &str, end: &str) -> Option<usize> {
     (has_leading_zero(start) || has_leading_zero(end)).then(|| start.len().max(end.len()))
 }
 
+/// Splits the text of an element in a compound array assignment into its subscript, if it has one
+/// (as in `[k]=v`), and its value.
+///
+/// # Arguments
+///
+/// * `element` - The text of the element.
+/// * `options` - The parser options to use.
+pub fn split_array_element<'a>(
+    element: &'a str,
+    options: &ParserOptions,
+) -> (Option<&'a str>, &'a str) {
+    split_subscript(element, options)
+        .and_then(|(subscript, rest)| Some((Some(subscript), rest.strip_prefix('=')?)))
+        .unwrap_or((None, element))
+}
+
 /// Parses literal array element text into optionally-keyed element words.
 ///
 /// # Arguments
@@ -861,12 +877,8 @@ fn parse_array_elements<'a>(
     elements
         .into_iter()
         .map(|element| {
-            let keyed = split_subscript(element, options)
-                .and_then(|(key, rest)| Some((key, rest.strip_prefix('=')?)));
-            match keyed {
-                Some((key, value)) => (Some(ast::Word::new(key)), ast::Word::new(value)),
-                None => (None, ast::Word::new(element)),
-            }
+            let (key, value) = split_array_element(element, options);
+            (key.map(ast::Word::new), ast::Word::new(value))
         })
         .collect()
 }
