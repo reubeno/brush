@@ -75,11 +75,17 @@ displays:
 |---|---|---|
 | Redirections before or between words | `>f echo a` | `echo a > f` |
 | Duplicated descriptors | `echo a >& 2` | `echo a 1>&2` |
+| Closed descriptors | `echo a <& -` | `echo a 0>&-` |
 | Process substitutions | `cat <(( a; b ))` | `cat <(a; b)` |
 | Pipelines | `a \|b` | `a \| b` |
-| Background commands in a list | `a&`, with what follows on a new line | `a & b` |
+| Pipelines with `\|&` | `a 2>& 1 \|b` | `a 2>&1 \| b` |
+| Background commands | `a&`, with what follows on a new line | `a & b` |
+| Function definitions (`Command::Function`) | `f () ` | `function f () ` |
 | Redirections of compound commands and function bodies | `}> f2>& 1` | `} > f 2>&1` |
 | The last line of a here-document with a quoted delimiter | `'X'` | `X` |
+
+A `FunctionDefinition` by itself is still displayed without `function`, as `declare -f`
+does for the function that it's given.
 
 Update expected output and snapshots that hold this text. Regenerate stored
 listings from the original source: the current parser reads a stored
