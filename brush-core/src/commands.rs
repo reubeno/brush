@@ -313,8 +313,11 @@ pub(crate) async fn on_preexecute(
     // triggered.
     if !cmd.shell.call_stack().is_any_trap_active() {
         let command = source.to_string();
-        // A stage of a pipeline has a shell of its own, but it's a command of the parent's too.
-        if let ShellForCommand::OwnedShell { parent, .. } = &mut cmd.shell {
+        // A stage of a pipeline has a shell of its own, but it's a command of the parent's too. (Its
+        // own shell doesn't know that the parent is handling a trap.)
+        if let ShellForCommand::OwnedShell { parent, .. } = &mut cmd.shell
+            && !parent.call_stack().is_any_trap_active()
+        {
             parent.set_current_command(command.clone());
         }
         cmd.shell.set_current_command(command);

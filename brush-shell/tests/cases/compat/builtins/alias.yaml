@@ -409,3 +409,15 @@ cases:
       ? a
       {x,y} b
       none* c
+
+  - name: "A word after one that expands to nothing isn't an alias's name"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      shopt -s expand_aliases
+      alias myalias='echo said' empty='' var='$unset'
+      $unset myalias a
+      "$@" myalias b
+      var myalias c
+      # After an empty alias, or an assignment, it can be.
+      empty myalias d
+      x=1 myalias e

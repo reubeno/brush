@@ -178,8 +178,8 @@ pub struct TrapHandler {
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
-    /// Whether the `DEBUG` trap is still as it was when the current function or sourced script was
-    /// entered. If so, it's the caller's, and only runs there if it's inherited.
+    /// Whether the `DEBUG` trap is still as it was when the current function, sourced script or
+    /// subshell was entered. If so, it's the caller's, and only runs there if it's inherited.
     #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) debug_trap_is_callers: bool,
 }

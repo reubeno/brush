@@ -174,7 +174,11 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             process_launcher: self.process_launcher.clone(),
             task_spawner: self.task_spawner.clone(),
             builtin_states: self.builtin_states.clone(),
-            traps: self.traps.clone(),
+            traps: {
+                let mut traps = self.traps.clone();
+                traps.debug_trap_is_callers = true;
+                traps
+            },
             open_files: self.open_files.clone(),
             working_dir: self.working_dir.clone(),
             env: self.env.clone(),

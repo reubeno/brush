@@ -323,3 +323,12 @@ cases:
       declare -ft traced
       untraced
       traced
+
+  - name: "set -T in a function or subshell doesn't make it inherit the DEBUG trap"
+    known_failure: true # TODO(functrace): the option is looked at when the trap would run
+    stdin: |
+      trap 'echo "$BASH_COMMAND"' DEBUG
+      f() { set -T; : in function; }
+      f
+      set +T
+      (set -T; : in subshell)

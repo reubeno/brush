@@ -89,7 +89,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             frames: self.call_stack.depth(),
             debug_trap_was_callers: self.traps.debug_trap_is_callers,
         };
-        self.traps.debug_trap_is_callers = true;
+        if matches!(call_type, callstack::ScriptCallType::Source) {
+            self.traps.debug_trap_is_callers = true;
+        }
         ShellGuard::new(self, leave)
     }
 

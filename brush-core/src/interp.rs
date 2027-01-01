@@ -1206,6 +1206,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         // name), and what they stand for. There can be several, as an alias may be empty.
         let mut aliases = vec![];
 
+        // Whether the next word may be an alias's name. It's the first one that's written, even if
+        // that expands to nothing, or the one after an empty alias.
+        let mut may_be_alias = true;
+
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
         let status_change_count_before_expansion = context.shell.last_exit_status_change_count();
@@ -1276,7 +1280,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     //
                     // TODO(#57): This is a total hack; aliases are supposed to be handled much
                     // earlier in the process.
-                    let alias_value = (args.is_empty() && context.shell.options().expand_aliases)
+                    let alias_value = (may_be_alias && context.shell.options().expand_aliases)
                         .then(|| context.shell.aliases().get(arg.value.as_str()))
                         .flatten();
 
@@ -1284,9 +1288,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         // N.B. Tokenizing first releases our borrow of the shell's aliases, so we
                         // can take a mutable borrow of the shell to expand the words.
                         let alias_words = tokenize_alias_body(&context.shell, alias_value);
+                        may_be_alias = alias_words.is_empty();
                         aliases.push((suffix_index, alias_words.join(" ")));
                         expand_words(&mut context.shell, &params, alias_words).await?
                     } else {
+                        may_be_alias = false;
                         expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
                             .await?
                     };
