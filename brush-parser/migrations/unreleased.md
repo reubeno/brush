@@ -68,6 +68,28 @@ same command:
 | `ForClauseCommand` whose `values` is `None` | `for x in ;` | `for x in "$@";` |
 | `CaseItem` whose first pattern is the word `esac` | `esac)` | `(esac)` |
 
+The text of other commands, and of functions that hold them, changed too, to what bash
+displays:
+
+| Command | 0.5.0 | Now |
+|---|---|---|
+| Redirections before or between words | `>f echo a` | `echo a > f` |
+| Duplicated descriptors | `echo a >& 2` | `echo a 1>&2` |
+| Closed descriptors | `echo a <& -` | `echo a 0>&-` |
+| Process substitutions | `cat <(( a; b ))` | `cat <(a; b)` |
+| Pipelines | `a \|b` | `a \| b` |
+| Pipelines with `\|&` | `a 2>& 1 \|b` | `a 2>&1 \| b` |
+| Background commands | `a&`, with what follows on a new line | `a & b` |
+| Function definitions (`Command::Function`) | `f () ` | `function f () ` |
+| Redirections of compound commands and function bodies | `}> f2>& 1` | `} > f 2>&1` |
+| The last line of a here-document with a quoted delimiter | `'X'` | `X` |
+
+A `FunctionDefinition` by itself is still displayed without `function`, as `declare -f`
+does for the function that it's given.
+
+A command named like a reserved word, which can only follow a redirection, doesn't read
+back, as in bash: `>f if` is now displayed as `if > f`.
+
 Update expected output and snapshots that hold this text. Regenerate stored
 listings from the original source: the current parser reads a stored
 `for x in ;` as a loop over nothing, and rejects a stored `esac)`.
