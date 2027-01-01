@@ -70,16 +70,15 @@ cases:
     args: ["./test.sh"]
 
   - name: "Coproc with simple command"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
     test_files:
       - path: "test.sh"
         contents: |
           coproc cat
-          rfd=${COPROC[0]}
+          exec 9<&${COPROC[0]}
           wfd=${COPROC[1]}
           echo "input line" >&$wfd
-          exec {wfd}>&-
-          read -r line <&$rfd
+          eval "exec $wfd>&-"
+          read -r line <&9
           echo "got: $line"
           wait
     args: ["./test.sh"]
@@ -212,22 +211,20 @@ cases:
   # Writing to coproc stdin
   #
   - name: "Write to coproc stdin and read back"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
     test_files:
       - path: "test.sh"
         contents: |
           coproc cat
-          rfd=${COPROC[0]}
+          exec 9<&${COPROC[0]}
           wfd=${COPROC[1]}
           echo "hello coproc" >&$wfd
-          exec {wfd}>&-
-          read -r line <&$rfd
+          eval "exec $wfd>&-"
+          read -r line <&9
           echo "got: $line"
           wait
     args: ["./test.sh"]
 
   - name: "Bidirectional communication"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
     test_files:
       - path: "test.sh"
         contents: |
@@ -236,22 +233,21 @@ cases:
               echo "processed: $line"
             done
           }
-          rfd=${COPROC[0]}
+          exec 9<&${COPROC[0]}
           wfd=${COPROC[1]}
           echo "msg1" >&$wfd
           echo "msg2" >&$wfd
-          exec {wfd}>&-
+          eval "exec $wfd>&-"
           {
             read -r out1
             read -r out2
-          } <&$rfd
+          } <&9
           echo "$out1"
           echo "$out2"
           wait
     args: ["./test.sh"]
 
   - name: "Named coproc bidirectional"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
     test_files:
       - path: "test.sh"
         contents: |
@@ -260,22 +256,21 @@ cases:
               echo "echo: $line"
             done
           }
-          rfd=${BIDIR[0]}
+          exec 9<&${BIDIR[0]}
           wfd=${BIDIR[1]}
           echo "test1" >&$wfd
           echo "test2" >&$wfd
-          exec {wfd}>&-
+          eval "exec $wfd>&-"
           {
             read -r out1
             read -r out2
-          } <&$rfd
+          } <&9
           echo "$out1"
           echo "$out2"
           wait
     args: ["./test.sh"]
 
   - name: "Close write FD to signal EOF"
-    skip: true # TODO(coproc): hangs - wait never completes after bidirectional coproc I/O
     test_files:
       - path: "test.sh"
         contents: |
@@ -286,19 +281,18 @@ cases:
             done
             echo "read $count lines"
           }
-          rfd=${COPROC[0]}
+          exec 9<&${COPROC[0]}
           wfd=${COPROC[1]}
           echo "a" >&$wfd
           echo "b" >&$wfd
           echo "c" >&$wfd
-          exec {wfd}>&-
-          read -r result <&$rfd
+          eval "exec $wfd>&-"
+          read -r result <&9
           echo "$result"
           wait
     args: ["./test.sh"]
 
   - name: "Bidirectional with cat for EOF"
-    skip: true # TODO(coproc): hangs - stdout pipe not fully closed after coproc exits
     test_files:
       - path: "test.sh"
         contents: |
@@ -307,12 +301,24 @@ cases:
               echo "processed: $line"
             done
           }
-          rfd=${COPROC[0]}
+          exec 9<&${COPROC[0]}
           wfd=${COPROC[1]}
           echo "msg1" >&$wfd
           echo "msg2" >&$wfd
-          exec {wfd}>&-
-          cat <&$rfd
+          eval "exec $wfd>&-"
+          cat <&9
+          wait
+          echo "DONE"
+    args: ["./test.sh"]
+
+  - name: "Closing both parent fds unblocks a coproc that keeps writing"
+    test_files:
+      - path: "test.sh"
+        contents: |
+          coproc yes
+          rfd=${COPROC[0]}
+          wfd=${COPROC[1]}
+          eval "exec $rfd<&- $wfd>&-"
           wait
           echo "DONE"
     args: ["./test.sh"]
