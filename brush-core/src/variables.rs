@@ -455,13 +455,12 @@ impl ShellVariable {
             ShellValueLiteral::Scalar(s) => {
                 ShellValueLiteral::Scalar(self.convert_value_str_for_assignment(s))
             }
-            ShellValueLiteral::Array(literals) => ShellValueLiteral::Array(ArrayLiteral::new(
-                literals
-                    .elements
-                    .into_iter()
-                    .map(|(k, v)| (k, self.convert_value_str_for_assignment(v)))
-                    .collect(),
-            )),
+            ShellValueLiteral::Array(mut list) => {
+                for (_, value) in &mut list.elements {
+                    *value = self.convert_value_str_for_assignment(std::mem::take(value));
+                }
+                ShellValueLiteral::Array(list)
+            }
         }
     }
 
@@ -706,10 +705,11 @@ pub enum ShellValueLiteral {
 impl ShellValueLiteral {
     /// Returns the value of an assignment in a script, whose words have been expanded.
     ///
-    /// A list is taken as it was written. When it's assigned to an indexed array, the subscript of
-    /// an element is found again in its expanded text, as in bash: `["1]"]=v` has none, and is the
-    /// value `[1]]=v`. An empty subscript is an error. To give subscripts that are used as they are,
-    /// use [`ArrayLiteral::new`].
+    /// A list is taken as it was written. When [`Shell::assign_env_var`](crate::Shell::assign_env_var)
+    /// assigns it to an indexed array, the subscript of an element is found again in its expanded
+    /// text, as in bash: `["1]"]=v` has none, and is the value `[1]]=v`. An empty subscript is an
+    /// error. In a list for an associative array whose first element has no subscript, `[x]=v` is
+    /// text. To give subscripts that are used as they are, use [`ArrayLiteral::new`].
     ///
     /// # Arguments
     ///
@@ -794,7 +794,8 @@ impl From<Vec<String>> for ShellValueLiteral {
 pub struct ArrayLiteral {
     pub(crate) elements: Vec<(Option<String>, String)>,
     /// Whether the elements were written in a script, as in `a=([1]=x)`. If so, an indexed array
-    /// finds the subscripts in the expanded text of the elements.
+    /// finds the subscripts in the expanded text of the elements, and an associative one takes
+    /// them as text if the first element has none.
     pub(crate) is_written: bool,
 }
 
@@ -941,8 +942,17 @@ impl ShellValue {
         existing_values: &mut BTreeMap<String, String>,
         literal_values: ArrayLiteral,
     ) -> Result<(), error::Error> {
+        // As in bash, if the first element that was written has no subscript, then the words are
+        // keys and values in turn, and a subscript is just text.
+        let is_pairs =
+            literal_values.is_written && matches!(literal_values.elements.first(), Some((None, _)));
+
         let mut current_key = None;
         for (key, value) in literal_values.elements {
+            let (key, value) = match key {
+                Some(key) if is_pairs => (None, std::format!("[{key}]={value}")),
+                key => (key, value),
+            };
             if let Some(current_key) = current_key.take() {
                 if key.is_some() {
                     return error::unimp("misaligned keys/values in associative array literal");

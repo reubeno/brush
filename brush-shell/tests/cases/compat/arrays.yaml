@@ -555,6 +555,52 @@ cases:
       i=1
       a=([(i+1)*2]=x [ i + 5 ]=y); declare -p a
 
+  - name: "A list of keys and values in turn, with words that look like subscripts"
+    stdin: |
+      declare -A m=(z [b[1]]=v); declare -p m
+      k='p q'; m=(); m+=(z [$k]=$k); declare -p m
+      m=(z ["y]"]="a  b"); declare -p m
+      # Here it's a key.
+      m=(x 1 [y]=2 w); declare -p m | tr ' ' '\n' | sort
+
+  - name: "A tilde in a value that looks like a subscript, in a list of keys and values"
+    known_failure: true # TODO(arrays): it's expanded
+    stdin: |
+      HOME=/home/user
+      declare -A m=(z [b[1]]=~)
+      declare -p m
+
+  - name: "A value that looks like a subscript, in a list for an uppercase array"
+    known_failure: true # TODO(arrays): the subscript stays lowercase
+    stdin: |
+      declare -uA m=(Z [b[1]]=v)
+      declare -p m
+
+  - name: "A list for an associative array with a subscript, and then a word"
+    known_failure: true # TODO(arrays): the word is taken as a key
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m=([x]=1 y [z]=2)
+      echo "status: $?"
+      declare -p m
+
+  - name: "An unclosed bracket in the subscript of a parameter"
+    known_failure: true # TODO: what's not valid is left as text
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      echo "${m[[]}"
+      echo "status: $?"
+
+  - name: "An unclosed bracket in the subscript of a parameter, for an indexed array"
+    known_failure: true # TODO: what's not valid is left as text
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1)
+      echo "${a[[]}"
+      echo "status: $?"
+
   - name: "Subscripts with brackets, quotes and blanks in expansions"
     stdin: |
       declare -A m
