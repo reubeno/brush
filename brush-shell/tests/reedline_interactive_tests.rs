@@ -47,19 +47,19 @@ const COMMAND_FINISHED: &str = "\x1b]633;D";
 #[test]
 fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // The bound command's output is split so the echoed keystrokes of the
     // `bind` line itself can't satisfy the expectation below.
     session.send_line(r#"bind -x '"\C-t": echo BOUND_""FIRED'"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Ctrl+T.
     session.send("\x14")?;
     session
         .expect("BOUND_FIRED")
         .context("bound command did not run")?;
-    expect_next_prompt(&mut session, 0).context("no prompt after bound command")?;
+    expect_next_prompt(&mut session).context("no prompt after bound command")?;
 
     // The shell must still be interactive afterwards.
     session.send_line("echo STILL_$((40+2))")?;
@@ -75,20 +75,20 @@ fn bound_key_runs_command_and_shell_survives() -> anyhow::Result<()> {
 #[test]
 fn only_bound_commands_see_the_edit_buffer() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(
         r#"show() { echo "LINE""=[${READLINE_LINE-unset}] POINT=[${READLINE_POINT-unset}]"; }"#,
     )?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
     session.send_line("show")?;
     session
         .expect("LINE=[unset] POINT=[unset]")
         .context("a typed command saw an edit buffer")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(r#"bind -x '"\C-t": show'"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
     session.send("ab\x14")?;
     session
         .expect("LINE=[ab] POINT=[2]")
@@ -101,19 +101,19 @@ fn only_bound_commands_see_the_edit_buffer() -> anyhow::Result<()> {
 #[test]
 fn bound_command_changes_the_line() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(
         r#"show() { echo "$1""=[${READLINE_LINE-unset}] [${READLINE_POINT-unset}]"; }"#,
     )?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
     session.send_line("change() { READLINE_LINE='show CHANGED'; READLINE_POINT=12; }")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
     session.send_line(r#"bind -x '"\C-t": change'"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send("ab\x14")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
     session.send_line("")?;
     session
         .expect("CHANGED=[unset] [unset]")
@@ -126,20 +126,20 @@ fn bound_command_changes_the_line() -> anyhow::Result<()> {
 #[test]
 fn debug_trap_sees_the_edit_buffer_of_bound_commands() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(r#"bind -x '"\C-t": :'"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
     session.send_line(
         r#"trap 'echo "TRAP""=[${READLINE_LINE-unset}] [${READLINE_POINT-unset}]"' DEBUG"#,
     )?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(":")?;
     session
         .expect("TRAP=[unset] [unset]")
         .context("the trap saw an edit buffer for a typed command")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send("ab\x14")?;
     session
@@ -154,14 +154,14 @@ fn debug_trap_sees_the_edit_buffer_of_bound_commands() -> anyhow::Result<()> {
 #[test]
 fn enter_counts_as_part_of_the_line() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // The file name can't come on the next line, so there's no waiting for it.
     session.send_line("echo >")?;
     session
         .expect("syntax error")
         .context("waited for more of an invalid line")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // An empty line ends this here-document: one is enough, and the command gets it.
     session.send_line("cat <<'' && echo DO\"\"NE")?;
@@ -178,13 +178,13 @@ fn enter_counts_as_part_of_the_line() -> anyhow::Result<()> {
 #[test]
 fn pasted_empty_lines_count_in_lineno() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Enter comes once the pasted text shows, or it might be taken for part of it.
     session.send("\x1b[200~: pasted\n\n\x1b[201~")?;
     session.expect("pasted")?;
     session.send_line("")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // The paste took up lines 1 to 3.
     session.send_line("echo \"LINE\"_$LINENO")?;
@@ -200,12 +200,12 @@ fn pasted_empty_lines_count_in_lineno() -> anyhow::Result<()> {
 #[test]
 fn completion_sees_text_after_cursor() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(
         r#"_f() { echo "WORDS""=<${COMP_WORDS[*]}> CWORD=$COMP_CWORD" >&2; }; complete -F _f mycmd"#,
     )?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Type the line, move the cursor back before `b`, and press Tab.
     session.send("mycmd a b")?;
@@ -225,24 +225,24 @@ fn bound_key_command_does_not_fire_preexec() -> anyhow::Result<()> {
     let mut session = start_reedline_session_with(|cmd| {
         cmd.arg("--enable-zsh-hooks");
     })?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // The hook counts its dispatches as well as reporting its argument, so a stray dispatch
     // for the bound command can't hide between the markers below. Markers are split so the
     // echoed keystrokes of the setup lines can't satisfy the expectations.
     session.send_line(r#"preexec() { n=$((n+1)); echo "PRE_""EXEC[$1]"; }"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Dispatch 1, for this line.
     session.send_line(r#"bind -x '"\C-t": echo BOUND_""FIRED'"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Ctrl+T. The bound command runs, but nothing was typed, so no dispatch.
     session.send("\x14")?;
     session
         .expect("BOUND_FIRED")
         .context("bound command did not run")?;
-    expect_next_prompt(&mut session, 0).context("no prompt after bound command")?;
+    expect_next_prompt(&mut session).context("no prompt after bound command")?;
 
     // Dispatch 2, for this line -- `$n` expands after the hook has already run, so a third
     // dispatch anywhere would show up here.
@@ -267,7 +267,7 @@ fn osc_command_markers_stay_paired_for_a_bound_command() -> anyhow::Result<()> {
         // OSC 633 is emitted only for terminals known to understand it.
         cmd.env("TERM_PROGRAM", "vscode");
     })?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // A typed command is reported without the newline that ended it, but with those within it.
     session.send_line("cat <<E")?;
@@ -276,10 +276,10 @@ fn osc_command_markers_stay_paired_for_a_bound_command() -> anyhow::Result<()> {
     session
         .expect("\x1b]633;E;cat <<E\\x0abody\\x0aE\x1b\\")
         .context("typed command not reported as typed")?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line(r#"bind -x '"\C-t": echo BOUND_""FIRED'"#)?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Ctrl+T. The bound command runs without the user typing a line, but it is still a
     // command, so it gets both markers around it.
@@ -299,23 +299,30 @@ fn osc_command_markers_stay_paired_for_a_bound_command() -> anyhow::Result<()> {
 
 /// A single unanswered cursor-position query (a transient terminal hiccup,
 /// e.g. right after a full-screen program hands the terminal back) must not
-/// terminate the shell; reedline asks again and uses the next answer.
+/// terminate the shell; reedline (>= 0.54) draws the prompt without the answer
+/// and asks again for the next one.
 #[test]
 fn transient_cursor_query_timeout_is_tolerated() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     // Withhold the answer to the query preceding the next prompt; crossterm
     // gives up on it after ~2s and the shell must carry on rather than exit.
     session.send_line("echo BEFORE_$((7*6))")?;
     session.expect("BEFORE_42")?;
-    expect_next_prompt(&mut session, 1)
+    session
+        .expect(DSR_QUERY)
+        .context("no cursor-position query before prompt")?;
+    session
+        .expect(PROMPT)
         .context("shell did not survive one unanswered cursor query")?;
 
     session.send_line("echo AFTER_$((6*7))")?;
     session
         .expect("AFTER_42")
         .context("shell not interactive after the unanswered query")?;
+    expect_next_prompt(&mut session)
+        .context("no cursor-position query after the unanswered one")?;
 
     Ok(())
 }
@@ -326,7 +333,7 @@ fn transient_cursor_query_timeout_is_tolerated() -> anyhow::Result<()> {
 #[test]
 fn unanswered_cursor_queries_still_yield_a_prompt() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
-    expect_next_prompt(&mut session, 0)?;
+    expect_next_prompt(&mut session)?;
 
     session.send_line("echo BEFORE_$((7*6))")?;
     session.expect("BEFORE_42")?;
@@ -350,23 +357,16 @@ fn unanswered_cursor_queries_still_yield_a_prompt() -> anyhow::Result<()> {
 type ShellSession = Session<UnixProcess, LogStream<PtyStream, std::io::Stdout>>;
 
 /// Waits for the cursor-position query that precedes a prompt paint, answers
-/// it, and then waits for the prompt. The first `withhold` queries are left
-/// unanswered instead, so the shell has to re-issue them.
-fn expect_next_prompt(session: &mut ShellSession, mut withhold: usize) -> anyhow::Result<()> {
-    loop {
-        session
-            .expect(DSR_QUERY)
-            .context("no cursor-position query before prompt")?;
-        if withhold > 0 {
-            withhold -= 1;
-            continue;
-        }
-        session.send(DSR_REPLY)?;
-        session
-            .expect(PROMPT)
-            .context("no prompt after answered query")?;
-        return Ok(());
-    }
+/// it, and then waits for the prompt.
+fn expect_next_prompt(session: &mut ShellSession) -> anyhow::Result<()> {
+    session
+        .expect(DSR_QUERY)
+        .context("no cursor-position query before prompt")?;
+    session.send(DSR_REPLY)?;
+    session
+        .expect(PROMPT)
+        .context("no prompt after answered query")?;
+    Ok(())
 }
 
 fn start_reedline_session() -> anyhow::Result<ShellSession> {
