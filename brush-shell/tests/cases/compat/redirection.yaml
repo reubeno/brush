@@ -351,3 +351,15 @@ cases:
       fi
 
       $0 $args test.sh 3>output.txt
+
+  - name: "Close the fd named by a variable"
+    known_failure: true # TODO(redirection): {varname} before a redirection isn't supported
+    stdin: |
+      exec 7>file.txt
+      fd=7
+      exec {fd}>&-
+      if { echo text >&7; } 2>/dev/null; then
+        echo "still open"
+      else
+        echo "closed"
+      fi
