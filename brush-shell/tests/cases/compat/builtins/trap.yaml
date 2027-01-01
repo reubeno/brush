@@ -1084,6 +1084,35 @@ cases:
       trap ': ${unset:?}' DEBUG
       echo "not reached"
 
+  - name: "A syntax error in a trap handler doesn't end the shell"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      f() { echo "in f"; }
+      set -T
+      trap 'if' DEBUG
+      echo a; f
+      trap - DEBUG
+      trap 'echo "b' ERR
+      false; echo "status: $?"
+      trap 'fi' EXIT
+      (exit 3)
+
+  - name: "A trap handler with a syntax error runs the lines before it"
+    known_failure: true # TODO(traps): none of it runs
+    ignore_stderr: true # error wording differs
+    stdin: |
+      trap $'echo handler\nfi' ERR
+      false
+      echo done
+
+  - name: "set -e exits with the status of a syntax error in the ERR handler"
+    known_failure: true # TODO(errexit): it exits with the status of the command
+    ignore_stderr: true # error wording differs
+    stdin: |
+      set -e
+      trap 'if' ERR
+      false
+
   - name: "BASH_COMMAND in a command's own arguments is that command"
     known_failure: true # TODO(BASH_COMMAND): it's set after the arguments are expanded
     stdin: |

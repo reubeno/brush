@@ -89,8 +89,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
 
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
-        self.enter_trap_handler(signal, Some(&handler))
-            .run_string(&handler.command, &handler.source_info, &params)
+        let mut shell = self.enter_trap_handler(signal, Some(&handler));
+
+        // Elsewhere, a syntax error may end the shell. Here it's only reported.
+        // TODO(traps): run the lines before the one with the error, as bash does.
+        let program = match shell.parse_string(handler.command.as_str()) {
+            Ok(program) => program,
+            Err(err) => {
+                let err = error::ErrorKind::ParseError(err, handler.source_info.clone()).into();
+                let _ = shell.display_error(&mut params.stderr(&shell), &err);
+                return Ok(ExecutionResult::success());
+            }
+        };
+        shell
+            .run_parsed_result(Ok(program), &handler.source_info, &params)
             .await
     }
 
