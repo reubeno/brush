@@ -354,8 +354,8 @@ struct ExpansionFrame {
     arithmetic_command_parens: usize,
     /// Current state of reading a compound array assignment.
     compound_assignment: CompoundAssignmentState,
-    /// Current state of reading a regex.
-    regex: RegexState,
+    /// Current state of reading a `[[ ... ]]` test.
+    test: TestState,
 }
 
 /// Where the tokenizer is in a compound array assignment, e.g. `a=(x [k]=y)`.
@@ -371,29 +371,34 @@ enum CompoundAssignmentState {
     InElements,
 }
 
-/// Where the tokenizer is in the regex of a `[[ x =~ regex ]]` test. It's not split into words as
-/// other text is, and may hold what looks like a compound array assignment (e.g., `a=([^[]*)`).
+/// Where the tokenizer is in a `[[ x =~ regex ]]` test. A regex isn't split into words as other text
+/// is, and may hold what looks like a compound array assignment (e.g., `a=([^[]*)`).
+///
+/// A `[[` that's just an argument counts too. That only matters if a `=~` follows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum RegexState {
+enum TestState {
     /// Not in one.
     #[default]
     None,
+    /// After a `[[`, but not in a regex.
+    InTest,
     /// After the `=~`.
     BeforeRegex,
     /// In the regex, with this many parens open. Outside parens, a blank ends it.
     InRegex { open_parens: usize },
 }
 
-impl RegexState {
+impl TestState {
     /// Returns the state after the given token.
     fn after(self, token: &str, is_operator: bool) -> Self {
         // Where blanks are kept, they may lead the token.
         let token = token.trim_start_matches(is_blank);
 
         let open_parens = match self {
-            // Elsewhere than in a test, `=~` is just a word, and no assignment can follow it.
-            Self::None if token == "=~" => return Self::BeforeRegex,
-            Self::None => return Self::None,
+            Self::None if token == "[[" => return Self::InTest,
+            Self::InTest if token == "=~" => return Self::BeforeRegex,
+            Self::InTest if matches!(token, "]]" | ";" | "&") => return Self::None,
+            Self::None | Self::InTest => return self,
             // Only blanks.
             _ if token.is_empty() => return self,
             Self::BeforeRegex => 0,
@@ -407,15 +412,22 @@ impl RegexState {
             ")" if is_operator && open_parens > 0 => Self::InRegex {
                 open_parens: open_parens - 1,
             },
-            ")" | ";" | "&" | "\n" if is_operator && open_parens == 0 => Self::None,
+            ";" | "&" if is_operator && open_parens == 0 => Self::None,
+            // A regex can hold `|` and `||`, but not these.
+            ")" | "&&" | "\n" if is_operator && open_parens == 0 => Self::InTest,
             _ => Self::InRegex { open_parens },
         }
     }
 
-    /// Takes note of an unquoted blank, which ends the regex unless it's in parens.
-    fn end_at_blank(&mut self) {
+    /// Returns whether this is where a regex is, or may start.
+    const fn is_at_regex(self) -> bool {
+        matches!(self, Self::BeforeRegex | Self::InRegex { .. })
+    }
+
+    /// Takes note of an unquoted blank, which ends a regex unless it's in parens.
+    fn end_regex_at_blank(&mut self) {
         if *self == (Self::InRegex { open_parens: 0 }) {
-            *self = Self::None;
+            *self = Self::InTest;
         }
     }
 }
@@ -601,8 +613,8 @@ impl TokenParseState {
             current_here_state,
             HereState::CurrentTokenIsHereTag { .. } | HereState::InHereDocs
         ) {
-            let regex = &mut cross_token_state.frame.regex;
-            *regex = regex.after(&self.token_so_far, self.token_is_operator);
+            let test = &mut cross_token_state.frame.test;
+            *test = test.after(&self.token_so_far, self.token_is_operator);
         }
 
         match current_here_state {
@@ -900,7 +912,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
     fn starts_compound_assignment(&self, word: &str) -> bool {
         let frame = &self.cross_state.frame;
         !self.options.sh_mode
-            && frame.regex == RegexState::None
+            && !frame.test.is_at_regex()
             && frame.arithmetic_command_parens == 0
             // Where blanks are kept, they may lead the word.
             && is_start_of_assignment(word.trim_start_matches(is_blank))
@@ -1684,17 +1696,17 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                         &mut self.cross_state,
                     )?;
 
-                    self.cross_state.frame.regex.end_at_blank();
+                    self.cross_state.frame.test.end_regex_at_blank();
 
                     // Where blanks are kept, this one begins the next token, as written.
                     if include_space {
                         continue;
                     }
                 } else if include_space {
-                    self.cross_state.frame.regex.end_at_blank();
+                    self.cross_state.frame.test.end_regex_at_blank();
                     state.append_char(c);
                 } else {
-                    self.cross_state.frame.regex.end_at_blank();
+                    self.cross_state.frame.test.end_regex_at_blank();
 
                     // Make sure we don't include this char in the token range.
                     state.start_position.column += 1;
@@ -2771,6 +2783,7 @@ HERE2
             "(;|\n|]])b=([c d)",
             "x|b=([c d)",
             "x||b=([c d)",
+            "||b=([c d)",
             "(x (y) =~)b=([c d)",
         ] {
             for test in [
@@ -2796,6 +2809,11 @@ HERE2
             "[[ a =~ b=(c) ]];",
             "[[ a =~ (b) && c ]] ||",
             "[[ ( a =~ b) ]] &&",
+            "echo =~&&",
+            "echo =~||",
+            "echo =~ x||",
+            "echo =~|",
+            "[[ a =~ b&&c ]] &&",
             "echo =~\n",
             "echo =~;",
             "echo '=~' x;",

@@ -506,6 +506,7 @@ cases:
       [[
       m=([g h]=4); declare -p m
       -- [[ || m=([i j]=5); declare -p m
+      echo =~&&m=([k l]=6); declare -p m
 
   - name: "Compound assignment with an unclosed bracket at the start of an element"
     stdin: |
@@ -518,6 +519,20 @@ cases:
       try 'declare -A n=([k)'
       try 'm=(["["]=1)'
       try 'm=(x[ "[")'
+
+  - name: "A list for an indexed array with quoted brackets in an element's subscript"
+    stdin: |
+      # Unlike for an associative array, the subscript is found after expansions.
+      br='1]' eq='2]=5' b=(0 1 2)
+      a=(["1]"]=v w); declare -p a
+      a=(q [1\]]=v); declare -p a
+      a=(q [$(echo ])]="v  w"); declare -p a
+      a=([$br]=v); declare -p a
+      a=([$eq]=v w); declare -p a
+      a=(["b[1]"]=v [b[2]]=w); declare -p a
+      a=(x ['[1']=v); declare -p a
+      declare -a c=(["1]"]=v); declare -p c
+      declare -A m=(["1]"]=v); declare -p m
 
   - name: "Subscripts with brackets, quotes and blanks in expansions"
     stdin: |

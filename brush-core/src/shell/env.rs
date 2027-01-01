@@ -191,6 +191,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
         let mut next_index = var.next_index();
         for (subscript, value) in elements.0 {
+            let (subscript, value) = match subscript {
+                Some(subscript) => split_expanded_element(subscript, value),
+                None => (None, value),
+            };
             let index = match subscript {
                 Some(subscript) => arithmetic::eval_expanded(self, &subscript)?,
                 None => next_index.ok_or_else(|| {
@@ -218,6 +222,36 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         Ok(())
     }
+}
+
+/// Returns the subscript, if any, and the value of an element that's written as `[subscript]=value`,
+/// for an indexed array, given the two parts once expanded.
+///
+/// As in bash, brackets that come from quotes and expansions count here. So the subscript can end
+/// earlier (`["2]=5"]=v` is `[2]=5]=v`), and if it's not followed by a `=`, or doesn't end, then the
+/// whole text is the value (`["1]"]=v` is the value `[1]]=v`).
+fn split_expanded_element(subscript: String, value: String) -> (Option<String>, String) {
+    if !subscript.contains(['[', ']']) {
+        return (Some(subscript), value);
+    }
+
+    let text = std::format!("{subscript}]={value}");
+    let mut open_brackets = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' => open_brackets += 1,
+            ']' if open_brackets > 0 => open_brackets -= 1,
+            ']' => {
+                let (subscript, rest) = text.split_at(i);
+                if let Some(value) = rest.strip_prefix("]=") {
+                    return (Some(subscript.to_owned()), value.to_owned());
+                }
+                break;
+            }
+            _ => (),
+        }
+    }
+    (None, std::format!("[{text}"))
 }
 
 #[cfg(test)]
