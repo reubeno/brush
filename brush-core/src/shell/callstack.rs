@@ -391,4 +391,28 @@ mod tests {
 
         Ok(())
     }
+
+    /// A sourced script doesn't inherit the `DEBUG` trap. A script that the shell runs has no
+    /// caller to inherit it from: a trap that's set by then (e.g., in a profile) is its own.
+    #[tokio::test]
+    async fn only_sourced_scripts_have_their_callers_debug_trap() -> Result<(), error::Error> {
+        let mut shell = crate::Shell::builder()
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+
+        for (call_type, is_callers) in [
+            (callstack::ScriptCallType::Run, false),
+            (callstack::ScriptCallType::Source, true),
+        ] {
+            let script =
+                shell.enter_script(call_type, &crate::SourceInfo::default(), std::iter::empty());
+            assert_eq!(script.traps.debug_trap_is_callers, is_callers);
+            drop(script);
+            assert!(!shell.traps.debug_trap_is_callers);
+        }
+
+        Ok(())
+    }
 }

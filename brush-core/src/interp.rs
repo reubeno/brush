@@ -1239,6 +1239,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         .open_files
                         .set_fd(installed_fd_num, substitution_file);
 
+                    may_be_alias = false;
                     args.push(CommandArg::String(std::format!(
                         "/dev/fd/{installed_fd_num}"
                     )));

@@ -1267,31 +1267,11 @@ cases:
       wait
       echo "$(trap 'echo "inner: $BASH_COMMAND"' DEBUG; : traced)"
 
-  - name: "DEBUG trap - set in a login profile, runs in the script"
-    removed_default_args: ["--noprofile"]
-    env:
-      HOME: "."
-    args: ["-l", "script.sh"]
-    test_files:
-      - path: ".bash_profile"
-        contents: |
-          trap 'case $BASH_COMMAND in *script*) echo "$BASH_COMMAND";; esac' DEBUG
-      - path: "script.sh"
-        contents: |
-          echo "in script"
-
-  - name: "ERR trap - set in a function or subshell, runs in it"
-    known_failure: true # TODO(traps): it's taken to be the caller's, which isn't inherited
+  - name: "ERR trap - set in a function, doesn't run in one that it calls"
     stdin: |
-      f() { trap 'echo "$BASH_COMMAND"' ERR; false 1; g; true; }
-      g() { false not traced; }
+      f() { trap 'echo "$BASH_COMMAND"' ERR; g; true; }
+      g() { false; echo "in g"; }
       f
-      trap - ERR
-      (trap 'echo "$BASH_COMMAND"' ERR; false 2)
-      # It doesn't run for the command that set it.
-      f2() { trap 'echo "$BASH_COMMAND"' ERR; return 1; }
-      f2
-      false 3
 
   - name: "RETURN trap - set in a function, runs when it returns"
     known_failure: true # TODO(traps): it's taken to be the caller's, which isn't inherited

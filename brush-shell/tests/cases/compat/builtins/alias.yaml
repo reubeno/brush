@@ -420,4 +420,6 @@ cases:
       var myalias c
       # After an empty alias, or an assignment, it can be.
       empty myalias d
+      empty <(true) myalias 2>/dev/null
+      echo "status: $?"
       x=1 myalias e
