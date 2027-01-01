@@ -706,6 +706,11 @@ pub enum ShellValueLiteral {
 impl ShellValueLiteral {
     /// Returns the value of an assignment in a script, whose words have been expanded.
     ///
+    /// A list is taken as it was written. When it's assigned to an indexed array, the subscript of
+    /// an element is found again in its expanded text, as in bash: `["1]"]=v` has none, and is the
+    /// value `[1]]=v`. An empty subscript is an error. To give subscripts that are used as they are,
+    /// use [`ArrayLiteral::new`].
+    ///
     /// # Arguments
     ///
     /// * `value` - The value, as in the assignment that a declaration utility is given.
@@ -796,7 +801,8 @@ pub struct ArrayLiteral {
 impl ArrayLiteral {
     /// Returns an array literal with the given elements, in order. An element
     /// with a key is assigned at that key (`[key]=value`); one without is
-    /// assigned at the next index.
+    /// assigned at the next index. In an indexed array, a key is evaluated as
+    /// arithmetic.
     ///
     /// # Arguments
     ///

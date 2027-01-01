@@ -202,8 +202,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             };
             let index = match subscript {
                 // Elsewhere in arithmetic, nothing counts as 0.
-                Some(subscript) if subscript.is_empty() => {
-                    return Err(error::ErrorKind::ArrayIndexOutOfRange(subscript).into());
+                Some(subscript) if is_written && subscript.is_empty() => {
+                    let element = std::format!("[]={value}");
+                    return Err(error::ErrorKind::ArrayIndexOutOfRange(element).into());
                 }
                 Some(subscript) => arithmetic::eval_expanded(self, &subscript)?,
                 None => next_index.ok_or_else(|| {
@@ -343,8 +344,15 @@ mod tests {
     async fn assign_array_splits_only_elements_that_were_written() -> Result<(), error::Error> {
         let mut shell = Shell::builder().build().await?;
 
-        // This subscript is given as such, and isn't valid arithmetic.
-        assert!(assign(&mut shell, &[("1]=x", "v")]).is_err());
+        // These subscripts are given as such. Nothing counts as 0, and the other isn't valid.
+        let given = |subscript: &str| {
+            let elements = vec![(Some(subscript.to_owned()), "v".to_owned())];
+            ShellValueLiteral::Array(ArrayLiteral::new(elements))
+        };
+        shell.assign_env_var("a", None, given(""), AssignmentOptions::default())?;
+        assert_eq!(shown(&shell)?.as_deref(), Some(r#"([0]="v")"#));
+        let result = shell.assign_env_var("a", None, given("1]=x"), AssignmentOptions::default());
+        assert!(result.is_err());
 
         let written =
             ast::AssignmentValue::Array(vec![(Some(ast::Word::new("1]=x")), ast::Word::new("v"))]);
