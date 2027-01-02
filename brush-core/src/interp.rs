@@ -318,7 +318,10 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     });
 
     shell.jobs_mut().add_as_current(jobs::Job::new(
-        [jobs::JobTask::Internal(join_handle)],
+        [jobs::JobStage::Pending(jobs::JobTask::Internal(
+            join_handle,
+        ))],
+        jobs::JobResultSource::LastStage,
         ao_list.to_string(),
         jobs::JobState::Running,
     ))
@@ -593,14 +596,15 @@ async fn wait_for_pipeline_processes_and_update_status(
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
     let mut result = ExecutionResult::success();
-    let mut stopped_children = vec![];
+    let mut job_stages = vec![];
+    let mut has_stopped_children = false;
     let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
 
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
     while let Some(child) = process_spawn_results.pop_front() {
-        let wait_result = if !stopped_children.is_empty() {
+        let wait_result = if has_stopped_children {
             child.poll().await?
         } else {
             child.wait().await?
@@ -618,15 +622,30 @@ async fn wait_for_pipeline_processes_and_update_status(
                 if !result.is_success() {
                     last_failure_exit_code = Some(result.exit_code);
                 }
+
+                if has_stopped_children {
+                    job_stages.push(jobs::JobStage::completed(result.exit_code.into()));
+                }
             }
             ExecutionWaitResult::Stopped(child) => {
+                if !has_stopped_children {
+                    job_stages.extend(
+                        shell
+                            .last_pipeline_statuses()
+                            .iter()
+                            .copied()
+                            .map(jobs::JobStage::completed),
+                    );
+                }
+
                 result = ExecutionResult::stopped();
                 shell.set_last_exit_status(result.exit_code.into());
                 shell
                     .last_pipeline_statuses_mut()
                     .push(result.exit_code.into());
 
-                stopped_children.push(jobs::JobTask::External(child));
+                has_stopped_children = true;
+                job_stages.push(jobs::JobStage::Pending(jobs::JobTask::External(child)));
             }
         }
     }
@@ -644,9 +663,16 @@ async fn wait_for_pipeline_processes_and_update_status(
 
     // If there were stopped jobs, then encapsulate the pipeline as a managed job and hand it
     // off to the job manager.
-    if !stopped_children.is_empty() {
+    if has_stopped_children {
+        let result_source = if shell.options().return_last_failure_from_pipeline {
+            jobs::JobResultSource::LastFailure
+        } else {
+            jobs::JobResultSource::LastStage
+        };
+
         let job = shell.jobs_mut().add_as_current(jobs::Job::new(
-            stopped_children,
+            job_stages,
+            result_source,
             pipeline.to_string(),
             jobs::JobState::Stopped,
         ));
@@ -816,7 +842,10 @@ impl Execute for ast::CoprocessCommand {
         });
 
         let job = shell.jobs_mut().add_as_current(jobs::Job::new(
-            [jobs::JobTask::Internal(join_handle)],
+            [jobs::JobStage::Pending(jobs::JobTask::Internal(
+                join_handle,
+            ))],
+            jobs::JobResultSource::LastStage,
             format!("coproc {name}"),
             jobs::JobState::Running,
         ));
