@@ -67,9 +67,9 @@ TokenizerResult(
     )),
     Operator("<<", SourceSpan(
       start: SourcePosition(
-        byte_offset: 11,
+        byte_offset: 12,
         line: 1,
-        column: 12,
+        column: 13,
       ),
       end: SourcePosition(
         byte_offset: 14,
