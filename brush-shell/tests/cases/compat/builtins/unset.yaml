@@ -338,7 +338,6 @@ cases:
       echo "not reached"
 
   - name: "unset expands a quoted subscript"
-    known_failure: true # TODO(unset): the subscript is used as written
     stdin: |
       i=2 k=key
       a=(1 2 3)
@@ -411,4 +410,41 @@ cases:
       unset "a[$i]" "a[$i+1]" 'a[i+2]'; echo "status: $?"
       declare -p a
       k='0]'; unset a[$k]; echo "status: $?"
+      declare -p a
+
+  - name: "unset expands associative subscripts with quoting, escapes, and scalar rules"
+    stdin: |
+      HOME=/home/me
+      k='x y' br='a]b' star='*'
+      declare -A m=(["x y"]=1 ['$k']=2 ['*']=4 [hello]=5 [/home/me]=6 ['{a,b}']=7 [keep]=8)
+      m["a]b"]=3
+      unset 'm["$k"]' 'm[\$k]' 'm["$br"]' 'm[$star]' 'm[$(echo hello)]' 'm[~]' 'm[{a,b}]'
+      echo "status: $? len=${#m[@]}"
+      declare -p m
+
+  - name: "unset doesn't expand associative subscripts again with assoc_expand_once"
+    stdin: |
+      shopt -s assoc_expand_once
+      HOME=/home/me k='$HOME'
+      declare -A m=([$k]=1 [/home/me]=2 ['$k']=3)
+      unset 'm[$k]'; echo "$?: ${#m[@]} ${m[$k]-u} ${m[/home/me]-u}"
+      unset "m[$k]"; echo "$?: ${#m[@]} ${m[/home/me]-u}"
+
+  - name: "unset skips subscript evaluation for missing variables and readonly arrays"
+    ignore_stderr: true
+    stdin: |
+      x=0
+      unset 'noexist[$((x++))]' 'noexist[1/0]'
+      echo "missing: status=$? x=$x"
+      declare -Ar ro=([k]=1)
+      unset 'ro[$((x++))]'
+      echo "readonly: status=$? x=$x"
+      declare -p ro
+
+  - name: "unset evaluates quoted indexed subscripts without tilde expansion"
+    stdin: |
+      HOME=0 i=1
+      a=(10 20 30 40)
+      unset 'a["$i"]' 'a[$(echo 2)]' 'a[~0]'
+      echo "status: $?"
       declare -p a

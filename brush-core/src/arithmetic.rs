@@ -78,15 +78,17 @@ impl ExpandAndEvaluate for ast::UnexpandedArithmeticExpr {
 
 /// Expand and evaluate the given arithmetic expression, returning the resulting numeric value.
 ///
-/// The expression must be as it was written. If it has been expanded already, then use
-/// [`eval_expanded`]: expanding it again would treat the value of a variable as shell syntax.
+/// The expression must be as it was written. If it has been expanded already, then parse it and
+/// evaluate it with [`Evaluatable::eval`]: expanding it again would treat the value of a variable
+/// as shell syntax.
 ///
 /// # Arguments
 ///
 /// * `shell` - The shell to use for evaluation.
+/// * `params` - Execution parameters to use during expansion.
 /// * `expr` - The unexpanded arithmetic expression to evaluate.
 /// * `trace_if_needed` - Whether to trace the evaluation.
-pub(crate) async fn expand_and_eval(
+pub async fn expand_and_eval(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     expr: &str,
