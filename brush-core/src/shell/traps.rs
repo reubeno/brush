@@ -95,10 +95,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     fn is_trap_inherited_in_current_scope(&self, signal: TrapSignal) -> bool {
         match signal {
             TrapSignal::Err => self.options().shell_functions_inherit_err_trap,
-            TrapSignal::Debug | TrapSignal::Return => {
+            TrapSignal::Debug => {
                 self.options()
                     .shell_functions_inherit_debug_and_return_traps
             }
+            // A function that doesn't inherit its caller's RETURN trap doesn't have it while
+            // it runs (see `invoke_shell_function`), so any it has is its own.
+            TrapSignal::Return => true,
             // EXIT and system signals are always inherited — i.e. their visibility is
             // not gated by errtrace/functrace options. (The actual trap *state* for
             // subshells is managed separately via `Shell::clone`.)
