@@ -77,6 +77,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         )
     }
 
+    /// Enters an eval'd string on the shell, until the returned guard is dropped. Line
+    /// numbers in the string count from the start of `source_info`.
+    pub(crate) fn enter_eval(&mut self, source_info: &crate::SourceInfo) -> ShellGuard<'_, SE> {
+        self.call_stack.push_eval_at(source_info);
+        let frames = self.call_stack.depth();
+        ShellGuard::new(self, Leave::Eval { frames })
+    }
+
     /// Enters a script on the shell, until the returned guard is dropped.
     pub(crate) fn enter_script(
         &mut self,
@@ -206,6 +214,9 @@ enum Leave {
     Script {
         frames: usize,
     },
+    Eval {
+        frames: usize,
+    },
     TrapHandler {
         frames: usize,
         last_exit_status: u8,
@@ -296,6 +307,7 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
                 left
             }
             Leave::Script { frames } => self.pop_frame(frames, callstack::FrameType::is_script),
+            Leave::Eval { frames } => self.pop_frame(frames, callstack::FrameType::is_eval),
             Leave::TrapHandler {
                 frames,
                 last_exit_status,

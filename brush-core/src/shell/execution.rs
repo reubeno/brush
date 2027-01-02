@@ -199,6 +199,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .await
     }
 
+    /// Executes the given string as a shell program in the current environment, as
+    /// `eval` does. Line numbers in the program count from the start of `source_info`,
+    /// so `LINENO` and `BASH_LINENO` give lines of the enclosing source.
+    ///
+    /// # Arguments
+    ///
+    /// * `command` - The command to execute.
+    /// * `source_info` - The source of the command text, with the position where it starts.
+    /// * `params` - Execution parameters.
+    pub async fn eval_string<S: Into<String>>(
+        &mut self,
+        command: S,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let parse_result = self.parse_string(command);
+        self.enter_eval(source_info)
+            .run_parsed_result(parse_result, source_info, params)
+            .await
+    }
+
     /// Executes the given command, provided to a shell executable on the command
     /// line (i.e., via `-c`).
     ///

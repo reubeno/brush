@@ -604,7 +604,6 @@ fn get_bash_lineno_value(shell: &dyn ShellState) -> variables::ShellValue {
     let stack = shell.call_stack();
 
     // BASH_LINENO[$i] contains the line number where FUNCNAME[$i] was called
-    // This is extracted from the call_site of each frame
     if stack.iter_function_calls().next().is_none() {
         ShellValue::Unset(variables::ShellValueUnsetType::IndexedArray)
     } else {
@@ -614,18 +613,13 @@ fn get_bash_lineno_value(shell: &dyn ShellState) -> variables::ShellValue {
             .filter_map(|(frame_idx, frame)| match &frame.frame_type {
                 crate::callstack::FrameType::Function(..)
                 | crate::callstack::FrameType::Script(..) => {
-                    let caller_idx = frame_idx + 1;
-                    if caller_idx < stack.depth() {
-                        let caller_frame = &stack[caller_idx];
-                        Some(
-                            caller_frame
-                                .current_line()
-                                .unwrap_or(DEFAULT_LINENO)
-                                .to_string(),
-                        )
-                    } else {
-                        None
-                    }
+                    let has_caller = frame_idx + 1 < stack.depth();
+                    has_caller.then(|| {
+                        stack
+                            .call_site_line(frame_idx)
+                            .unwrap_or(DEFAULT_LINENO)
+                            .to_string()
+                    })
                 }
                 crate::callstack::FrameType::TrapHandler(_)
                 | crate::callstack::FrameType::Eval

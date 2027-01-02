@@ -92,6 +92,11 @@ impl FrameType {
         matches!(self, Self::TrapHandler(_))
     }
 
+    /// Returns `true` if the frame is for an eval'd string.
+    pub const fn is_eval(&self) -> bool {
+        matches!(self, Self::Eval)
+    }
+
     /// Returns `true` if the frame is for an interactive session.
     pub const fn is_interactive_session(&self) -> bool {
         matches!(self, Self::InteractiveSession)
@@ -501,10 +506,21 @@ impl CallStack {
 
     /// Pushes a new eval frame onto the stack.
     pub fn push_eval(&mut self) {
+        self.push_eval_at(&crate::SourceInfo::from("eval"));
+    }
+
+    /// Pushes a new eval frame onto the stack for a string that runs at a known
+    /// position, such as the text of `eval` or of a command substitution. Line
+    /// numbers in the string count from the start of `source_info`.
+    ///
+    /// # Arguments
+    ///
+    /// * `source_info` - The source of the string, with the position where it starts.
+    pub fn push_eval_at(&mut self, source_info: &crate::SourceInfo) {
         self.frames.push_front(Frame {
             frame_type: FrameType::Eval,
             args: vec![],
-            source_info: crate::SourceInfo::from("eval"), // TODO(source-info): fill this out
+            source_info: source_info.to_owned(),
             current_line_offset: 0,
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
@@ -648,6 +664,32 @@ impl CallStack {
         self.frames.is_empty()
     }
 
+    /// Returns the line from which the frame at the given index was called, or
+    /// `None` if there is no older frame or if the line is not known.
+    ///
+    /// An eval frame gives the line of a call in its text. For a call in a trap
+    /// handler, this is the line of the command that ran the trap.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - The index of the called frame; 0 is the most recent frame.
+    pub fn call_site_line(&self, index: usize) -> Option<usize> {
+        let mut line = None;
+
+        for frame in self.iter().skip(index.saturating_add(1)) {
+            match &frame.frame_type {
+                FrameType::TrapHandler(_) => line = None,
+                FrameType::Eval => line = line.or_else(|| frame.current_line()),
+                FrameType::Script(_)
+                | FrameType::Function(_)
+                | FrameType::CommandString
+                | FrameType::InteractiveSession => return line.or_else(|| frame.current_line()),
+            }
+        }
+
+        line
+    }
+
     /// Returns an iterator over the call frames, starting from the most
     /// recent.
     pub fn iter(&self) -> impl Iterator<Item = &Frame> {
@@ -783,5 +825,90 @@ mod tests {
         assert_matches!(&frames[0].frame_type, FrameType::Script(ScriptCall { source_info: SourceInfo { source: file_path, .. }, .. }) if file_path == "script3.sh");
         assert_matches!(&frames[1].frame_type, FrameType::Script(ScriptCall { source_info: SourceInfo { source: file_path, .. }, .. }) if file_path == "script2.sh");
         assert_matches!(&frames[2].frame_type, FrameType::Script(ScriptCall { source_info: SourceInfo { source: file_path, .. }, .. }) if file_path == "script1.sh");
+    }
+
+    #[test]
+    fn test_eval_frame_counts_lines_from_its_start() {
+        let mut stack = CallStack::new();
+        stack.push_script(
+            ScriptCallType::Run,
+            &SourceInfo::from(PathBuf::from("script.sh")),
+            vec![],
+        );
+        stack.set_current_pos(Some(Arc::new(crate::SourcePosition {
+            byte_offset: 20,
+            line: 3,
+            column: 1,
+        })));
+        let source_info = stack.current_pos_as_source_info();
+
+        stack.push_eval_at(&source_info);
+        stack.set_current_pos(Some(Arc::new(crate::SourcePosition {
+            byte_offset: 10,
+            line: 2,
+            column: 1,
+        })));
+
+        let frame = stack.current_frame().unwrap();
+        assert!(frame.frame_type.is_eval());
+        assert_eq!(frame.source_info.source, "script.sh");
+        assert_eq!(frame.current_line(), Some(4));
+
+        stack.pop();
+        assert_eq!(stack.current_frame().unwrap().current_line(), Some(3));
+    }
+
+    fn set_current_line(stack: &mut CallStack, line: usize) {
+        stack.set_current_pos(Some(Arc::new(crate::SourcePosition {
+            byte_offset: 0,
+            line,
+            column: 1,
+        })));
+    }
+
+    fn push_script_at_line(stack: &mut CallStack, line: usize) {
+        stack.push_script(
+            ScriptCallType::Source,
+            &SourceInfo::from(PathBuf::from("script.sh")),
+            vec![],
+        );
+        set_current_line(stack, line);
+    }
+
+    #[test]
+    fn test_call_site_line_without_caller() {
+        let mut stack = CallStack::new();
+        assert_eq!(stack.call_site_line(0), None);
+
+        push_script_at_line(&mut stack, 3);
+        assert_eq!(stack.call_site_line(0), None);
+    }
+
+    #[test]
+    fn test_call_site_line_uses_innermost_eval() {
+        let mut stack = CallStack::new();
+        push_script_at_line(&mut stack, 3);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        push_script_at_line(&mut stack, 1);
+
+        assert_eq!(stack.call_site_line(0), Some(5));
+    }
+
+    #[test]
+    fn test_call_site_line_ignores_frames_inside_trap() {
+        let mut stack = CallStack::new();
+        push_script_at_line(&mut stack, 3);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        stack.push_trap_handler(traps::TrapSignal::Err, None);
+        set_current_line(&mut stack, 20);
+        stack.push_eval_at(&stack.current_pos_as_source_info());
+        set_current_line(&mut stack, 2);
+        push_script_at_line(&mut stack, 1);
+
+        assert_eq!(stack.call_site_line(0), Some(4));
     }
 }
