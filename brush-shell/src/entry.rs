@@ -477,6 +477,8 @@ async fn instantiate_shell(
     #[cfg(not(feature = "experimental-load"))]
     let mut shell = instantiate_shell_from_args(args, cli_args).await?;
 
+    shell.traps_mut().enable_process_signal_observation();
+
     // Register shims for any bundled commands in the installed registry.
     // Done here (not inside the inner instantiators) so both paths are
     // covered from a single site.
