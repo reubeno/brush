@@ -51,15 +51,16 @@ Install the latest release on Linux or macOS:
 curl --proto '=https' --tlsv1.2 -fsSL https://brush.sh/install.sh | sh
 ```
 
-Or with Homebrew or cargo:
+Or with a package manager:
 
 ```sh
 brew install brush                    # Homebrew, on macOS or Linux
+scoop install brush                   # Scoop, on Windows
 cargo install --locked brush-shell    # build from crates.io
 cargo binstall brush-shell            # prebuilt, via cargo-binstall
 ```
 
-Packagers have also brought brush to [Homebrew](https://formulae.brew.sh/formula/brush), [Arch Linux](https://archlinux.org/packages/extra/x86_64/brush/), [Fedora via Terra](https://terrapkg.com/), [MSYS2](https://packages.msys2.org/base/mingw-w64-brush), [Nix](https://search.nixos.org/packages?channel=unstable&query=brush), and [more](https://repology.org/project/brush/versions). See [all install options](https://brush.sh/getting-started/install/) for details.
+Packagers have also brought brush to [Homebrew](https://formulae.brew.sh/formula/brush), [Arch Linux](https://archlinux.org/packages/extra/x86_64/brush/), [Fedora via Terra](https://terrapkg.com/), [MSYS2](https://packages.msys2.org/base/mingw-w64-brush), [Scoop](https://github.com/ScoopInstaller/Main/blob/master/bucket/brush.json), [Nix](https://search.nixos.org/packages?channel=unstable&query=brush), and [more](https://repology.org/project/brush/versions). See [all install options](https://brush.sh/getting-started/install/) for details.
 
 Then run `brush`. It reads the same startup files Bash does, so it picks up your Bash setup as it is. To give brush a look of its own, add a `~/.brushrc`.
 
