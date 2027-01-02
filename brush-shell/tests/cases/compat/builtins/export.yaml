@@ -435,7 +435,6 @@ cases:
       echo "still running: $?"
 
   - name: "export -f of a missing function"
-    known_failure: true # TODO(export): fails with status 2, without attribution, where bash fails with 1
     stdin: |
       strip() { sed -E 's/\x1b\[[0-9;]*m//g; s/^[^ ]*: line [0-9]+: //; s/^error: //'; }
       export -f nofunc 2>&1 | strip
@@ -486,15 +485,33 @@ cases:
       echo "B=$B"
 
   - name: "export -f with no names lists the exported functions"
-    known_failure: true # TODO(export): lists the exported variables
     stdin: |
       f() { echo F; }
       export -f f
       export -f | grep -c 'declare -fx f'
       export -f | grep -c 'declare -x '
 
+  - name: "export -f lists exported functions with their definitions, sorted"
+    stdin: |
+      g() { echo G; }
+      f() { echo F; }
+      hidden() { echo H; }
+      export -f g f
+      export v=1
+      export -f
+      export -pf
+      export -nf g
+      export -f
+
+  - name: "export -f goes on after a missing function"
+    ignore_stderr: true
+    stdin: |
+      f() { echo F; }
+      export -f nosuch f
+      echo "$?"
+      export -f
+
   - name: "export -nf of a name that isn't a function fails with status 1"
-    known_failure: true # TODO(export): fails with status 2
     ignore_stderr: true
     stdin: |
       export -nf nosuchfunction; echo "rc=$?"

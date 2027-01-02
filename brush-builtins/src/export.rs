@@ -2,7 +2,7 @@ use itertools::Itertools;
 use std::io::Write;
 
 use brush_core::{
-    ExecutionExitCode, ExecutionResult, builtins,
+    ExecutionResult, builtins,
     env::{self, AssignmentOptions, EnvironmentScope},
     parser::ast,
     variables,
@@ -46,9 +46,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExportCommand {
         mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         if self.declarations.is_empty() {
-            // With `-f`, `-a` selects functions that are indexed arrays: none.
-            if !(self.make_indexed_array && self.names_are_functions) {
+            if !self.names_are_functions {
                 display_all_exported_vars(&context, self.make_indexed_array)?;
+            } else if !self.make_indexed_array {
+                // (With `-a`, it selects functions that are indexed arrays: none.)
+                display_all_exported_functions(&context)?;
             }
             return Ok(ExecutionResult::success());
         }
@@ -84,8 +86,12 @@ impl ExportCommand {
                             func.export();
                         }
                     } else {
-                        writeln!(context.stderr(), "{s}: not a function")?;
-                        return Ok(ExecutionExitCode::InvalidUsage.into());
+                        writeln!(
+                            context.stderr(),
+                            "{}: {s}: not a function",
+                            context.command_name
+                        )?;
+                        return Ok(ExecutionResult::general_error());
                     }
                 }
                 // A word that expanded into an assignment (`export ${v}=x`): the
@@ -252,6 +258,20 @@ fn display_all_exported_vars(
             "declare -{flags} {name}{separator}{}",
             value.format(variables::FormatStyle::DeclarePrint, context.shell)?
         )?;
+    }
+
+    Ok(())
+}
+
+fn display_all_exported_functions(
+    context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+) -> Result<(), brush_core::Error> {
+    let functions = context.shell.funcs().iter();
+    for (name, function) in functions.sorted_by_key(|(name, _)| *name) {
+        if function.is_exported() {
+            writeln!(context.stdout(), "{}", function.definition())?;
+            writeln!(context.stdout(), "declare -fx {name}")?;
+        }
     }
 
     Ok(())
