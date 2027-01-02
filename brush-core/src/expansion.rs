@@ -343,7 +343,7 @@ impl Expansion {
 
     fn len_in(&self, chars: bool) -> usize {
         if chars {
-            self.fields.iter().fold(0, |acc, field| acc + field.len())
+            self.fields.iter().map(WordField::char_len).sum()
         } else {
             self.fields.len()
         }
@@ -450,8 +450,9 @@ impl WordField {
         Self(vec![])
     }
 
-    pub fn len(&self) -> usize {
-        self.0.iter().fold(0, |acc, piece| acc + piece.len())
+    /// Returns the number of characters (not bytes) in this field.
+    pub fn char_len(&self) -> usize {
+        self.0.iter().fold(0, |acc, piece| acc + piece.char_len())
     }
 }
 
@@ -544,8 +545,9 @@ impl ExpansionPiece {
         }
     }
 
-    const fn len(&self) -> usize {
-        self.as_str().len()
+    /// Returns the number of characters (not bytes) in this piece.
+    fn char_len(&self) -> usize {
+        self.as_str().chars().count()
     }
 
     fn make_unsplittable(self) -> Self {
