@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::PathBuf;
 
 use brush_core::builtins;
 
@@ -25,13 +25,17 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DotCommand {
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         // TODO(dot): Handle trap inheritance.
+        let Some(script_path) = context.shell.resolve_script_to_source(&self.script_path) else {
+            return Err(brush_core::ErrorKind::FailedSourcingFile(
+                PathBuf::from(&self.script_path),
+                std::io::Error::from(std::io::ErrorKind::NotFound),
+            )
+            .into());
+        };
+
         context
             .shell
-            .source_script(
-                Path::new(&self.script_path),
-                self.script_args.iter(),
-                &context.params,
-            )
+            .source_script(script_path, self.script_args.iter(), &context.params)
             .await
     }
 }
