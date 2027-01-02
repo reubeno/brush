@@ -10,6 +10,7 @@ e2e_run_pytest() {
     shift
     mkdir -p /results/junit
     # For lib/e2e_skip.py, and for the suites that must consult the list before collection.
+    local E2E_SKIP_LIST
     E2E_SKIP_LIST=$(cat /e2e/skip-list.txt 2>/dev/null)
     export E2E_SKIP_LIST
     # Appended: an adapter may already have logged an earlier phase of its run (nvm).

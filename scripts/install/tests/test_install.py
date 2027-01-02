@@ -8,11 +8,14 @@ Usage: python3 -m pytest scripts/install/tests
 (Set GH_TOKEN, e.g. to `$(gh auth token)`, to also verify a real build attestation.)
 """
 
+import hashlib
+import io
 import os
 import platform
 import re
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -24,6 +27,42 @@ VERSION = "0.3.0"
 
 # Shim name -> (tool it replaces, bash body). $REAL_CURL and $REAL_TAR name the real tools.
 SHIMS = {
+    # Completely local release and canary fixtures (no network calls).
+    "local-release": (
+        "curl",
+        """
+        output=""
+        url=""
+        while [[ $# -gt 0 ]]; do
+            if [[ $1 == -o ]]; then
+                output="$2"
+                shift 2
+            else
+                url="$1"
+                shift
+            fi
+        done
+        case "$url" in
+            */releases/latest)
+                printf 'https://github.com/reubeno/brush/releases/tag/brush-shell-v0.3.0'
+                ;;
+            */brush-*.tar.gz) cp "$BRUSH_TEST_ARCHIVE" "$output" ;;
+            */brush-*.sha256)
+                name="${url##*/}"
+                printf '%s  %s.tar.gz\\n' "$BRUSH_TEST_SHA256" "${name%.sha256}" >"$output"
+                ;;
+            https://ghcr.io/token?*) printf '{"token":"local-test-token"}' ;;
+            https://ghcr.io/v2/reubeno/brush-canary/manifests/*)
+                printf '{"layers":[{"digest":"sha256:%s"}],"annotations":{"org.opencontainers.image.revision":"%s","org.opencontainers.image.created":"2026-01-01T00:00:00Z"}}' \
+                    "$BRUSH_TEST_SHA256" "$BRUSH_TEST_COMMIT"
+                ;;
+            https://ghcr.io/v2/reubeno/brush-canary/blobs/sha256:*)
+                cp "$BRUSH_TEST_ARCHIVE" "$output"
+                ;;
+            *) exit 1 ;;
+        esac
+        """,
+    ),
     "bad-checksum": (
         "curl",
         """
@@ -368,6 +407,60 @@ def test_unwritable_dir(install, tmp_path):
     assert_failed(install("--version", VERSION, "--dir", dest), f"cannot write to {dest}")
 
 
+@pytest.fixture
+def local_release(tmp_path):
+    archive = tmp_path / "release.tar.gz"
+    binary = b"#!/bin/sh\nprintf 'brush 0.0.0-test\\n'\n"
+    info = tarfile.TarInfo("brush")
+    info.mode = 0o755
+    info.size = len(binary)
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.addfile(info, io.BytesIO(binary))
+    return {
+        "BRUSH_TEST_ARCHIVE": archive,
+        "BRUSH_TEST_SHA256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "BRUSH_TEST_COMMIT": "a" * 40,
+    }
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_install_refuses_directory_at_binary_path(install, tmp_path, local_release, symlink):
+    """An existing directory (or symlink to a directory) must not absorb the staged binary."""
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    binary_path = dest / "brush"
+    directory = tmp_path / "existing" if symlink else binary_path
+    directory.mkdir()
+    if symlink:
+        binary_path.symlink_to(directory, target_is_directory=True)
+    (directory / "sentinel").write_text("keep")
+
+    result = install(
+        "--version", VERSION, "--dir", dest,
+        shims=["local-release", "gh-unauthenticated"],
+        **local_release,
+    )
+    assert_failed(result, "cannot replace directory")
+    assert list(directory.iterdir()) == [directory / "sentinel"]
+    assert (directory / "sentinel").read_text() == "keep"
+    assert list(dest.iterdir()) == [binary_path]
+
+
+def test_install_replaces_regular_file_from_local_release(install, tmp_path, local_release):
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    binary_path = dest / "brush"
+    binary_path.write_text("old binary")
+    result = install(
+        "--version", VERSION, "--dir", dest,
+        shims=["local-release", "gh-unauthenticated"],
+        **local_release,
+    )
+    assert_succeeded(result)
+    assert brush_version(binary_path).strip() == "brush 0.0.0-test"
+    assert list(dest.iterdir()) == [binary_path]
+
+
 def test_broken_binary_keeps_existing_one(install, tmp_path):
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -376,3 +469,83 @@ def test_broken_binary_keeps_existing_one(install, tmp_path):
     assert_failed(result, "build failed to run on this system")
     assert os.listdir(dest) == ["brush"]
     assert (dest / "brush").read_text() == "old"
+
+
+@pytest.mark.parametrize(
+    "args, source_ref",
+    [
+        ([], "refs/tags/brush-shell-v0.3.0"),
+        (["--version", "0.3.0"], "refs/tags/brush-shell-v0.3.0"),
+        (["--canary"], "refs/heads/main"),
+        (["--commit", "a" * 40], "refs/heads/main"),
+    ],
+    ids=["latest-release", "pinned-release", "latest-canary", "pinned-canary"],
+)
+def test_local_install_routes_and_attestation(install, tmp_path, local_release, args, source_ref):
+    """Release and canary paths must share the archive and correct attestation reference."""
+    dest = tmp_path / "bin"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    args_file = tmp_path / "attestation-args"
+    result = install(
+        *args, "--dir", dest, "--require-attestation",
+        shims=["local-release", "gh-records-args"],
+        GH_ARGS_FILE=args_file, TMPDIR=scratch,
+        **local_release,
+    )
+    assert_succeeded(result)
+    assert brush_version(dest / "brush").strip() == "brush 0.0.0-test"
+    gh_args = args_file.read_text()
+    assert f"--source-ref {source_ref}" in gh_args
+    assert "--deny-self-hosted-runners" in gh_args
+    if "--commit" in args:
+        assert f"--source-digest {args[1]}" in gh_args
+    else:
+        assert "--source-digest" not in gh_args
+    if source_ref == "refs/heads/main":
+        assert f"canary build of commit {local_release['BRUSH_TEST_COMMIT']}" in result.stdout
+    assert list(scratch.iterdir()) == []
+    assert list(dest.iterdir()) == [dest / "brush"]
+
+
+@pytest.mark.parametrize(
+    "extra_shim, message",
+    [
+        ("bad-attestation", "attestation verification failed"),
+        ("broken-binary", "build failed to run"),
+    ],
+)
+def test_local_install_failure_cleans_up(install, tmp_path, local_release, extra_shim, message):
+    """A helper failure must reach main and run its cleanup trap, preserving the old binary."""
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    old = dest / "brush"
+    old.write_text("old binary")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    shims = ["local-release", "gh-unauthenticated", extra_shim]
+    result = install(
+        "--version", VERSION, "--dir", dest,
+        shims=shims, TMPDIR=scratch, **local_release,
+    )
+    assert_failed(result, message)
+    assert old.read_text() == "old binary"
+    assert list(dest.iterdir()) == [old]
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("args", [["--version", VERSION], ["--canary"]], ids=["release", "canary"])
+def test_local_install_checksum_failure_cleans_up(install, tmp_path, local_release, args):
+    """Downloading a mismatched archive must not install anything or leave temporary files."""
+    dest = tmp_path / "bin"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    result = install(
+        *args, "--dir", dest,
+        shims=["local-release", "gh-unauthenticated"],
+        TMPDIR=scratch,
+        **(local_release | {"BRUSH_TEST_SHA256": "0" * 64}),
+    )
+    assert_failed(result, "checksum mismatch")
+    assert not dest.exists()
+    assert list(scratch.iterdir()) == []

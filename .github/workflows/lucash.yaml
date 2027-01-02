@@ -1,0 +1,32 @@
+name: "Lucash shell audit"
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch: null
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lucash:
+    name: "lucash"
+    permissions:
+      contents: read
+      attestations: read # needed for the checker release provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The existing ShellCheck workflow remains separate.
+      - name: "Audit tracked shell scripts"
+        uses: lucash-org/lucash-audit-action@7f3983497ef915a02f98b206fb495f7a6e08608c # v1.1.0

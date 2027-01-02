@@ -27,6 +27,21 @@ RELEASE_WORKFLOW="${REPO}/.github/workflows/cd.yaml"
 # Where the release workflow publishes canary builds, on ghcr.io.
 CANARY_PACKAGE="reubeno/brush-canary"
 
+# State shared between main, its helpers, and the EXIT trap. Other helpers
+# use subshell bodies for POSIX-compatible temporary variable scope.
+version=""
+canary=""
+commit=""
+install_dir=""
+require_attestation=""
+target=""
+tag=""
+source_ref=""
+archive=""
+tmp_dir=""
+staged_binary=""
+installed_version=""
+
 usage() {
     cat <<'EOF'
 Installs brush from its official GitHub releases, or from canary builds of its main branch.
@@ -62,9 +77,7 @@ fetch() {
 }
 
 download() {
-    url="$1"
-    destination="$2"
-    fetch -o "${destination}" "${url}" || die "failed to download ${url}"
+    fetch -o "$2" "$1" || die "failed to download $1"
 }
 
 # macOS ships shasum rather than sha256sum.
@@ -84,12 +97,6 @@ cleanup() {
 }
 
 parse_args() {
-    version=""
-    canary=""
-    commit=""
-    install_dir=""
-    require_attestation=""
-
     while [ $# -gt 0 ]; do
         case "$1" in
             --version)
@@ -146,10 +153,10 @@ parse_args() {
     fi
 }
 
-# Sets `target` to the name of the release build for this machine.
-detect_target() {
-    os="$(uname -s)"
-    arch="$(uname -m)"
+# Prints the name of the release build for this machine.
+detect_target() (
+    os="$(uname -s)" || exit $?
+    arch="$(uname -m)" || exit $?
 
     case "${arch}" in
         x86_64 | amd64)
@@ -165,32 +172,32 @@ detect_target() {
 
     case "${os}" in
         Darwin)
-            target="${arch}-apple-darwin"
+            detected_target="${arch}-apple-darwin"
             ;;
         Linux)
             # Prefer the glibc build, which needs glibc 2.34 or newer. Whenever that
             # can't be confirmed (no getconf, a non-glibc libc, a sort without -V),
             # fall back to the static musl build, which runs on any Linux.
-            glibc_version="$(getconf GNU_LIBC_VERSION 2>/dev/null | cut -d' ' -f2)"
+            glibc_version="$(getconf GNU_LIBC_VERSION 2>/dev/null | cut -d' ' -f2)" || exit $?
             # `sort -C` succeeds if its input is already in order; with -V that's a
             # version comparison, so this asks whether 2.34 <= glibc_version.
             if printf '2.34\n%s\n' "${glibc_version}" | sort -CV 2>/dev/null; then
-                target="${arch}-unknown-linux-gnu"
+                detected_target="${arch}-unknown-linux-gnu"
             else
-                target="${arch}-unknown-linux-musl"
+                detected_target="${arch}-unknown-linux-musl"
             fi
             ;;
         *)
             die "unsupported OS: ${os}"
             ;;
     esac
-}
+    printf '%s\n' "${detected_target}"
+)
 
-# Sets `tag` to the git tag of the release to install, and `source_ref` to its full ref.
-resolve_release_tag() {
+# Prints the git tag of the release to install.
+resolve_release_tag() (
     if [ -n "${version}" ]; then
-        tag="brush-shell-v${version#v}"
-        source_ref="refs/tags/${tag}"
+        printf 'brush-shell-v%s\n' "${version#v}"
         return
     fi
 
@@ -198,18 +205,17 @@ resolve_release_tag() {
     # check below refers to the same release.
     latest_url="$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" ||
         die "could not determine latest release"
-    tag="${latest_url##*/}"
-    case "${tag}" in
+    resolved_tag="${latest_url##*/}"
+    case "${resolved_tag}" in
         brush-shell-v*) ;;
         *) die "could not determine latest release" ;;
     esac
-    source_ref="refs/tags/${tag}"
-}
+    printf '%s\n' "${resolved_tag}"
+)
 
 # Downloads the release archive into `tmp_dir` and checks it against its
 # published SHA-256 checksum.
-download_archive() {
-    archive="brush-${target}.tar.gz"
+download_archive() (
     release_url="https://github.com/${REPO}/releases/download/${tag}"
 
     say "downloading ${release_url}/${archive}"
@@ -218,7 +224,7 @@ download_archive() {
 
     (cd "${tmp_dir}" && sha256sum -c "${archive}.sha256" >/dev/null) || die "checksum mismatch for ${archive}"
     say "verified SHA-256 checksum"
-}
+)
 
 # Prints the value of the annotation named $1 in the (whitespace-free) `manifest`, if it
 # matches the sed pattern $2. Values go straight to the terminal, so the patterns should
@@ -229,11 +235,9 @@ manifest_annotation() {
 
 # Downloads the newest canary build (or the one for `commit`) into `tmp_dir`, and checks it
 # against its digest in the registry, which is the SHA-256 of its content.
-download_canary_archive() {
-    archive="brush-${target}.tar.gz"
+download_canary_archive() (
     image_tag="${target}${commit:+-${commit}}"
     registry="https://ghcr.io/v2/${CANARY_PACKAGE}"
-    source_ref="refs/heads/main"
 
     # Even public packages need a token to download, but an anonymous one does. ghcr.io refuses
     # one for a package that doesn't exist or isn't public.
@@ -265,13 +269,13 @@ download_canary_archive() {
     echo "${digest}  ${archive}" >"${tmp_dir}/${archive}.sha256"
     (cd "${tmp_dir}" && sha256sum -c "${archive}.sha256" >/dev/null) || die "checksum mismatch for ${archive}"
     say "verified SHA-256 checksum"
-}
+)
 
 # Verifies the archive's build provenance attestation, when that's possible here.
 # The attestation must come from the official release workflow, running on
 # GitHub-hosted runners, for this release's tag (or, for canary builds, main,
 # and with --commit, that exact commit).
-verify_attestation() {
+verify_attestation() (
     skip_reason=""
 
     if ! command -v gh >/dev/null; then
@@ -305,7 +309,7 @@ verify_attestation() {
     else
         say "note: ${skip_reason}, so the build attestation wasn't checked; an authenticated gh (2.68+) would also verify this build came from the official release workflow"
     fi
-}
+)
 
 # Extracts the binary and moves it into place.
 install_binary() {
@@ -325,12 +329,14 @@ install_binary() {
     installed_version="$("${staged_binary}" --version)" ||
         die "the ${target} build failed to run on this system; see https://brush.sh/getting-started/install/ for other ways to install"
 
+    # mv treats a directory (including a symlink to one) as a destination directory,
+    # rather than replacing the requested executable path.
+    [ ! -d "${install_dir}/brush" ] || die "cannot replace directory ${install_dir}/brush"
     mv -f "${staged_binary}" "${install_dir}/brush" || die "cannot write to ${install_dir}"
-    say "installed ${installed_version} to ${install_dir}/brush"
 }
 
 # Lets the user know if running `brush` won't run what was just installed.
-check_path() {
+check_path() (
     # Nothing above has run `brush` by name, so this is a fresh PATH search.
     found="$(command -v brush)" || true
 
@@ -340,13 +346,17 @@ check_path() {
     elif [ ! "${found}" -ef "${install_dir}/brush" ]; then
         say "note: running 'brush' will run ${found}, not ${install_dir}/brush"
     fi
-}
+)
 
 main() {
     parse_args "$@"
-    detect_target
+    target="$(detect_target)"
+    archive="brush-${target}.tar.gz"
     if [ -z "${canary}" ]; then
-        resolve_release_tag
+        tag="$(resolve_release_tag)"
+        source_ref="refs/tags/${tag}"
+    else
+        source_ref="refs/heads/main"
     fi
 
     staged_binary=""
@@ -366,6 +376,7 @@ main() {
     fi
     verify_attestation
     install_binary
+    say "installed ${installed_version} to ${install_dir}/brush"
     check_path
 }
 
