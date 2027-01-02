@@ -1,0 +1,263 @@
+name: "shopt autocd"
+incompatible_configs: ["sh"]
+cases:
+  - name: "shopt -s autocd in an interactive shell"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    # Bash echoes prompts on a non-tty `-i` shell; only the resulting files are compared.
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      test-dir
+      echo "1. status=$? dir=${PWD##*/}" >>"$start/result.txt"
+
+      cd "$start"
+      ./test-dir
+      echo "2. status=$? dir=${PWD##*/}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with an absolute path"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      "$start/test-dir"
+      echo "status=$? dir=${PWD##*/}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with .."
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir -p outer/inner
+      cd outer/inner
+
+      shopt -s autocd
+      ..
+      echo "status=$? dir=${PWD##*/}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with a name containing spaces"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir "dir with space"
+
+      shopt -s autocd
+      "dir with space"
+      echo "status=$? dir=${PWD##*/}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with a function named like a directory"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir myfunc
+      myfunc() { return 5; }
+
+      shopt -s autocd
+      myfunc
+      status=$?
+      [[ $PWD == "$start" ]] && echo "status=$status unchanged" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with a builtin named like a directory"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir false
+
+      shopt -s autocd
+      false
+      status=$?
+      [[ $PWD == "$start" ]] && echo "status=$status unchanged" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with an external command named like a directory"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    test_files:
+      - path: "bin/mytool"
+        executable: true
+        contents: |
+          #!/bin/sh
+          exit 7
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir mytool
+      PATH="$start/bin:$PATH"
+
+      shopt -s autocd
+      mytool
+      status=$?
+      [[ $PWD == "$start" ]] && echo "status=$status unchanged" >>"$start/result.txt"
+
+  - name: "shopt -s autocd displays the cd command"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir "dir with space"
+
+      shopt -s autocd
+      { test-dir; } 2>"$start/shown-1.txt"
+      cd "$start"
+      { "dir with space"; } 2>"$start/shown-2.txt"
+
+  - name: "shopt -s autocd with command"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      { command test-dir; } 2>"$start/shown.txt"
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with command and a cd function"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+      cd() { echo "cd function: $*" >>"$start/result.txt"; }
+
+      shopt -s autocd
+      command test-dir
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd passes extra arguments to cd"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      cd() { printf '<%s>' "$@" >>"$start/result.txt"; }
+      test-dir "extra arg" ""
+
+  - name: "shopt -s autocd with a directory named -"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir ./- other
+      cd other
+      cd "$start"
+
+      shopt -s autocd
+      -
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+      cd "$start"
+      ./-
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with a name starting with a dash"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir ./-P
+
+      shopt -s autocd
+      -P
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd with a cd function"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+      cd() { echo "cd function: $*" >>"$start/result.txt"; }
+
+      shopt -s autocd
+      test-dir
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd in a subshell"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      (test-dir; echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt")
+
+  - name: "shopt -s autocd in a command substitution"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      result=$(test-dir; echo "status=$? dir=${PWD#"$start"}")
+      echo "$result" >>"$start/result.txt"
+
+  - name: "shopt -s autocd in a pipeline"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    ignore_stdout: true
+    args: ["-i"]
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      true | test-dir
+      echo "status=$? dir=${PWD#"$start"}" >>"$start/result.txt"
+
+  - name: "shopt -s autocd in a non-interactive shell"
+    min_oracle_version: "4.0" # Added autocd in 4.0
+    ignore_stderr: true
+    stdin: |
+      start="$PWD"
+      mkdir test-dir
+
+      shopt -s autocd
+      test-dir
+      status=$?
+      [[ $PWD == "$start" ]] && echo "1. status=$status unchanged"
+
+      ./test-dir
+      status=$?
+      [[ $PWD == "$start" ]] && echo "2. status=$status unchanged"

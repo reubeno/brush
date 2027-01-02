@@ -7,6 +7,7 @@ use std::{
 };
 
 use brush_parser::ast;
+use itertools::Itertools as _;
 
 use crate::{
     ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionParameters, ExecutionResult,
@@ -463,6 +464,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             _ => self.shell.resolve_external_command(&self.command_name),
         };
 
+        if self.is_autocd_request(path.as_deref()) {
+            return self.execute_via_autocd().await;
+        }
+
         if let Some(path) = path {
             self.execute_via_external(&path)
         } else {
@@ -479,6 +484,51 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     /// command, suitable for recording into `$_`.
     fn take_last_arg(args: &[CommandArg]) -> Option<String> {
         args.last().map(ToString::to_string)
+    }
+
+    /// Returns whether the command, for which `path` was found, names a directory to
+    /// change to because `autocd` is on.
+    fn is_autocd_request(&self, path: Option<&Path>) -> bool {
+        // A simple command in a pipeline changes its own shell's directory, but nothing
+        // does in an explicit subshell.
+        let in_subshell = match &self.shell {
+            ShellForCommand::ParentShell(shell) => shell.is_subshell(),
+            ShellForCommand::OwnedShell { parent, .. } => parent.is_subshell(),
+        };
+        let options = self.shell.options();
+
+        options.interactive
+            && options.auto_cd
+            && !in_subshell
+            // With the builtin disabled, a directory named `cd` would lead back here.
+            && self.command_name != "cd"
+            && path.is_none_or(|path| self.shell.absolute_path(path).is_dir())
+            && self.shell.absolute_path(&self.command_name).is_dir()
+    }
+
+    /// Runs `cd --` with the command's words, after displaying it.
+    fn execute_via_autocd(
+        mut self,
+    ) -> futures::future::BoxFuture<'a, Result<ExecutionSpawnResult, error::Error>> {
+        use std::io::Write as _;
+
+        "cd".clone_into(&mut self.command_name);
+        self.args.splice(0..0, ["cd".into(), "--".into()]);
+
+        // A `cd` function is used even if the directory was given to `command`.
+        self.use_functions = true;
+
+        // Failing to display the command shouldn't keep it from running.
+        let _ = writeln!(
+            self.params.stderr(&self.shell),
+            "{}",
+            self.args
+                .iter()
+                .map(CommandArg::quote_for_tracing)
+                .join(" ")
+        );
+
+        Box::pin(self.execute())
     }
 
     async fn execute_via_builtin(
