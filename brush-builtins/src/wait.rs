@@ -31,7 +31,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
         if self.wait_for_terminate {
             return error::unimp("wait -f");
@@ -43,6 +43,46 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             return error::unimp("wait -p");
         }
 
+        if context.shell.is_subshell() {
+            let result = self.wait_for_jobs(&mut context).await?;
+            return self.finish_wait(&mut context, result);
+        }
+        let Some(pending) = context.shell.traps().watch_wait_traps()? else {
+            let result = self.wait_for_jobs(&mut context).await?;
+            return self.finish_wait(&mut context, result);
+        };
+        let signal = async {
+            loop {
+                if let Some(signal) = pending() {
+                    break signal;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let interrupted = tokio::select! {
+            biased;
+            signal = signal => signal,
+            result = self.wait_for_jobs(&mut context) => match pending() {
+                Some(signal) => signal,
+                None => return self.finish_wait(&mut context, result?),
+            },
+        };
+
+        self.set_wait_interrupted(context.shell.jobs_mut(), true);
+        // Release the job-table borrow before running the trap. A later wait
+        // can still collect the background job's result.
+        context
+            .shell
+            .finish_interrupted_wait(interrupted, &context.params)
+            .await
+    }
+}
+
+impl WaitCommand {
+    async fn wait_for_jobs<SE: brush_core::ShellExtensions>(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, SE>,
+    ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
 
         if !self.ids.is_empty() {
@@ -70,15 +110,40 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             }
         } else {
             // Wait for all jobs.
-            let jobs = context.shell.jobs_mut().wait_all().await?;
+            context.shell.jobs_mut().wait_for_all().await?;
+        }
 
+        Ok(result)
+    }
+
+    fn set_wait_interrupted(&self, jobs: &mut brush_core::jobs::JobManager, interrupted: bool) {
+        if self.ids.is_empty() {
+            for job in &mut jobs.jobs {
+                job.set_wait_interrupted(interrupted);
+            }
+        } else {
+            for id in &self.ids {
+                if let Some(job) = jobs.resolve_job_spec(id) {
+                    job.set_wait_interrupted(interrupted);
+                }
+            }
+        }
+    }
+
+    fn finish_wait(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+        result: ExecutionResult,
+    ) -> Result<ExecutionResult, error::Error> {
+        self.set_wait_interrupted(context.shell.jobs_mut(), false);
+        if self.ids.is_empty() {
+            let jobs = context.shell.jobs_mut().take_completed_jobs();
             if context.shell.options().enable_job_control {
                 for job in jobs {
                     writeln!(context.stdout(), "{job}")?;
                 }
             }
         }
-
         Ok(result)
     }
 }

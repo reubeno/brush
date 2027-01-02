@@ -78,7 +78,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         rc_behavior: &RcLoadBehavior,
     ) -> Result<(), error::Error> {
         let mut params = self.default_exec_params();
-        params.process_group_policy = interp::ProcessGroupPolicy::SameProcessGroup;
+        params.set_process_group_policy(interp::ProcessGroupPolicy::SameProcessGroup);
 
         if self.options.login_shell {
             // --noprofile means skip this.

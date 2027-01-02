@@ -8,7 +8,7 @@ use crate::{
     ExecutionResult, ShellFd,
     openfiles::OpenFiles,
     processes::{ChildProcess, LaunchRequest, ProcessGroup},
-    sys::commands::{self, CommandExt, CommandFdInjectionExt, CommandFgControlExt},
+    sys::commands::{self, CommandExt, CommandFdInjectionExt, CommandFgControlExt, ExitStatusExt},
 };
 
 pub(crate) type ProcessId = i32;
@@ -45,10 +45,13 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         ProcessGroup::New { .. } | ProcessGroup::NewSession => pid,
     };
 
-    let exited = child
-        .wait_with_output()
-        .map(|output| output.map(ExecutionResult::from));
-    Ok(ChildProcess::from_future(exited).native_child(pid, pgid))
+    let exited = child.wait_with_output().map(|output| {
+        output.map(|output| {
+            let signal = output.status.signal();
+            (ExecutionResult::from(output), signal)
+        })
+    });
+    Ok(ChildProcess::from_exit(exited).native_child(pid, pgid))
 }
 
 /// Replaces the current process with a new one. Returns only if that fails, with

@@ -104,7 +104,6 @@ cases:
 
   # The group is read from /proc: the test environments don't all have `ps`.
   - name: "set -m gives a job a process group of its own"
-    known_failure: true # TODO(jobs): job control turned on mid-run doesn't change the process groups of what runs
     incompatible_platforms: ["macos"]
     stdin: |
       set -m; sh -c 'read -r _ _ _ _ pgid _ < /proc/$$/stat; [ "$pgid" -eq $$ ] && echo own-group'

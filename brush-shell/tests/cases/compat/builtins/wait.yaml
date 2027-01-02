@@ -167,10 +167,27 @@ cases:
   # The child ends as soon as it has signaled, so its CHLD trap may run with the USR1 trap:
   # the signal that interrupted the wait still gives the status.
   - name: "wait interrupted by a trapped signal as a child ends returns the signal's status"
-    known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
     stdin: |
       trap ':' USR1
       trap ':' CHLD
       { sleep 0.2; kill -USR1 $$; } &
       wait
       echo "wait: $?"
+
+  - name: "an interrupted wait leaves the result of a child that exits during the trap"
+    stdin: |
+      trap 'printf "trap=%s stages=%s\n" "$?" "${PIPESTATUS[*]}"; : > release' USR1
+      sh -c 'sleep .15; kill -USR1 "$PPID"; while [ ! -e release ]; do sleep .02; done; exit 7' &
+      wait %1
+      printf 'interrupted=%s\n' "$?"
+      wait %1
+      printf 'completed=%s\n' "$?"
+
+  - name: "a trapped TSTP interrupts wait"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' TSTP
+      sh -c 'sleep .15; kill -TSTP "$PPID"; sleep .2; exit 7' &
+      wait %1
+      printf 'interrupted=%s\n' "$?"
+      wait %1
+      printf 'completed=%s\n' "$?"

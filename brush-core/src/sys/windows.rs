@@ -13,6 +13,7 @@ pub use crate::sys::stubs::resource;
 pub mod signal {
     pub(crate) use crate::sys::stubs::signal::*;
     pub use tokio::signal::ctrl_c as await_ctrl_c;
+    pub(crate) use tokio::signal::ctrl_c as await_child_interrupt;
 }
 
 pub use crate::sys::stubs::terminal;

@@ -104,6 +104,12 @@ pub async fn await_ctrl_c() -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) use await_ctrl_c as await_child_interrupt;
+
+pub(crate) const fn can_observe_wait_trap(_trap: traps::TrapSignal) -> bool {
+    false
+}
+
 pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
     Ok(())
 }
@@ -116,4 +122,21 @@ pub(crate) fn poll_for_stopped_children(
 
 pub(crate) fn poll_for_stopped_child(_pid: sys::process::ProcessId) -> Result<bool, error::Error> {
     Ok(false)
+}
+
+pub(crate) struct ScopedSignal;
+
+impl ScopedSignal {
+    #[allow(clippy::unnecessary_wraps, reason = "shares the Unix interface")]
+    pub(crate) const fn watch_with_disposition(
+        _signal: traps::TrapSignal,
+        _ignore: bool,
+    ) -> std::io::Result<Option<Self>> {
+        Ok(None)
+    }
+
+    #[allow(clippy::unused_self, reason = "shares the Unix interface")]
+    pub(crate) const fn take(&self) -> Option<traps::TrapSignal> {
+        None
+    }
 }

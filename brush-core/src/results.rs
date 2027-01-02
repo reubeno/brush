@@ -266,25 +266,26 @@ impl From<ExecutionResult> for ExecutionSpawnResult {
 impl ExecutionSpawnResult {
     /// Waits for the command to complete.
     pub async fn wait(self) -> Result<ExecutionWaitResult, error::Error> {
-        let result = match self {
-            Self::StartedProcess(mut child) => {
-                // Wait for the process to exit or for a relevant signal, whichever happens
-                // first.
-                match child.wait().await? {
-                    processes::ProcessWaitResult::Completed(result) => {
-                        ExecutionWaitResult::Completed(result)
-                    }
-                    processes::ProcessWaitResult::Stopped => ExecutionWaitResult::Stopped(child),
-                }
-            }
-            Self::Completed(result) => ExecutionWaitResult::Completed(result),
-            Self::StartedTask(join_handle) => {
-                let result = join_handle.await?;
-                ExecutionWaitResult::Completed(result?)
-            }
-        };
+        self.wait_with_signal().await.map(|(result, _)| result)
+    }
 
-        Ok(result)
+    pub(crate) async fn wait_with_signal(
+        self,
+    ) -> Result<(ExecutionWaitResult, Option<i32>), error::Error> {
+        match self {
+            Self::StartedProcess(mut child) => match child.wait_with_signal().await? {
+                (processes::ProcessWaitResult::Completed(result), signal) => {
+                    Ok((ExecutionWaitResult::Completed(result), signal))
+                }
+                (processes::ProcessWaitResult::Stopped, _) => {
+                    Ok((ExecutionWaitResult::Stopped(child), None))
+                }
+            },
+            Self::Completed(result) => Ok((ExecutionWaitResult::Completed(result), None)),
+            Self::StartedTask(join_handle) => {
+                Ok((ExecutionWaitResult::Completed(join_handle.await??), None))
+            }
+        }
     }
 
     pub(crate) async fn poll(self) -> Result<ExecutionWaitResult, error::Error> {
