@@ -39,7 +39,6 @@ cases:
       kill -s HUP -- $$
 
   - name: "kill -SIG -- pid"
-    known_failure: true # TODO(kill): `--` after -SIG is taken for a pid
     stdin: |
       kill -9 -- $$
 
@@ -156,7 +155,6 @@ cases:
       rm pidfile
 
   - name: "kill takes -- before a process group, and -s 0"
-    known_failure: true # TODO(signals): kill's default signal and option parsing
     ignore_stderr: true
     stdin: |
       kill -0 -- $$; echo "a=$?"
@@ -168,7 +166,6 @@ cases:
       kill -s TERM -- -$dead; echo "e=$?"
 
   - name: "kill takes -N after a signal as a process group"
-    known_failure: true # TODO(kill): -N after a signal is taken for an invalid signal
     ignore_stderr: true
     stdin: |
       # Signal 0 checks this shell's own group without signaling it.
@@ -203,15 +200,24 @@ cases:
       kill -HUP $dead 2>&1 | grep -c 'invalid signal'; echo "c=${PIPESTATUS[0]}"
 
   - name: "kill takes options after a -SIG shorthand"
-    known_failure: true # TODO(kill): a word after -SIG is taken for an operand
     ignore_stderr: true
     stdin: |
       # Each sends signal 0 to this shell, which only checks that it exists.
       kill -0 -n 0 $$; echo "a=$?"
       kill -TERM -s 0 $$; echo "b=$?"
+      kill -TERM -n0 $$; echo "c=$?"
+      # The attached signal replaces SIGTERM; this shell is already running.
+      kill -TERM -sCONT $$; echo "d=$?"
+
+  - name: "kill -l and -L still list after a -SIG shorthand"
+    stdin: |
+      # Signal 0 only checks, so nothing is sent if these are taken for targets.
+      kill -0 -l 15; echo "a=$?"
+      kill -0 -L 9; echo "b=$?"
+      kill -0 -l -- 15 9; echo "c=$?"
+      kill -0 -l -n 0 -- 15 9; echo "d=$?"
 
   - name: "kill takes -- after a signal"
-    known_failure: true # TODO(kill): `-9 --` takes `--` for a pid
     ignore_stderr: true
     stdin: |
       # An exited process's ID names no process or group, so nothing else is
@@ -221,12 +227,30 @@ cases:
       kill -s HUP -- -$dead 2>&1 | grep -c 'invalid signal'; echo "b=${PIPESTATUS[0]}"
 
   - name: "kill -s takes a signal number"
-    known_failure: true # TODO(kill): -s takes only signal names
     ignore_stderr: true
     stdin: |
       # The shell's termination status shows which signal it was sent.
       kill -s 15 $$
       echo "survived: $?"
+
+  - name: "kill signals every process named, past one that fails"
+    ignore_stderr: true
+    stdin: |
+      sh -c 'trap "echo got TERM >first.txt; exit 0" TERM; echo $$ >first.pid; for i in $(seq 100); do sleep 0.05; done' &
+      sh -c 'trap "echo got TERM >second.txt; exit 0" TERM; echo $$ >second.pid; for i in $(seq 100); do sleep 0.05; done' &
+      while [ ! -s first.pid ] || [ ! -s second.pid ]; do sleep 0.05; done
+      kill "$(cat first.pid)" "$(cat second.pid)"; echo "a=$?"
+      wait
+      cat first.txt second.txt
+      # The process IDs differ from run to run.
+      rm first.pid second.pid first.txt second.txt
+      # An exited process's ID names no process or group.
+      dead=$(sh -c 'echo $$')
+      kill -0 $dead $$; echo "b=$?"
+      kill -0 $$ $dead; echo "c=$?"
+      kill -0 $dead $dead; echo "d=$?"
+      kill -0 not-a-pid $$; echo "e=$?"
+      kill -0 not-a-pid; echo "f=$?"
 
   - name: "kill -l with several signals prints each"
     stdin: |
