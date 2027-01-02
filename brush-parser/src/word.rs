@@ -1306,8 +1306,9 @@ peg::parser! {
             }
 
         rule parameter_indirection() -> bool =
-            // Before these, the `!` is the parameter itself (e.g., `${!}` or `${!:-x}`).
-            non_posix_extensions_enabled() "!" !['}' | ':' | '-' | '=' | '+' | '%' | '/' | '^' | ','] { true } /
+            // With no parameter after it, the `!` is the parameter itself (e.g., `${!}` or `${!:-x}`).
+            // A `-` after it could be one, but is an operator there (e.g., `${!-x}`).
+            non_posix_extensions_enabled() "!" !"-" &parameter() { true } /
             { false }
 
         rule non_posix_parameter_transformation_op() -> ParameterTransformOp =
