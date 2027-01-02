@@ -1778,3 +1778,34 @@ cases:
       i=0
       declare a[$((i++))]=$i b=([$((i++))]=$i)
       declare -p a b
+
+  - name: "Capitalize attribute with a first character that isn't ASCII"
+    env:
+      LC_ALL: "C.UTF-8"
+    stdin: |
+      declare -c s=éA; declare -p s
+      s=ßA; declare -p s
+      declare -c a; a=(éA ÉA); declare -p a
+
+  - name: "local -I keeps a dynamic variable dynamic"
+    stdin: |
+      f() {
+        local -I RANDOM
+        a=$RANDOM$RANDOM$RANDOM b=$RANDOM$RANDOM$RANDOM
+        [[ $a == "$b" ]] && echo same || echo different
+      }
+      f
+
+  - name: "Taking away one transformation of case leaves another"
+    stdin: |
+      declare -u x=ab
+      declare +l x; x=cd; echo "$x"
+      declare +u x; x=ef; echo "$x"
+
+  - name: "Displaying a function that appends to array elements"
+    stdin: |
+      f() { a+=([0]+=x [b[1]]\
+      +="y z" [2]+ [3]=+=); }
+      declare -f f
+      eval "$(declare -f f)"
+      declare -f f

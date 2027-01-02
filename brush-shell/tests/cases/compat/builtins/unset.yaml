@@ -385,3 +385,30 @@ cases:
     known_failure: true # TODO(dynamic): it's left alone
     stdin: |
       unset 'SECONDS[0]'; echo "status: $? ${SECONDS-unset}"
+
+  - name: "unset doesn't expand subscripts again with array_expand_once"
+    min_oracle_version: "5.3"
+    stdin: |
+      shopt -s array_expand_once
+      HOME=/home/me k='$HOME'
+      declare -A m=([$k]=1 [/home/me]=2 ['$k']=3)
+      unset 'm[$k]'; echo "$?: ${#m[@]} ${m[$k]} ${m[/home/me]}"
+      unset "m[$k]"; echo "$?: ${#m[@]} ${m[/home/me]}"
+
+  - name: "unset splits and globs an unquoted element like any word"
+    min_oracle_version: "5.3"
+    stdin: |
+      declare -A m=(["x y"]=1 [x]=2)
+      k="x y"
+      unset m["$k"]; echo "${!m[*]}"
+      a=(1 2 3) a1=x
+      touch a1
+      unset a[1]; echo "${#a[@]} ${a1-unset}"
+
+  - name: "unset evaluates the subscript of an indexed array"
+    stdin: |
+      a=(1 2 3 4 5) i=1
+      unset "a[$i]" "a[$i+1]" 'a[i+2]'; echo "status: $?"
+      declare -p a
+      k='0]'; unset a[$k]; echo "status: $?"
+      declare -p a

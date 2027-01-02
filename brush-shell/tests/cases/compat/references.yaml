@@ -1,0 +1,16 @@
+name: "References to variables and elements"
+cases:
+  - name: "An indirect reference to an element with an expansion in its subscript"
+    stdin: |
+      declare -A m=(["a b"]=1 [c]=2)
+      k='a b' r='m[$k]'; echo "${!r}"
+      a=(x y z) i=1 r='a[i+1]'; echo "${!r}"
+
+  - name: "printf -v tells an invalid name from one that can't be assigned"
+    stdin: |
+      exec 2>errors
+      printf -v 1x y; echo "$?"
+      printf -v 'a[' y; echo "$?"
+      printf -v 'a[]' y; echo "$?"
+      a=(1); printf -v 'a[@]' y; echo "$?"
+      wc -l <errors; rm errors
