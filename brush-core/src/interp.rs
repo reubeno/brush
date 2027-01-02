@@ -1201,6 +1201,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
             .map(|won| CommandPrefixOrSuffixItem::Word(won.clone()));
 
         let mut assignments = vec![];
+        let mut redirects = vec![];
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
 
@@ -1210,13 +1211,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
 
         for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
             match item {
-                CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
-                    if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
-                    {
-                        writeln!(params.stderr(&context.shell), "error: {e}")?;
-                        return Ok(ExecutionResult::general_error().into());
-                    }
-                }
+                // These are set up once the words are expanded.
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => redirects.push(redirect),
                 CommandPrefixOrSuffixItem::ProcessSubstitution(kind, subshell_command) => {
                     let (installed_fd_num, substitution_file) = setup_process_substitution(
                         &context.shell,
@@ -1314,6 +1310,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     let mut next_args = next_args.into_iter().map(CommandArg::String).collect();
                     args.append(&mut next_args);
                 }
+            }
+        }
+
+        for redirect in redirects {
+            if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await {
+                writeln!(params.stderr(&context.shell), "error: {e}")?;
+                return Ok(ExecutionResult::general_error().into());
             }
         }
 

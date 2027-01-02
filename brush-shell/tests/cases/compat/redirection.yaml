@@ -171,11 +171,23 @@ cases:
     stdin: |
       ( : $(echo hi >&3); ) 3>output.txt
 
-  - name: "Expansions in a command don't see its redirections"
-    known_failure: true # TODO(expansion): redirections are set up as they're reached, so they apply to command substitutions in later words and in all assignments
+  - name: "Expansions in a command's words don't see its redirections"
     stdin: |
       f() { echo </dev/null "[$(cat)]"; }
       echo stdin-data | f
+
+  - name: "A command's redirections are expanded after its words"
+    stdin: |
+      i=1
+      : >f$i $((i++))
+      echo f*
+      echo hi >${x:=f} "[$x]"
+      cat f
+      echo piped | { declare <<<text y="[$(cat)]"; echo "$y"; }
+
+  - name: "Expansions in a command's assignments don't see its redirections"
+    known_failure: true # TODO(expansion): a command's redirections are set up before its assignments are expanded
+    stdin: |
       g() { x="[$(cat)]" </dev/null; echo "$x"; }
       echo stdin-data | g
 
