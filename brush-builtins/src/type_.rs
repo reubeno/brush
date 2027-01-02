@@ -43,6 +43,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for TypeCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
+        // The lookups only read the cache; drop what's outdated, so that it doesn't come back
+        // if `PATH` does.
+        let _ = context.shell.program_location_cache_mut();
+
         let mut result = ExecutionResult::success();
         let options = lookup::Options {
             force_path_search: self.force_path_search,

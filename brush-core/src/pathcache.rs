@@ -9,9 +9,32 @@ use std::path::PathBuf;
 pub struct PathCache {
     /// The cache itself.
     cache: std::collections::HashMap<String, PathBuf>,
+    /// The value of `PATH` that the cache is for.
+    path_var: Option<String>,
 }
 
 impl PathCache {
+    /// Returns whether the cache is for the given value of `PATH`.
+    ///
+    /// # Arguments
+    ///
+    /// * `path_var` - The current value of `PATH`.
+    pub(crate) fn is_for(&self, path_var: Option<&str>) -> bool {
+        self.path_var.as_deref() == path_var
+    }
+
+    /// Clears the cache if it is for another value of `PATH` than the given one.
+    ///
+    /// # Arguments
+    ///
+    /// * `path_var` - The current value of `PATH`.
+    pub(crate) fn switch_to(&mut self, path_var: Option<String>) {
+        if self.path_var != path_var {
+            self.cache.clear();
+            self.path_var = path_var;
+        }
+    }
+
     /// Clears all elements from the cache.
     pub fn reset(&mut self) {
         self.cache.clear();
