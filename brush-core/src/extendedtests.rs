@@ -1,5 +1,5 @@
-use brush_parser::ast;
-use std::path::Path;
+use brush_parser::{ast, word::Parameter};
+use std::{borrow::Cow, path::Path};
 
 use crate::{
     ExecutionParameters, Shell, ShellFd, arithmetic, env, error, escape, expansion, extensions,
@@ -74,14 +74,14 @@ async fn apply_unary_predicate(
             .await;
     }
 
-    apply_unary_predicate_to_str(op, expanded_operand.as_str(), shell, params)
+    apply_unary_predicate_to_str(op, expanded_operand.as_str(), shell, params).await
 }
 
 #[expect(clippy::too_many_lines)]
-pub(crate) fn apply_unary_predicate_to_str(
+pub(crate) async fn apply_unary_predicate_to_str(
     op: &ast::UnaryPredicate,
     operand: &str,
-    shell: &Shell<impl extensions::ShellExtensions>,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
     match op {
@@ -194,12 +194,73 @@ pub(crate) fn apply_unary_predicate_to_str(
                 Ok(false)
             }
         }
-        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => Ok(shell.env().is_set(operand)),
+        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => {
+            variable_or_element_is_set(shell, params, operand).await
+        }
         ast::UnaryPredicate::ShellVariableIsSetAndNameRef => match shell.env().get(operand) {
             Some((_, reffed)) => Ok(reffed.value().is_set() && reffed.is_treated_as_nameref()),
             None => Ok(false),
         },
     }
+}
+
+/// Evaluates `-v`, whose operand names a variable or an array element (`name[subscript]`).
+async fn variable_or_element_is_set(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    operand: &str,
+) -> Result<bool, error::Error> {
+    let parameter = brush_parser::word::parse_parameter(operand, &shell.parser_options());
+    let (name, subscript) = match &parameter {
+        Ok(Parameter::NamedWithIndex { name, index }) if !index.is_empty() => {
+            (name, index.as_str())
+        }
+        Ok(Parameter::NamedWithAllIndices { name, concatenate }) => {
+            (name, if *concatenate { "*" } else { "@" })
+        }
+        _ => return Ok(shell.env().is_set(operand)),
+    };
+
+    let Some(var) = shell.env_var(name) else {
+        return Ok(false);
+    };
+    let associative = match var.value() {
+        variables::ShellValue::Dynamic { .. } => var.resolve_value(shell).is_associative_array(),
+        value => value.is_associative_array(),
+    };
+
+    // Like bash, the subscript gets its own round of expansion. An associative array takes the
+    // result as its key, `@` and `*` included.
+    let all_elements = !associative && (subscript == "@" || subscript == "*");
+    let key = if associative {
+        expansion::basic_expand_word(shell, params, subscript).await?
+    } else if all_elements {
+        String::new()
+    } else {
+        arithmetic::expand_and_eval(shell, params, subscript, false)
+            .await?
+            .to_string()
+    };
+
+    // Look the variable up only now: expanding the subscript may have changed it.
+    let Some(var) = shell.env_var(name) else {
+        return Ok(false);
+    };
+    let value = match var.value() {
+        variables::ShellValue::Dynamic { .. } => Cow::Owned(var.resolve_value(shell)),
+        value => Cow::Borrowed(value),
+    };
+
+    if all_elements {
+        return Ok(!value.element_keys(shell).is_empty());
+    }
+
+    Ok(match value.as_ref() {
+        // A string variable is element 0.
+        variables::ShellValue::String(_) => key == "0",
+        // A negative index reaching before the first element names nothing.
+        value => matches!(value.get_at(&key, shell), Ok(Some(_))),
+    })
 }
 
 #[expect(clippy::too_many_lines)]
