@@ -245,6 +245,9 @@ impl RuntimeOptions {
             interactive_comments: true,
             expand_prompt_strings: true,
             source_builtin_searches_path: true,
+            // The parser can read a whole script before it executes `shopt -s extglob`.
+            // Keep the existing default, but let startup options override it.
+            extended_globbing: true,
             perform_brace_expansion: true,
             quote_all_metachars_in_completion: true,
             programmable_completion: true,
