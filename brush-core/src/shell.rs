@@ -191,6 +191,8 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
                 // as already inside that handler and skip re-entrant delivery.
                 let mut cs = self.call_stack.clone();
                 cs.clear_active_trap_signals();
+                // Nor do the parent's loops enclose what a subshell runs.
+                cs.set_loop_depth(0);
                 cs
             },
             directory_stack: self.directory_stack.clone(),

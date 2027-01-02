@@ -44,7 +44,6 @@ cases:
       echo "x=$x"
 
   - name: "A subshell starts outside any loop"
-    known_failure: true # TODO(subshell): a `break` in a subshell inside a loop breaks the parent's loop, not just the subshell's
     ignore_stderr: true
     stdin: |
       for i in 1 2; do
