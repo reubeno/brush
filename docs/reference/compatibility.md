@@ -128,17 +128,6 @@ select opt in "Option A" "Option B" "Quit"; do
 done
 ```
 
-### `wait -n`
-
-The `wait -n` option to wait for the next background job to complete is not implemented.
-
-```bash
-# Not yet supported
-job1 &
-job2 &
-wait -n  # Wait for whichever finishes first
-```
-
 ### `$!` for Background Commands
 
 Bash expands `$!` to the process ID of the most recent asynchronous command.

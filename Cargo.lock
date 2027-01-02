@@ -394,6 +394,7 @@ dependencies = [
  "brush-winnow-args-adapter",
  "cfg-if",
  "fancy-regex 0.22.0",
+ "futures",
  "itertools 0.16.0",
  "nix 0.32.0",
  "pretty_assertions",
