@@ -434,7 +434,6 @@ cases:
       echo "status: $?"
 
   - name: "Compound assignment with a bracket in an element's key"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted, escaped or nested one
     ignore_stderr: true
     stdin: |
       # One element at a time, since the order in which they're listed can differ.
@@ -445,7 +444,6 @@ cases:
       m=([a[1]]=1); declare -p m
 
   - name: "Associative array with a bracket in a key is read back from declare -p"
-    known_failure: true # TODO(parser): the key ends at the first `]`, even a quoted one
     stdin: |
       declare -A m
       m["x]"]=1
@@ -455,11 +453,162 @@ cases:
       echo "${m["x]"]}"
 
   - name: "Compound assignment with an unquoted blank in an element's key"
-    known_failure: true # TODO(tokenizer): the blank ends the word, so brush stores the key `[a` with the value `b]=1`
     stdin: |
       declare -A m
       m=([a b]=1)
       declare -p m
+
+  - name: "Compound assignment with an expansion holding a bracket in an element's key"
+    stdin: |
+      declare -A m
+      m=([${unset:-]}]=1); declare -p m
+      m+=([$(echo "[a] ]")]=2); echo "${m["[a] ]"]}"
+      declare -A n=([`echo ]`]=3); declare -p n
+
+  - name: "Compound assignment with operators, comment signs and newlines in an element's key"
+    stdin: |
+      shopt -s extglob
+      declare -A m
+      m=([(]=1); declare -p m
+      m=([a;b|c&d]=1); declare -p m
+      m=([a <<b #c]=1); declare -p m
+      m=([a+(b]=1); declare -p m
+      m=([a
+      b]=1); echo "${!m[@]}"
+      # In a command substitution, whose end depends on it, too.
+      echo "$(declare -A n=( [)]=1); declare -p n)"
+
+  - name: "Compound assignment with unquoted blanks in a bracket that isn't a key"
+    stdin: |
+      # Only a bracket that starts an element holds blanks.
+      a=([a-c]x [x y]z *[q r) # [ in a comment
+      declare -p a
+
+  - name: "Compound assignment with a blank in a key, after what isn't a [[ command"
+    stdin: |
+      declare -A m
+      echo =~ && m=([a b]=1); declare -p m
+      echo =~
+      m=([c d]=2); declare -p m
+      echo [[; m=([e f]=3); declare -p m
+
+  - name: "Compound assignment with a blank in a key, after a [[ that isn't a command"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      echo [[ x
+      m=([a b]=1); declare -p m
+      echo [[ && m=([c d]=2); declare -p m
+      echo \
+      [[ && m=([e f]=3); declare -p m
+      cat <<[[
+      x
+      [[
+      m=([g h]=4); declare -p m
+      -- [[ || m=([i j]=5); declare -p m
+      echo =~&&m=([k l]=6); declare -p m
+
+  - name: "Compound assignment with an unclosed bracket at the start of an element"
+    stdin: |
+      try() { (eval "$1" && echo "accepted: $1") 2>/dev/null || echo "rejected: $1"; }
+      declare -A m
+      try 'm=([a[]=1)'
+      try 'm=([)'
+      try 'm=(x [k=1)'
+      try 'm=(["k]=1")'
+      try 'declare -A n=([k)'
+      try 'm=(["["]=1)'
+      try 'm=(x[ "[")'
+
+  - name: "A list for an indexed array with quoted brackets in an element's subscript"
+    stdin: |
+      # Unlike for an associative array, the subscript is found after expansions.
+      br='1]' eq='2]=5' b=(0 1 2)
+      a=(["1]"]=v w); declare -p a
+      a=(q [1\]]=v); declare -p a
+      a=(q [$(echo ])]="v  w"); declare -p a
+      a=([$br]=v); declare -p a
+      a=([$eq]=v w); declare -p a
+      a=(["b[1]"]=v [b[2]]=w); declare -p a
+      a=(x ['[1']=v); declare -p a
+      declare -a c=(["1]"]=v); declare -p c
+      declare -A m=(["1]"]=v); declare -p m
+
+  - name: "A list for an indexed array with brackets that are quoted in expanded text"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # The quotes hide the brackets, so these are subscripts, if not valid ones.
+      for k in '\]' '"]"' "'['"; do
+        (a=([$k]=v); echo "not reached"); echo "status: $?"
+      done
+
+  - name: "A list for an indexed array with an element that has an empty subscript"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1); a=(x []=v y); echo "not reached"
+      echo "status: $?"; declare -p a
+      k=; a+=([$k]=v); echo "not reached"
+      echo "status: $?"; declare -p a
+
+  - name: "A list for an indexed array with blanks and parentheses in subscripts"
+    stdin: |
+      i=1
+      a=([(i+1)*2]=x [ i + 5 ]=y); declare -p a
+
+  - name: "A list of keys and values in turn, with words that look like subscripts"
+    stdin: |
+      declare -A m=(z [b[1]]=v); declare -p m
+      k='p q'; m=(); m+=(z [$k]=$k); declare -p m
+      m=(z ["y]"]="a  b"); declare -p m
+      # Here it's a key.
+      m=(x 1 [y]=2 w); declare -p m | tr ' ' '\n' | sort
+
+  - name: "A tilde in a value that looks like a subscript, in a list of keys and values"
+    known_failure: true # TODO(arrays): it's expanded
+    stdin: |
+      HOME=/home/user
+      declare -A m=(z [b[1]]=~)
+      declare -p m
+
+  - name: "A value that looks like a subscript, in a list for an uppercase array"
+    known_failure: true # TODO(arrays): the subscript stays lowercase
+    stdin: |
+      declare -uA m=(Z [b[1]]=v)
+      declare -p m
+
+  - name: "A list for an associative array with a subscript, and then a word"
+    known_failure: true # TODO(arrays): the word is taken as a key
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m=([x]=1 y [z]=2)
+      echo "status: $?"
+      declare -p m
+
+  - name: "An unclosed bracket in the subscript of a parameter"
+    known_failure: true # TODO: what's not valid is left as text
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      echo "${m[[]}"
+      echo "status: $?"
+
+  - name: "An unclosed bracket in the subscript of a parameter, for an indexed array"
+    known_failure: true # TODO: what's not valid is left as text
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1)
+      echo "${a[[]}"
+      echo "status: $?"
+
+  - name: "Subscripts with brackets, quotes and blanks in expansions"
+    stdin: |
+      declare -A m
+      m["x]"]=1 m['a b']=2 m[k]=3
+      k='x]'
+      echo "${m["x]"]} ${m["$k"]} ${m['a b']} ${m[$(echo "k")]} ${m[${unset:-k}]}"
+      echo "${m["x]"]:-unset} ${m["x]"]/1/one} ${#m["x]"]}"
+      a=(1 2 3); echo "${a[a[0]]} ${a[${a[0]}]} ${a[ 1 ]}"
 
   - name: "An unclosed bracket after a name that starts a command"
     known_failure: true # TODO(tokenizer): bash looks for the subscript's `]` and reports a syntax error; brush runs `x[[]*y` as a command

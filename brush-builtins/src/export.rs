@@ -132,19 +132,7 @@ impl ExportCommand {
                     }
                 };
 
-                let value = match &assignment.value {
-                    ast::AssignmentValue::Scalar(s) => {
-                        variables::ShellValueLiteral::Scalar(s.flatten())
-                    }
-                    ast::AssignmentValue::Array(a) => {
-                        variables::ShellValueLiteral::Array(variables::ArrayLiteral::new(
-                            a.iter()
-                                .map(|(k, v)| (k.as_ref().map(|k| k.flatten()), v.flatten()))
-                                .collect(),
-                        ))
-                    }
-                };
-
+                let value = variables::ShellValueLiteral::from_expanded(assignment.value.clone());
                 return self.assign_and_mark(context, name, value, assignment.append);
             }
         }

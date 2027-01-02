@@ -6,8 +6,8 @@ use brush_core::{
     env::{self, AssignmentOptions, EnvironmentLookup, EnvironmentScope},
     parser::ast,
     variables::{
-        self, ArrayKind, ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType,
-        ShellVariable, ShellVariableUpdateTransform,
+        self, ArrayKind, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
+        ShellVariableUpdateTransform,
     },
 };
 
@@ -504,22 +504,9 @@ impl DeclareCommand {
 
                 append = assignment.append;
 
-                match &assignment.value {
-                    ast::AssignmentValue::Scalar(s) => {
-                        initial_value = Some(ShellValueLiteral::Scalar(s.value.clone()));
-                        name_is_array = assigned_index.is_some();
-                    }
-                    ast::AssignmentValue::Array(a) => {
-                        initial_value = Some(ShellValueLiteral::Array(ArrayLiteral::new(
-                            a.iter()
-                                .map(|(i, v)| {
-                                    (i.as_ref().map(|w| w.value.clone()), v.value.clone())
-                                })
-                                .collect(),
-                        )));
-                        name_is_array = true;
-                    }
-                }
+                name_is_array = assigned_index.is_some()
+                    || matches!(assignment.value, ast::AssignmentValue::Array(_));
+                initial_value = Some(ShellValueLiteral::from_expanded(assignment.value.clone()));
             }
         }
 

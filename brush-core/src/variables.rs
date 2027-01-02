@@ -260,7 +260,7 @@ impl ShellVariable {
                     ),
                     _,
                 ) => {
-                    self.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
+                    self.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
                 }
                 // If we're appending a scalar to a declared-but-unset variable, then
                 // start with the empty string. This will result in the right thing happening,
@@ -407,7 +407,7 @@ impl ShellVariable {
 
         match &self.value {
             ShellValue::Unset(_) => {
-                self.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), false)?;
+                self.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), false)?;
             }
             ShellValue::String(_) => {
                 self.convert_to_array_kind(ArrayKind::Indexed)?;
@@ -455,13 +455,12 @@ impl ShellVariable {
             ShellValueLiteral::Scalar(s) => {
                 ShellValueLiteral::Scalar(self.convert_value_str_for_assignment(s))
             }
-            ShellValueLiteral::Array(literals) => ShellValueLiteral::Array(ArrayLiteral(
-                literals
-                    .0
-                    .into_iter()
-                    .map(|(k, v)| (k, self.convert_value_str_for_assignment(v)))
-                    .collect(),
-            )),
+            ShellValueLiteral::Array(mut list) => {
+                for (_, value) in &mut list.elements {
+                    *value = self.convert_value_str_for_assignment(std::mem::take(value));
+                }
+                ShellValueLiteral::Array(list)
+            }
         }
     }
 
@@ -704,16 +703,27 @@ pub enum ShellValueLiteral {
 }
 
 impl ShellValueLiteral {
-    /// Returns the value of an assignment whose words have been expanded.
-    pub(crate) fn from_expanded(value: ast::AssignmentValue) -> Self {
+    /// Returns the value of an assignment in a script, whose words have been expanded.
+    ///
+    /// A list is taken as it was written. When [`Shell::assign_env_var`](crate::Shell::assign_env_var)
+    /// assigns it to an indexed array, the subscript of an element is found again in its expanded
+    /// text, as in bash: `["1]"]=v` has none, and is the value `[1]]=v`. An empty subscript is an
+    /// error. In a list for an associative array whose first element has no subscript, `[x]=v` is
+    /// text. To give subscripts that are used as they are, use [`ArrayLiteral::new`].
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value, as in the assignment that a declaration utility is given.
+    pub fn from_expanded(value: ast::AssignmentValue) -> Self {
         match value {
             ast::AssignmentValue::Scalar(word) => Self::Scalar(word.value),
-            ast::AssignmentValue::Array(elements) => Self::Array(ArrayLiteral(
-                elements
+            ast::AssignmentValue::Array(elements) => Self::Array(ArrayLiteral {
+                elements: elements
                     .into_iter()
                     .map(|(subscript, value)| (subscript.map(|word| word.value), value.value))
                     .collect(),
-            )),
+                is_written: true,
+            }),
         }
     }
 
@@ -722,7 +732,7 @@ impl ShellValueLiteral {
             Self::Scalar(s) => Self::fmt_scalar_for_tracing(s.as_str(), f),
             Self::Array(elements) => {
                 write!(f, "(")?;
-                for (i, (key, value)) in elements.0.iter().enumerate() {
+                for (i, (key, value)) in elements.elements.iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
                     }
@@ -764,7 +774,7 @@ impl From<String> for ShellValueLiteral {
 
 impl From<Vec<&str>> for ShellValueLiteral {
     fn from(value: Vec<&str>) -> Self {
-        Self::Array(ArrayLiteral(
+        Self::Array(ArrayLiteral::new(
             value.into_iter().map(|s| (None, s.to_owned())).collect(),
         ))
     }
@@ -772,25 +782,37 @@ impl From<Vec<&str>> for ShellValueLiteral {
 
 impl From<Vec<String>> for ShellValueLiteral {
     fn from(value: Vec<String>) -> Self {
-        Self::Array(ArrayLiteral(value.into_iter().map(|s| (None, s)).collect()))
+        Self::Array(ArrayLiteral::new(
+            value.into_iter().map(|s| (None, s)).collect(),
+        ))
     }
 }
 
 /// An array literal: the elements of a list that's assigned to an array. Any subscripts are text
 /// that hasn't been evaluated.
 #[derive(Clone, Debug)]
-pub struct ArrayLiteral(pub(crate) Vec<(Option<String>, String)>);
+pub struct ArrayLiteral {
+    pub(crate) elements: Vec<(Option<String>, String)>,
+    /// Whether the elements were written in a script, as in `a=([1]=x)`. If so, an indexed array
+    /// finds the subscripts in the expanded text of the elements, and an associative one takes
+    /// them as text if the first element has none.
+    pub(crate) is_written: bool,
+}
 
 impl ArrayLiteral {
     /// Returns an array literal with the given elements, in order. An element
     /// with a key is assigned at that key (`[key]=value`); one without is
-    /// assigned at the next index.
+    /// assigned at the next index. In an indexed array, a key is evaluated as
+    /// arithmetic.
     ///
     /// # Arguments
     ///
     /// * `elements` - The elements, each an optional key and a value.
     pub const fn new(elements: Vec<(Option<String>, String)>) -> Self {
-        Self(elements)
+        Self {
+            elements,
+            is_written: false,
+        }
     }
 }
 
@@ -894,7 +916,7 @@ impl ShellValue {
             0
         };
 
-        for (key, value) in literal_values.0 {
+        for (key, value) in literal_values.elements {
             if let Some(key) = key {
                 new_key = key.parse().unwrap_or(0);
             }
@@ -920,8 +942,17 @@ impl ShellValue {
         existing_values: &mut BTreeMap<String, String>,
         literal_values: ArrayLiteral,
     ) -> Result<(), error::Error> {
+        // As in bash, if the first element that was written has no subscript, then the words are
+        // keys and values in turn, and a subscript is just text.
+        let is_pairs =
+            literal_values.is_written && matches!(literal_values.elements.first(), Some((None, _)));
+
         let mut current_key = None;
-        for (key, value) in literal_values.0 {
+        for (key, value) in literal_values.elements {
+            let (key, value) = match key {
+                Some(key) if is_pairs => (None, std::format!("[{key}]={value}")),
+                key => (key, value),
+            };
             if let Some(current_key) = current_key.take() {
                 if key.is_some() {
                     return error::unimp("misaligned keys/values in associative array literal");

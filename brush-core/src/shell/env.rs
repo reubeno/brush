@@ -1,5 +1,6 @@
 //! Environment support for shell.
 
+use brush_parser::ParserOptions;
 use std::borrow::Cow;
 
 use crate::env::{AssignmentOptions, EnvironmentScope};
@@ -146,7 +147,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     fn assign_array(
         &mut self,
         name: &str,
-        elements: ArrayLiteral,
+        list: ArrayLiteral,
         options: AssignmentOptions,
     ) -> Result<(), error::Error> {
         let AssignmentOptions {
@@ -173,25 +174,38 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // TODO(dynamic): evaluate them for those dynamic variables that can be assigned to.
         if var.value().is_associative_array()
             || matches!(var.value(), ShellValue::Dynamic { .. })
-            || (elements.0.iter().all(|(key, _)| key.is_none())
-                && i64::try_from(elements.0.len()).is_ok_and(|len| {
+            || (list.elements.iter().all(|(key, _)| key.is_none())
+                && i64::try_from(list.elements.len()).is_ok_and(|len| {
                     var.next_index()
                         .is_some_and(|i| i.checked_add(len).is_some())
                 }))
         {
-            return var.assign(ShellValueLiteral::Array(elements), append);
+            return var.assign(ShellValueLiteral::Array(list), append);
         }
 
         // Clear the array, or make the variable one. As in bash, one that's unset stays that way
         // until it gets an element.
         if var.value().is_set() {
-            var.assign(ShellValueLiteral::Array(ArrayLiteral(vec![])), append)?;
+            var.assign(ShellValueLiteral::Array(ArrayLiteral::new(vec![])), append)?;
         } else {
             var.convert_to_array_kind(ArrayKind::Indexed)?;
         }
         let mut next_index = var.next_index();
-        for (subscript, value) in elements.0 {
+        let is_written = list.is_written;
+        let parser_options = self.parser_options();
+        for (subscript, value) in list.elements {
+            let (subscript, value) = match subscript {
+                Some(subscript) if is_written => {
+                    split_expanded_element(&parser_options, subscript, value)
+                }
+                subscript => (subscript, value),
+            };
             let index = match subscript {
+                // Elsewhere in arithmetic, nothing counts as 0.
+                Some(subscript) if is_written && subscript.is_empty() => {
+                    let element = std::format!("[]={value}");
+                    return Err(error::ErrorKind::ArrayIndexOutOfRange(element).into());
+                }
                 Some(subscript) => arithmetic::eval_expanded(self, &subscript)?,
                 None => next_index.ok_or_else(|| {
                     // It would be one more than the largest index possible.
@@ -220,16 +234,38 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     }
 }
 
+/// Returns the subscript, if any, and the value of an element that's written as `[subscript]=value`
+/// in a list for an indexed array, given the two parts once expanded.
+///
+/// As in bash, the subscript is what's found in the expanded text. It can end earlier than the one
+/// that was written (`["2]=5"]=v` is `[2]=5]=v`). If there's none, the whole text is the value
+/// (`["1]"]=v` is `[1]]=v`).
+fn split_expanded_element(
+    parser_options: &ParserOptions,
+    subscript: String,
+    value: String,
+) -> (Option<String>, String) {
+    // Most subscripts hold nothing that could make a difference.
+    if !subscript.contains(['[', ']', '\\', '\'', '"', '`', '$']) {
+        return (Some(subscript), value);
+    }
+
+    let element = std::format!("[{subscript}]={value}");
+    let (subscript, value) = brush_parser::word::split_array_element(&element, parser_options);
+    (subscript.map(str::to_owned), value.to_owned())
+}
+
 #[cfg(test)]
 #[expect(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
     use crate::Shell;
     use crate::env::EnvironmentLookup;
+    use brush_parser::ast;
 
     /// Returns a list of the elements given as subscript and value; an empty subscript is none.
     fn list(elements: &[(&str, &str)]) -> ArrayLiteral {
-        ArrayLiteral(
+        ArrayLiteral::new(
             elements
                 .iter()
                 .map(|(key, value)| {
@@ -301,6 +337,32 @@ mod tests {
                 if values.iter().eq([(&"1+1".to_owned(), &"x".to_owned())])),
             "{value:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn assign_array_splits_only_elements_that_were_written() -> Result<(), error::Error> {
+        let mut shell = Shell::builder().build().await?;
+
+        // These subscripts are given as such. Nothing counts as 0, and the other isn't valid.
+        let given = |subscript: &str| {
+            let elements = vec![(Some(subscript.to_owned()), "v".to_owned())];
+            ShellValueLiteral::Array(ArrayLiteral::new(elements))
+        };
+        shell.assign_env_var("a", None, given(""), AssignmentOptions::default())?;
+        assert_eq!(shown(&shell)?.as_deref(), Some(r#"([0]="v")"#));
+        let result = shell.assign_env_var("a", None, given("1]=x"), AssignmentOptions::default());
+        assert!(result.is_err());
+
+        let written =
+            ast::AssignmentValue::Array(vec![(Some(ast::Word::new("1]=x")), ast::Word::new("v"))]);
+        shell.assign_env_var(
+            "a",
+            None,
+            ShellValueLiteral::from_expanded(written),
+            AssignmentOptions::default(),
+        )?;
+        assert_eq!(shown(&shell)?.as_deref(), Some(r#"([1]="x]=v")"#));
         Ok(())
     }
 
