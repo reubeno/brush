@@ -158,6 +158,12 @@ pub struct CreateOptions<SE: extensions::ShellExtensions = extensions::DefaultSh
     /// Starts the tasks the shell runs concurrently with itself.
     #[builder(default)]
     pub task_spawner: SE::TaskSpawner,
+    /// Command execution filter.
+    #[builder(default)]
+    pub cmd_exec_filter: SE::CmdExecFilter,
+    /// Source filter.
+    #[builder(default)]
+    pub source_filter: SE::SourceFilter,
     /// Disallow overwriting regular files via output redirection.
     #[builder(default)]
     pub disallow_overwriting_regular_files_via_output_redirection: bool,
@@ -253,6 +259,8 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             error_formatter: SE::ErrorFormatter::default(),
             process_launcher: SE::ProcessLauncher::default(),
             task_spawner: SE::TaskSpawner::default(),
+            cmd_exec_filter: SE::CmdExecFilter::default(),
+            source_filter: SE::SourceFilter::default(),
             builtin_states: builtins::BuiltinStates::default(),
             traps: traps::TrapHandlerConfig::default(),
             open_files: openfiles::OpenFiles::default(),
