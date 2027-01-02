@@ -11,6 +11,9 @@ use crate::error;
 /// Represents a unique identifier for a history item.
 type ItemId = i64;
 
+/// File size limit for history imports.
+pub(crate) const MAX_HISTORY_FILE_SIZE: u64 = 1024 * 1024 * 1024;
+
 /// Interface for querying and manipulating the shell's recorded history of commands.
 // TODO(history): support maximum item count
 #[derive(Clone, Default)]
@@ -20,6 +23,40 @@ pub struct History {
     /// finds an item by ID (by binary search) without a separate map from IDs to items.
     items: rpds::VectorSync<Item>,
     next_id: ItemId,
+    /// Position in the last file read, in complete lines excluding timestamp markers.
+    /// This belongs to the session and survives clearing the in-memory list.
+    #[cfg_attr(feature = "serde", serde(default))]
+    file_lines_read: usize,
+    /// A timestamped read enabled multiline entries for this session.
+    #[cfg_attr(feature = "serde", serde(default))]
+    multiline_files: bool,
+    // A timestamp read from disk may use another comment byte or have a suffix.
+    // Rewriting the file must keep that spelling, independently of display formatting.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "rpds::HashTrieMapSync::is_empty")
+    )]
+    file_timestamps: rpds::HashTrieMapSync<ItemId, TimestampSpelling>,
+}
+
+#[derive(Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+enum TimestampSpelling {
+    Imported(Vec<u8>),
+    Recorded(u8),
+}
+
+struct ImportedTimestamp {
+    time: ItemTimestamp,
+    spelling: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryFileRead {
+    pub(crate) skip_lines: usize,
+    pub(crate) time_format_set: bool,
+    pub(crate) multiline_files: bool,
+    pub(crate) timestamp_marker: u8,
 }
 
 impl History {
@@ -34,51 +71,182 @@ impl History {
     ///
     /// * `reader` - The readable stream to import history from.
     pub fn import(reader: impl Read) -> Result<Self, error::Error> {
+        Self::import_lines(reader, None)
+    }
+
+    /// Reads complete lines from a Bash history file, starting after `skip_lines` lines.
+    pub(crate) fn import_file(
+        reader: impl Read,
+        file: HistoryFileRead,
+    ) -> Result<Self, error::Error> {
+        Self::import_lines(reader, Some(file))
+    }
+
+    // File reads use Bash's newline and timestamp boundaries. Stream imports
+    // retain the existing format accepted by the public `import` method.
+    fn import_lines(
+        reader: impl Read,
+        file: Option<HistoryFileRead>,
+    ) -> Result<Self, error::Error> {
         let mut history = Self::default();
         let read_time = ItemTimestamp::now();
-
-        let buf_reader = std::io::BufReader::new(reader);
+        let mut reader = std::io::BufReader::new(reader);
+        let mut bytes = Vec::new();
+        let mut starts_with_timestamp = None;
+        let mut command = None::<String>;
 
         let mut next_timestamp = None;
-        for line_result in buf_reader.lines() {
-            let line = match line_result {
-                Ok(line) => line,
-                // If we couldn't decode the line due to invalid data (perhaps it wasn't
-                // valid UTF8?), skip it and make a best-effort attempt to proceed on.
-                // We'll later warn the user.
+        loop {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) => break,
+                Ok(_) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
                     tracing::warn!("unreadable history line; {err}");
                     continue;
                 }
-                // In the event of other kinds of errors, return an error result. We don't
-                // want to get stuck in a failing I/O loop.
-                Err(err) => {
-                    return Err(err.into());
-                }
+                Err(err) => return Err(err.into()),
+            }
+            let line = if let Some(line) = bytes.strip_suffix(b"\n") {
+                line.strip_suffix(b"\r").unwrap_or(line)
+            } else if file.is_some() {
+                // Leave a partially written last line for the next incremental read.
+                break;
+            } else {
+                &bytes
             };
 
-            // Look for timestamp comments; ignore other comment lines.
-            if let Some(comment) = line.strip_prefix("#") {
-                if let Ok(seconds_since_epoch) = comment.trim().parse() {
-                    next_timestamp = ItemTimestamp::from_unix_seconds(seconds_since_epoch);
-                } else {
-                    next_timestamp = None;
+            let (marker, multiline) = if let Some(file) = file {
+                let has_marker =
+                    matches!(line, [marker, b'0'..=b'9', ..] if *marker == file.timestamp_marker);
+                let starts_with_timestamp = *starts_with_timestamp.get_or_insert_with(|| {
+                    // A timestamped read with HISTTIMEFORMAT enables grouping for
+                    // subsequent reads, even if the variable is unset.
+                    history.multiline_files =
+                        file.multiline_files || (has_marker && file.time_format_set);
+                    has_marker
+                });
+                (
+                    has_marker
+                        && (starts_with_timestamp
+                            || file.time_format_set
+                            || history.multiline_files),
+                    history.multiline_files,
+                )
+            } else {
+                (line.starts_with(b"#"), false)
+            };
+            if marker {
+                if let Some(command) = command.take() {
+                    history.add_imported_command(command, next_timestamp.take(), read_time)?;
                 }
-
+                let value = &line[1..];
+                let value = if file.is_some() {
+                    let digits = value
+                        .iter()
+                        .take_while(|byte| byte.is_ascii_digit())
+                        .count();
+                    &value[..digits]
+                } else {
+                    value
+                };
+                let Ok(value) = std::str::from_utf8(value) else {
+                    tracing::warn!("unreadable history line; invalid UTF-8");
+                    continue;
+                };
+                let timestamp = value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .and_then(ItemTimestamp::from_unix_seconds)
+                    .unwrap_or(read_time);
+                next_timestamp = Some(ImportedTimestamp {
+                    time: timestamp,
+                    spelling: file.map(|_| line.to_vec()),
+                });
                 continue;
             }
 
-            let item = Item {
-                id: history.next_id,
-                command_line: line,
-                timestamp: Some(next_timestamp.take().unwrap_or(read_time)),
-                dirty: false,
+            history.file_lines_read += 1;
+            if file.is_some_and(|file| history.file_lines_read <= file.skip_lines) {
+                next_timestamp = None;
+                continue;
+            }
+            if file.is_some() && line.is_empty() && command.is_none() {
+                continue;
+            }
+            let Ok(line) = std::str::from_utf8(line) else {
+                tracing::warn!("unreadable history line; invalid UTF-8");
+                continue;
             };
-
-            history.add(item)?;
+            if multiline {
+                if let Some(command) = &mut command {
+                    command.push('\n');
+                    command.push_str(line);
+                } else {
+                    command = Some(line.to_owned());
+                }
+            } else {
+                history.add_imported_command(line.to_owned(), next_timestamp.take(), read_time)?;
+            }
+        }
+        if let Some(command) = command {
+            history.add_imported_command(command, next_timestamp, read_time)?;
         }
 
         Ok(history)
+    }
+
+    fn add_imported_command(
+        &mut self,
+        command_line: String,
+        timestamp: Option<ImportedTimestamp>,
+        read_time: ItemTimestamp,
+    ) -> Result<(), error::Error> {
+        let timestamp = timestamp.unwrap_or(ImportedTimestamp {
+            time: read_time,
+            spelling: None,
+        });
+        let id = self.add(Item {
+            id: self.next_id,
+            command_line,
+            timestamp: Some(timestamp.time),
+            dirty: false,
+        })?;
+        if let Some(spelling) = timestamp.spelling {
+            self.file_timestamps
+                .insert_mut(id, TimestampSpelling::Imported(spelling));
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn file_lines_read(&self) -> usize {
+        self.file_lines_read
+    }
+
+    pub(crate) const fn multiline_files(&self) -> bool {
+        self.multiline_files
+    }
+
+    pub(crate) fn append_file_lines(
+        &mut self,
+        imported: Result<Self, error::Error>,
+    ) -> Result<(), error::Error> {
+        let imported = imported.inspect_err(|err| {
+            if err.as_io_error().is_some() {
+                self.file_lines_read = 0;
+            }
+        })?;
+        for item in imported.iter().cloned() {
+            let timestamp = imported.file_timestamps.get(&item.id);
+            let id = self.add(item)?;
+            if let Some(timestamp) = timestamp {
+                self.file_timestamps.insert_mut(id, timestamp.clone());
+            }
+        }
+        self.file_lines_read = imported.file_lines_read;
+        self.multiline_files |= imported.multiline_files;
+        Ok(())
     }
 
     /// Tries to retrieve a history item by its unique identifier. Returns `None` if no item is
@@ -102,6 +270,13 @@ impl History {
         let index = self
             .position_of(id)
             .ok_or(error::ErrorKind::HistoryItemNotFound)?;
+        if self
+            .items
+            .get(index)
+            .is_some_and(|old| old.timestamp != item.timestamp)
+        {
+            self.file_timestamps.remove_mut(&id);
+        }
         // The item keeps its ID, so the items stay in ID order.
         self.items.set_mut(index, Item { id, ..item });
         Ok(())
@@ -111,9 +286,10 @@ impl History {
     /// there was such an item to remove.
     pub fn remove_nth_item(&mut self, n: usize) -> bool {
         let len = self.items.len();
-        if n >= len {
+        let Some(removed) = self.items.get(n) else {
             return false;
-        }
+        };
+        self.file_timestamps.remove_mut(&removed.id);
 
         // Take off the items from the nth on, and put back those after it: so removing a
         // recent item (as `fc -s` does its own) touches only the few after it.
@@ -135,13 +311,23 @@ impl History {
         let Some(first_removed) = self.items.iter().position(|item| !keep(item)) else {
             return;
         };
+        if let Some(item) = self.items.get(first_removed) {
+            self.file_timestamps.remove_mut(&item.id);
+        }
 
         // As in `remove_nth_item`, rebuild only from the first item removed on.
         let kept: Vec<Item> = self
             .items
             .iter()
             .skip(first_removed + 1)
-            .filter(|item| keep(item))
+            .filter(|item| {
+                if keep(item) {
+                    true
+                } else {
+                    self.file_timestamps.remove_mut(&item.id);
+                    false
+                }
+            })
             .cloned()
             .collect();
         for _ in first_removed..self.items.len() {
@@ -168,6 +354,16 @@ impl History {
         Ok(id)
     }
 
+    pub(crate) fn add_recorded(&mut self, item: Item, marker: u8) -> Result<(), error::Error> {
+        let has_timestamp = item.timestamp.is_some();
+        let id = self.add(item)?;
+        if has_timestamp {
+            self.file_timestamps
+                .insert_mut(id, TimestampSpelling::Recorded(marker));
+        }
+        Ok(())
+    }
+
     /// Deletes a history item by its unique identifier. Returns an error if the item cannot be
     /// deleted.
     ///
@@ -185,6 +381,7 @@ impl History {
     /// Clears all history items.
     pub fn clear(&mut self) -> Result<(), error::Error> {
         self.items = rpds::VectorSync::new_sync();
+        self.file_timestamps = rpds::HashTrieMapSync::new_sync();
         Ok(())
     }
 
@@ -204,6 +401,31 @@ impl History {
         unsaved_items_only: bool,
         write_timestamps: bool,
     ) -> Result<(), error::Error> {
+        self.flush_file(
+            history_file_path,
+            append,
+            unsaved_items_only,
+            write_timestamps.then_some(b'#'),
+        )
+    }
+
+    pub(crate) fn flush_file(
+        &mut self,
+        history_file_path: impl AsRef<Path>,
+        append: bool,
+        unsaved_items_only: bool,
+        timestamp_marker: Option<u8>,
+    ) -> Result<(), error::Error> {
+        let mut entries = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !unsaved_items_only || item.dirty)
+            .peekable();
+        if append && unsaved_items_only && entries.peek().is_none() {
+            return Ok(());
+        }
+
         // Open the file
         let mut file_options = std::fs::File::options();
 
@@ -217,13 +439,22 @@ impl History {
             std::io::BufWriter::new(file_options.create(true).open(history_file_path.as_ref())?);
 
         let mut written = Vec::new();
-        for (index, item) in self.items.iter().enumerate() {
-            if unsaved_items_only && !item.dirty {
-                continue;
-            }
-
-            if write_timestamps && let Some(timestamp) = item.timestamp {
-                writeln!(file, "#{}", timestamp.as_unix_seconds())?;
+        for (index, item) in entries {
+            if let Some(marker) = timestamp_marker
+                && let Some(timestamp) = item.timestamp
+            {
+                let spelling = self.file_timestamps.get(&item.id);
+                if let Some(TimestampSpelling::Imported(raw)) = spelling {
+                    file.write_all(raw)?;
+                    file.write_all(b"\n")?;
+                } else {
+                    let marker = match spelling {
+                        Some(TimestampSpelling::Recorded(recorded)) => *recorded,
+                        _ => marker,
+                    };
+                    file.write_all(&[marker])?;
+                    writeln!(file, "{}", timestamp.as_unix_seconds())?;
+                }
             }
 
             writeln!(file, "{}", item.command_line)?;
@@ -237,6 +468,11 @@ impl History {
         // stay unsaved, so a later flush retries them.
         file.into_inner()
             .map_err(std::io::IntoInnerError::into_error)?;
+        if append {
+            // Like Bash's history -a, advance by the session entries written.
+            // A subsequent -n can then skip them in the usual single-session case.
+            self.file_lines_read = self.file_lines_read.saturating_add(written.len());
+        }
         for index in written {
             if let Some(item) = self.items.get_mut(index) {
                 item.dirty = false;
@@ -999,6 +1235,32 @@ mod tests {
 
         assert!(History::import(&b""[..])?.is_empty());
 
+        Ok(())
+    }
+
+    #[test]
+    fn file_import_preserves_timestamps_and_counts_empty_lines() -> Result<(), error::Error> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history");
+        std::fs::write(&path, "#1700000000\nfirst\n\n#1750000000\nsecond\npartial")?;
+
+        let history = History::import_file(
+            std::fs::File::open(&path)?,
+            HistoryFileRead {
+                skip_lines: 0,
+                time_format_set: false,
+                multiline_files: false,
+                timestamp_marker: b'#',
+            },
+        )?;
+
+        assert_eq!(command_lines(history.iter()), ["first", "second"]);
+        assert_eq!(history.file_lines_read, 3);
+        assert!(history.iter().all(|item| !item.dirty));
+        assert_eq!(
+            history.get(1).and_then(|item| item.timestamp),
+            ItemTimestamp::from_unix_seconds(1_750_000_000)
+        );
         Ok(())
     }
 

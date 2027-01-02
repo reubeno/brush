@@ -59,7 +59,8 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
         // As bash does, skip the file if startup files already added entries (e.g. via
         // `history -s`). Do NOT fail if we can't load history.
-        if self.options.enable_command_history
+        if self.options.interactive
+            && self.options.enable_command_history
             && self
                 .history
                 .as_ref()

@@ -58,6 +58,7 @@ pub(crate) struct HistoryCommand {
 
 struct HistoryConfig {
     default_history_file_path: Option<PathBuf>,
+    interactive: bool,
     time_format: Option<String>,
 }
 
@@ -68,22 +69,19 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
         // Retrieve the shell's history config while we still can.
         let config = HistoryConfig {
             default_history_file_path: context.shell.history_file_path(),
+            interactive: context.shell.options().interactive,
             time_format: context.shell.history_time_format(),
         };
 
         let stdout = context.stdout();
         let stderr = context.stderr();
 
-        if let Some(history) = context.shell.history_mut() {
-            self.execute_with_history(history, &config, stdout, stderr)
-        } else {
-            Err(brush_core::ErrorKind::HistoryNotEnabled.into())
-        }
+        self.execute_with_history(&mut context, &config, stdout, stderr)
     }
 }
 
@@ -93,11 +91,12 @@ impl HistoryCommand {
     #[expect(clippy::cast_sign_loss)]
     fn execute_with_history(
         &self,
-        history: &mut history::History,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
         config: &HistoryConfig,
         stdout: impl Write,
         mut stderr: impl Write,
     ) -> Result<ExecutionResult, brush_core::Error> {
+        let history = context.shell.history_mut_or_init();
         if self.clear_history {
             history.clear()?;
         }
@@ -129,35 +128,16 @@ impl HistoryCommand {
             return Ok(ExecutionResult::success());
         }
 
-        if self.append_session_to_file {
-            if let Some(file_path) = self.history_file_path(config) {
-                history.flush(
-                    file_path,
-                    true,                         /* append? */
-                    true,                         /* unsaved items only */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
-            }
-
-            return Ok(ExecutionResult::success());
-        }
-
-        if self.append_rest_of_file_to_session {
-            return error::unimp("history -n is not yet implemented");
-        }
-
-        if self.append_file_to_session {
-            return error::unimp("history -r is not yet implemented");
+        if self.append_session_to_file
+            || self.append_rest_of_file_to_session
+            || self.append_file_to_session
+        {
+            return self.update_history_file(context, config, stderr);
         }
 
         if self.write_session_to_file {
             if let Some(file_path) = self.history_file_path(config) {
-                history.flush(
-                    file_path,
-                    false,                        /* append? */
-                    false,                        /* unsaved items only? */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
+                context.shell.write_history_file(file_path, false)?;
             }
 
             return Ok(ExecutionResult::success());
@@ -165,7 +145,7 @@ impl HistoryCommand {
 
         // With -s, -p only expands the entry; history expansion isn't implemented.
         if self.append {
-            history.add(history::Item::new(self.args.join(" ")))?;
+            context.shell.record_history_entry(self.args.join(" "))?;
             return Ok(ExecutionResult::success());
         }
 
@@ -182,6 +162,43 @@ impl HistoryCommand {
         display_history(history, config, max_entries, stdout, stderr)?;
 
         Ok(ExecutionResult::success())
+    }
+
+    fn update_history_file(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+        config: &HistoryConfig,
+        mut stderr: impl Write,
+    ) -> Result<ExecutionResult, brush_core::Error> {
+        let file = self.history_file_path(config);
+        let Some(file) = file.filter(|path| !path.as_os_str().is_empty()) else {
+            let diagnostic = if file.is_some() {
+                "empty filename"
+            } else {
+                "HISTFILE: parameter null or not set"
+            };
+            writeln!(stderr, "history: {diagnostic}")?;
+            return Ok(if config.interactive {
+                ExecutionResult::success()
+            } else {
+                ExecutionResult::general_error()
+            });
+        };
+
+        let result = if self.append_session_to_file {
+            context.shell.write_history_file(file, true)
+        } else {
+            context.shell.append_history_file(
+                file,
+                &context.params,
+                self.append_rest_of_file_to_session,
+            )
+        };
+        match result {
+            Ok(()) => Ok(ExecutionResult::success()),
+            Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
+            Err(err) => Err(err),
+        }
     }
 
     /// The file named by the first argument, or else the shell's history file.
@@ -245,6 +262,7 @@ mod tests {
     fn test_parse_dash_a() -> Result<()> {
         let config = HistoryConfig {
             default_history_file_path: Some(PathBuf::from("default")),
+            interactive: false,
             time_format: None,
         };
 
