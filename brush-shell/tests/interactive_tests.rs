@@ -488,6 +488,43 @@ fn osc_command_markers_stay_paired_when_preexec_exits() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Exiting with stopped jobs is refused with a warning, until the shell is asked to exit again
+/// with no command in between.
+#[test_with::executable(sh, sleep)]
+#[test]
+fn exit_with_stopped_jobs_needs_second_attempt() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+
+    session.send_line("sh -c 'echo ready-$((1 + 1)); exec sleep 1062'")?;
+    session.expect("ready-2")?;
+    session.suspend()?;
+    session.expect("Stopped")?;
+    session.expect_prompt()?;
+
+    // The first attempt is refused, and fails.
+    session.send_line("exit")?;
+    session.expect("There are stopped jobs.")?;
+    session.expect_prompt()?;
+    let output = session.exec_output("echo status-$?")?;
+    assert!(output.contains("status-1"), "unexpected output: {output}");
+
+    // With a command in between, the next attempt is refused too, even at end of input.
+    session.send(expectrl::ControlCode::EndOfTransmission)?;
+    session
+        .expect("There are stopped jobs.")
+        .context("end of input with stopped jobs")?;
+    session.expect_prompt()?;
+
+    // Asking again right away goes ahead.
+    session.send_line("exit")?;
+    session
+        .expect(expectrl::Eof)
+        .context("shell did not exit on the second attempt")?;
+
+    Ok(())
+}
+
 //
 // Helpers
 //

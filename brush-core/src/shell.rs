@@ -46,6 +46,7 @@ mod traps;
 
 pub use builder::{CreateOptions, ShellBuilder, ShellBuilderState};
 pub use initscripts::{ProfileLoadBehavior, RcLoadBehavior};
+pub use job_control::ExitAttempt;
 pub use state::ShellState;
 
 /// Represents an instance of a shell.
@@ -116,6 +117,12 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The number the `\#` prompt escape shows: 1, plus one for each command the
     /// interactive loop has run.
     command_number: usize,
+
+    /// The command number at which an exit attempt goes ahead despite the jobs it would
+    /// leave behind; set when an exit attempt is refused because of them, so that only an
+    /// attempt with no intervening command proceeds.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    exit_despite_jobs_at: Option<usize>,
 
     /// Shell name
     name: Option<String>,
@@ -207,6 +214,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             depth: self.depth + 1,
             command_number: self.command_number,
+            exit_despite_jobs_at: None,
         }
     }
 }
