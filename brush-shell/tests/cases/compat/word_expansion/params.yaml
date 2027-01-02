@@ -1016,7 +1016,7 @@ cases:
   - name: "Operators on the braced last background process ID"
     stdin: |
       true &
-      for v in "${!-$!}" "${!%x}" "${!/x/y}" "${!^}" "${!,}" "${!:0}"; do
+      for v in "${!-$!}" "${!=$!}" "${!+$!}" "${!%x}" "${!/x/y}" "${!^}" "${!,}" "${!:0}"; do
         [ "$v" = "$!" ] && echo same
       done
 
