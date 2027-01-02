@@ -1306,7 +1306,8 @@ peg::parser! {
             }
 
         rule parameter_indirection() -> bool =
-            non_posix_extensions_enabled() "!" { true } /
+            // Before these, the `!` is the parameter itself (e.g., `${!}` or `${!:-x}`).
+            non_posix_extensions_enabled() "!" !['}' | ':' | '-' | '=' | '+' | '%' | '/' | '^' | ','] { true } /
             { false }
 
         rule non_posix_parameter_transformation_op() -> ParameterTransformOp =

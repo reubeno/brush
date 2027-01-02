@@ -1005,15 +1005,41 @@ cases:
       echo "rc=$? x=$x"
 
   - name: "Braced last background process ID"
-    known_failure: true # TODO(expansion): '${!}' (not followed by a name) is taken as indirection, so it doesn't parse
     stdin: |
       echo "[${!:-none}]"
       true &
       wait
       [ "${!}" = "$!" ] && echo same
-      echo "[${!:+set}]"
       b=x x=y
       echo "${!b}"
+
+  - name: "Operators on the braced last background process ID"
+    stdin: |
+      true &
+      for v in "${!-$!}" "${!%x}" "${!/x/y}" "${!^}" "${!,}" "${!:0}"; do
+        [ "$v" = "$!" ] && echo same
+      done
+
+  - name: "Indirection through special parameters"
+    stdin: |
+      set -- a b
+      b=value
+      set -- x b
+      echo "[${!#}] [${!2}] [${!#%e}]"
+      false
+      [ "${!?}" = "$1" ] && echo same
+
+  - name: "Braced last background process ID, once the job has ended"
+    known_failure: true # TODO(jobs): there's no `$!` any more then
+    stdin: |
+      true &
+      wait
+      echo "[${!:+set}]"
+
+  - name: "Braced last background process ID, with no job"
+    known_failure: true # TODO(expansion): `$!` is taken to be set, and empty
+    stdin: |
+      echo "[${!-none}] [${!+set}]"
 
   - name: "Case-toggling parameter expansion"
     known_failure: true # TODO(expansion): ${x~} and ${x~~} (undocumented in bash) are not implemented
