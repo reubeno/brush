@@ -869,3 +869,44 @@ cases:
       pid=$MY_PID
       wait $pid
       echo "status: $? pid: [${MY_PID-unset}] fds: [${MY[@]-unset}]"
+
+  - name: "An expansion error in a coprocess ends only the coprocess"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      coproc { echo ${u?message}; echo "not reached" >reached; }
+      wait; echo "status: $?"
+      wait; echo "status: $?"
+
+  - name: "An expansion error in a coprocess is reported on its standard error"
+    stdin: |
+      coproc { echo ${u?message}; } 2>redirected
+      wait
+      grep -c message redirected
+      coproc { exec 2>replaced; echo ${u?message}; }
+      wait
+      grep -c message replaced
+      rm redirected replaced
+
+  - name: "A coprocess doesn't hold the standard error it was redirected from"
+    stdin: |
+      mkfifo f
+      { coproc cat f 2>/dev/null; } 2>&1 | { cat; echo eof; echo >f; }
+      echo done
+
+  - name: "A coprocess can close a file it inherited"
+    stdin: |
+      mkfifo f g
+      { cat <f >/dev/null; echo closed >g; } &
+      exec 5>f
+      coproc { exec 5>&-; echo ready; read -r; }
+      read -r <&${COPROC[0]}
+      exec 5>&-
+      cat g
+      echo >&${COPROC[1]}
+      wait
+
+  - name: "A coprocess is one level of subshell"
+    stdin: |
+      coproc { echo $BASH_SUBSHELL >level; }
+      wait
+      cat level
