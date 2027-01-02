@@ -58,6 +58,7 @@ pub(crate) struct HistoryCommand {
 
 struct HistoryConfig {
     default_history_file_path: Option<PathBuf>,
+    shell_name: Option<String>,
     time_format: Option<String>,
 }
 
@@ -73,6 +74,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
         // Retrieve the shell's history config while we still can.
         let config = HistoryConfig {
             default_history_file_path: context.shell.history_file_path(),
+            shell_name: context
+                .shell
+                .current_shell_name()
+                .filter(|name| !name.is_empty())
+                .map(std::borrow::Cow::into_owned),
             time_format: context.shell.history_time_format(),
         };
 
@@ -130,13 +136,18 @@ impl HistoryCommand {
         }
 
         if self.append_session_to_file {
-            if let Some(file_path) = self.history_file_path(config) {
-                history.flush(
-                    file_path,
-                    true,                         /* append? */
-                    true,                         /* unsaved items only */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
+            match self.history_file_path(config) {
+                Some(file_path) => {
+                    history.flush(
+                        file_path,
+                        true,                         /* append? */
+                        true,                         /* unsaved items only */
+                        config.time_format.is_some(), /* write timestamps? */
+                    )?;
+                }
+                None => {
+                    write_missing_histfile_diagnostic(&mut stderr, config.shell_name.as_deref())?;
+                }
             }
 
             return Ok(ExecutionResult::success());
@@ -151,13 +162,18 @@ impl HistoryCommand {
         }
 
         if self.write_session_to_file {
-            if let Some(file_path) = self.history_file_path(config) {
-                history.flush(
-                    file_path,
-                    false,                        /* append? */
-                    false,                        /* unsaved items only? */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
+            match self.history_file_path(config) {
+                Some(file_path) => {
+                    history.flush(
+                        file_path,
+                        false,                        /* append? */
+                        false,                        /* unsaved items only? */
+                        config.time_format.is_some(), /* write timestamps? */
+                    )?;
+                }
+                None => {
+                    write_missing_histfile_diagnostic(&mut stderr, config.shell_name.as_deref())?;
+                }
             }
 
             return Ok(ExecutionResult::success());
@@ -186,10 +202,27 @@ impl HistoryCommand {
 
     /// The file named by the first argument, or else the shell's history file.
     fn history_file_path<'a>(&'a self, config: &'a HistoryConfig) -> Option<&'a Path> {
-        self.args
-            .first()
-            .map(Path::new)
-            .or(config.default_history_file_path.as_deref())
+        match self.args.first() {
+            Some(file_path) => Some(Path::new(file_path)),
+            None => config
+                .default_history_file_path
+                .as_deref()
+                .filter(|path| !path.as_os_str().is_empty()),
+        }
+    }
+}
+
+fn write_missing_histfile_diagnostic(
+    stderr: &mut impl Write,
+    shell_name: Option<&str>,
+) -> Result<(), std::io::Error> {
+    if let Some(shell_name) = shell_name {
+        writeln!(
+            stderr,
+            "{shell_name}: history: HISTFILE: parameter null or not set"
+        )
+    } else {
+        writeln!(stderr, "history: HISTFILE: parameter null or not set")
     }
 }
 
@@ -245,6 +278,7 @@ mod tests {
     fn test_parse_dash_a() -> Result<()> {
         let config = HistoryConfig {
             default_history_file_path: Some(PathBuf::from("default")),
+            shell_name: None,
             time_format: None,
         };
 
@@ -266,6 +300,58 @@ mod tests {
         }
 
         assert!(parse(&["-atoken"]).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_empty_default_history_file_path_is_unset() -> Result<()> {
+        let config = HistoryConfig {
+            default_history_file_path: Some(PathBuf::from("")),
+            shell_name: None,
+            time_format: None,
+        };
+
+        let cmd = parse(&["-a"])?;
+        assert_eq!(cmd.history_file_path(&config), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_explicit_empty_history_file_path_is_authoritative() -> Result<()> {
+        let config = HistoryConfig {
+            default_history_file_path: Some(PathBuf::from("default-history")),
+            shell_name: None,
+            time_format: None,
+        };
+
+        let cmd = parse(&["-a", ""])?;
+        assert_eq!(cmd.history_file_path(&config), Some(Path::new("")));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_missing_histfile_diagnostic_without_shell_name() -> Result<()> {
+        let mut stderr = Vec::new();
+        write_missing_histfile_diagnostic(&mut stderr, None)?;
+        assert_eq!(
+            String::from_utf8(stderr)?,
+            "history: HISTFILE: parameter null or not set\n"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_missing_histfile_diagnostic_with_shell_name() -> Result<()> {
+        let mut stderr = Vec::new();
+        write_missing_histfile_diagnostic(&mut stderr, Some("custom-sh"))?;
+        assert_eq!(
+            String::from_utf8(stderr)?,
+            "custom-sh: history: HISTFILE: parameter null or not set\n"
+        );
 
         Ok(())
     }
