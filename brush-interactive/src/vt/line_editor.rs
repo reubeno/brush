@@ -122,10 +122,18 @@ pub(crate) struct LineEditor<'a> {
     /// The line being entered, set aside while a history entry is shown.
     draft: Option<LineBuffer>,
     search: Option<Search>,
+    last_arg_yank: Option<LastArgYank>,
     renderer: Renderer,
     style: Style,
     /// Whether the last action was completion (so another lists the candidates).
     pub completed_last: bool,
+}
+
+/// Tracks consecutive `yank-last-arg` (`Alt+.`) calls so repeating it cycles
+/// back through history and replaces the previously inserted argument.
+struct LastArgYank {
+    history_index: usize,
+    range: std::ops::Range<usize>,
 }
 
 /// The state of an incremental history search (Ctrl-R).
@@ -168,6 +176,7 @@ impl<'a> LineEditor<'a> {
             history_index: None,
             draft: None,
             search: None,
+            last_arg_yank: None,
             renderer: Renderer::new(style),
             style,
             completed_last: false,
@@ -265,6 +274,7 @@ impl<'a> LineEditor<'a> {
 
     /// Inserts `c` at the cursor.
     pub fn insert(&mut self, c: char) {
+        self.last_arg_yank = None;
         self.buffer.insert(c.encode_utf8(&mut [0; 4]));
     }
 
@@ -288,6 +298,10 @@ impl<'a> LineEditor<'a> {
     ) -> std::io::Result<Option<String>> {
         use InputFunction as F;
 
+        if !matches!(function, F::YankLastArg | F::InsertLastArgument) {
+            self.last_arg_yank = None;
+        }
+
         let b = &mut self.buffer;
         match function {
             F::AcceptLine => return Ok(Some(b.text().to_owned())),
@@ -305,6 +319,7 @@ impl<'a> LineEditor<'a> {
             F::BackwardKillWord => kills.kill(&b.kill_word_before(), true),
             F::KillWord => kills.kill(&b.kill_word_after(), false),
             F::Yank => b.insert(&kills.text),
+            F::YankLastArg | F::InsertLastArgument => self.yank_last_arg(history, out)?,
             F::TransposeChars => b.transpose(),
             F::PreviousHistory => self.history_previous(history, out)?,
             F::NextHistory => self.history_next(history, out)?,
@@ -333,6 +348,41 @@ impl<'a> LineEditor<'a> {
             Style::Basic => self.finish(out, columns)?,
         }
         self.show_prompt_above(out)
+    }
+
+    fn yank_last_arg(
+        &mut self,
+        history: &(impl History + ?Sized),
+        out: &mut impl Write,
+    ) -> std::io::Result<()> {
+        let start_from = match &self.last_arg_yank {
+            Some(prev) => match prev.history_index.checked_sub(1) {
+                Some(idx) => idx,
+                None => return self.bell(out),
+            },
+            None => match history.len().checked_sub(1) {
+                Some(idx) => idx,
+                None => return self.bell(out),
+            },
+        };
+
+        let Some((history_index, arg)) = find_last_arg(history, start_from) else {
+            return self.bell(out);
+        };
+
+        let range = if let Some(prev) = self.last_arg_yank.take() {
+            self.buffer.replace(prev.range.clone(), &arg);
+            prev.range.start..prev.range.start + arg.len()
+        } else {
+            let start = self.buffer.cursor();
+            self.buffer.insert(&arg);
+            start..start + arg.len()
+        };
+        self.last_arg_yank = Some(LastArgYank {
+            history_index,
+            range,
+        });
+        Ok(())
     }
 
     fn history_previous(
@@ -372,6 +422,7 @@ impl<'a> LineEditor<'a> {
         if index == self.history_index {
             return;
         }
+        self.last_arg_yank = None;
         if self.history_index.is_none() {
             self.draft = Some(self.buffer.clone());
         }
@@ -465,6 +516,22 @@ impl<'a> LineEditor<'a> {
             self.buffer.move_to(offset);
         }
     }
+}
+
+fn find_last_arg(history: &(impl History + ?Sized), start_from: usize) -> Option<(usize, String)> {
+    (0..=start_from)
+        .rev()
+        .find_map(|index| last_arg_of(history.get(index)?).map(|arg| (index, arg)))
+}
+
+fn last_arg_of(line: &str) -> Option<String> {
+    if let Ok(tokens) = brush_parser::tokenize_str(line) {
+        return tokens.into_iter().rev().find_map(|token| match token {
+            brush_parser::Token::Word(word, _) => Some(word),
+            brush_parser::Token::Operator(_, _) => None,
+        });
+    }
+    line.split_whitespace().last().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -659,6 +726,51 @@ mod tests {
         e.act(&typing("foo"))?;
         e.act(&[f(F::EndOfHistory), f(F::BeginningOfHistory)])?;
         assert_eq!(e.text(), "foo");
+        Ok(())
+    }
+
+    #[test]
+    fn yanks_and_cycles_last_argument_from_history() -> std::io::Result<()> {
+        let history = strings(&[
+            "echo \"hello world\"",
+            "cat /tmp/first.txt",
+            "   ",
+            "ls -la /var/log/syslog;",
+        ]);
+        let mut e = Editing::new(&history, Style::Vt);
+
+        e.act(&typing("cp "))?;
+        e.act(&[f(F::YankLastArg)])?;
+        assert_eq!(e.text(), "cp /var/log/syslog");
+
+        // Consecutive Alt+. skips blank entry and replaces with previous command's last arg.
+        e.act(&[f(F::YankLastArg)])?;
+        assert_eq!(e.text(), "cp /tmp/first.txt");
+
+        // Preserves quoted argument as tokenized.
+        e.act(&[f(F::YankLastArg)])?;
+        assert_eq!(e.text(), "cp \"hello world\"");
+
+        // At the oldest entry, repeating rings the bell and keeps the current text.
+        e.act(&[f(F::YankLastArg)])?;
+        assert_eq!(e.text(), "cp \"hello world\"");
+        assert_eq!(e.out, b"\x07");
+
+        // Typing resets the cycle, so the next Alt+. inserts the newest last arg at cursor.
+        e.act(&typing(" "))?;
+        e.act(&[f(F::InsertLastArgument)])?;
+        assert_eq!(e.text(), "cp \"hello world\" /var/log/syslog");
+        Ok(())
+    }
+
+    #[test]
+    fn yank_last_arg_rings_bell_when_history_has_no_words() -> std::io::Result<()> {
+        let history = strings(&["   ", ";"]);
+        let mut e = Editing::new(&history, Style::Vt);
+        e.act(&typing("ls "))?;
+        e.act(&[f(F::YankLastArg)])?;
+        assert_eq!(e.text(), "ls ");
+        assert_eq!(e.out, b"\x07");
         Ok(())
     }
 
