@@ -130,7 +130,23 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BindCommand {
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         if let Some(key_bindings) = context.shell.key_bindings() {
-            Ok(self.execute_impl(key_bindings, &context).await?)
+            let result = self.execute_impl(key_bindings, &context).await?;
+
+            // Readline variable assignments (e.g., `bind "set mark-directories off"`)
+            // are applied after any listing options, as bash does.
+            if let Some((name, value)) = self
+                .key_sequence
+                .as_deref()
+                .and_then(parse_variable_assignment)
+            {
+                set_readline_variable(
+                    &mut context.shell.completion_config_mut().fallback_options,
+                    name,
+                    value,
+                );
+            }
+
+            Ok(result)
         } else {
             tracing::debug!(target: trace_categories::INPUT,
                  "bind: key bindings not supported in this config");
@@ -260,7 +276,11 @@ impl BindCommand {
             }
         }
 
-        if let Some(key_sequence) = &self.key_sequence {
+        if let Some(key_sequence) = self
+            .key_sequence
+            .as_ref()
+            .filter(|seq| parse_variable_assignment(seq).is_none())
+        {
             if self.keymap.as_ref().is_some_and(|k| k.is_vi()) {
                 // NOTE(vi): Quietly ignore since we don't support vi mode.
                 return Ok(ExecutionResult::success());
@@ -273,6 +293,46 @@ impl BindCommand {
         drop(bindings);
 
         Ok(ExecutionResult::success())
+    }
+}
+
+/// Parses a readline variable assignment of the form `set NAME [VALUE]`,
+/// returning the variable name and its (possibly empty) value.
+fn parse_variable_assignment(input: &str) -> Option<(&str, &str)> {
+    let mut words = input.split_whitespace();
+
+    if !words.next()?.eq_ignore_ascii_case("set") {
+        return None;
+    }
+
+    let name = words.next()?;
+    let value = words.next().unwrap_or_default();
+
+    Some((name, value))
+}
+
+/// Interprets a readline boolean variable value: an empty value, `on`
+/// (in any case), or `1` turn the variable on; anything else turns it off.
+fn parse_readline_bool(value: &str) -> bool {
+    value.is_empty() || value.eq_ignore_ascii_case("on") || value == "1"
+}
+
+/// Applies a readline variable assignment. Variables that brush does not
+/// implement are accepted and ignored, as readline does for unknown names.
+fn set_readline_variable(
+    options: &mut brush_core::completion::FallbackOptions,
+    name: &str,
+    value: &str,
+) {
+    match name.to_ascii_lowercase().as_str() {
+        "mark-directories" => options.mark_directories = parse_readline_bool(value),
+        "mark-symlinked-directories" => {
+            options.mark_symlinked_directories = parse_readline_bool(value);
+        }
+        _ => {
+            tracing::debug!(target: trace_categories::INPUT,
+                "bind: ignoring unimplemented readline variable '{name}'");
+        }
     }
 }
 
@@ -550,6 +610,47 @@ mod tests {
             target,
             BindableReadlineTarget::Function(interfaces::InputFunction::BeginningOfLine)
         );
+    }
+
+    #[test]
+    fn parse_readline_variable_assignments() {
+        assert_eq!(
+            parse_variable_assignment("set completion-ignore-case on"),
+            Some(("completion-ignore-case", "on"))
+        );
+        assert_eq!(
+            parse_variable_assignment("  SET  mark-directories\toff  "),
+            Some(("mark-directories", "off"))
+        );
+        assert_eq!(
+            parse_variable_assignment("set mark-directories"),
+            Some(("mark-directories", ""))
+        );
+        assert_eq!(parse_variable_assignment("set"), None);
+        assert_eq!(parse_variable_assignment("settings on"), None);
+        assert_eq!(
+            parse_variable_assignment(r#""\C-a":beginning-of-line"#),
+            None
+        );
+    }
+
+    #[test]
+    fn set_readline_variables() {
+        let mut options = brush_core::completion::FallbackOptions::default();
+
+        set_readline_variable(&mut options, "mark-directories", "off");
+        assert!(!options.mark_directories);
+        set_readline_variable(&mut options, "Mark-Directories", "");
+        assert!(options.mark_directories);
+        set_readline_variable(&mut options, "mark-symlinked-directories", "On");
+        assert!(options.mark_symlinked_directories);
+        set_readline_variable(&mut options, "mark-symlinked-directories", "yes");
+        assert!(!options.mark_symlinked_directories);
+
+        // Unimplemented variables are accepted without changing anything.
+        set_readline_variable(&mut options, "completion-ignore-case", "on");
+        assert!(options.mark_directories);
+        assert!(!options.mark_symlinked_directories);
     }
 
     #[test]
