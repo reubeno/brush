@@ -233,3 +233,9 @@ cases:
       hash -r -p /bin/sh foo
       hash -t foo
       hash -t seeded 2>/dev/null; echo "seeded: $?"
+
+  - name: "hash -p with an empty name"
+    stdin: |
+      hash -p /bin/cat cat
+      hash -p /bin/ls ''
+      for text in "${!BASH_CMDS[@]}" "${BASH_CMDS[@]}"; do echo "[$text]"; done | sort

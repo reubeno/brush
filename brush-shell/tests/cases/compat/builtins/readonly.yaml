@@ -292,3 +292,8 @@ cases:
         echo "posix: $?"
         (eval "$cmd z=3"; echo "status: $?"; declare -p z)
       done
+
+  - name: "readonly -f of a missing function fails"
+    stdin: |
+      readonly -f nosuch 2>/dev/null; echo "status: $?"
+      declare -fr nosuch; echo "status: $?"

@@ -783,3 +783,18 @@ cases:
       f() { m[$unset]=x; }; g; echo "not reached"
       echo "empty key: $?"
       declare -p a m
+
+  - name: "An assignment error in eval can be handled with set -e"
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      set -e
+      eval 'r=2' || echo "handled"
+      echo "next line: $?"
+
+  - name: "A bad subscript in an assignment doesn't end a shell with set -e"
+    ignore_stderr: true
+    stdin: |
+      set -e
+      a[1+]=x
+      echo "next line: $?"

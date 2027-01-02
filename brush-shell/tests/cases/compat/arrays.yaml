@@ -1012,3 +1012,24 @@ cases:
       d=(AB CD); declare -l d; d[1]+=E; d+=F; declare -p d
       declare -A m=([k]=AB); declare -l m[k]+=C; declare -p m
       declare -A n=([k]=ab [0]=cd); declare -u n; n[k]+=c; n+=e; declare -p n | tr ' ' '\n' | sort
+
+  - name: "Declaring an associative array whose first element lacks a subscript"
+    stdin: |
+      # Unlike in a plain assignment, that's a list of keys and values.
+      declare -A m=([k] v)
+      echo "$?"; declare -p m
+
+  - name: "A list with an empty subscript as a variable for one command"
+    stdin: |
+      # It isn't assigned to an array, so nothing in it is an error, and the command runs.
+      declare -A m
+      f() { echo "f ran"; }
+      a=([]=1 b) f; echo "$?"
+      k=']=1'; a=([$k]=2) f; echo "$?"
+      a=(1) a+=([]=2) f; echo "$?"
+      m=([]=1) f; echo "$?"; declare -p m
+      a=([]=1) export e=2; echo "$? $e"
+
+  - name: "Declaring an element of a dynamic variable that isn't readonly"
+    stdin: |
+      declare DIRSTACK[0]=x && echo ok

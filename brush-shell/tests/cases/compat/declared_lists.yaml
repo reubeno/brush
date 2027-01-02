@@ -1,0 +1,16 @@
+name: "Lists in declarations"
+cases:
+  - name: "The variables for a command aren't set for its lists"
+    stdin: |
+      x=1
+      x=2 declare a=($x); declare -p a
+
+  - name: "A list expands in the context of the command before"
+    stdin: |
+      (exit 3); declare a=($?); declare -p a
+      true | false; declare b=("${PIPESTATUS[@]}"); declare -p b
+      echo last >/dev/null; declare c=($_); declare -p c
+
+  - name: "A plus option wins in a declaration with a list"
+    stdin: |
+      declare -i +i a=(1+1); declare +i -i b=(1+1); declare -p a b
