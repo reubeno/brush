@@ -82,7 +82,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
                             .unset(name.as_str())
                             .map(|v| v.is_some()),
                         brush_parser::word::Parameter::NamedWithIndex { name, index } => {
-                            unset_array_index(context.shell, name.as_str(), index.as_str())
+                            unset_array_index(
+                                context.shell,
+                                &context.params,
+                                name.as_str(),
+                                index.as_str(),
+                            )
+                            .await
                         }
                         brush_parser::word::Parameter::NamedWithAllIndices {
                             name: _,
@@ -116,39 +122,191 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
     }
 }
 
-fn unset_array_index(
+async fn unset_array_index(
     shell: &mut Shell<impl brush_core::ShellExtensions>,
+    params: &brush_core::ExecutionParameters,
     name: &str,
     index: &str,
 ) -> Result<bool, brush_core::Error> {
+    let Some((_, var)) = shell.env().get(name) else {
+        return Ok(false);
+    };
+
     // `unset_index` refuses a readonly array too, but only after the subscript is evaluated;
     // bash refuses it first, so `unset 'a[i++]'` leaves `i` alone.
-    if shell
-        .env()
-        .get(name)
-        .is_some_and(|(_, var)| var.is_readonly())
-    {
+    if var.is_readonly() {
         let err = brush_core::Error::from(brush_core::ErrorKind::ReadonlyVariable);
         return Err(err.for_variable(name));
     }
 
     // First check to see if it's an associative array.
-    let is_assoc_array = shell
-        .env()
-        .get(name)
-        .is_some_and(|(_, var)| var.value().is_associative_array());
+    let is_assoc_array = var.value().is_associative_array();
 
-    // Compute which index we should actually use. For indexed arrays, we need to evaluate
-    // the index string as an arithmetic expression first.
+    // Compute which index we should actually use. Associative arrays treat the subscript as a
+    // scalar word, while indexed arrays evaluate it as an arithmetic expression. Unless
+    // `assoc_expand_once` / `array_expand_once` disables the extra expansion, expand the subscript
+    // first so quoted arguments such as `unset 'm[$k]'` or `unset 'a[$i]'` work as in bash.
     let index_to_use: Cow<'_, str> = if is_assoc_array {
-        index.into()
-    } else {
-        // First evaluate the index expression.
+        if shell.options().assoc_expand_once || shell.options().array_expand_once {
+            index.into()
+        } else {
+            shell.basic_expand_string(params, index).await?.into()
+        }
+    } else if shell.options().array_expand_once {
         let index_as_expr = brush_parser::arithmetic::parse(index)?;
         let evaluated_index = shell.eval_arithmetic(&index_as_expr)?;
+        evaluated_index.to_string().into()
+    } else {
+        let evaluated_index =
+            brush_core::arithmetic::expand_and_eval(shell, params, index, false).await?;
         evaluated_index.to_string().into()
     };
 
     // Now we can try to unset, and return the result.
     shell.env_mut().unset_index(name, index_to_use.as_ref())
+}
+
+#[cfg(test)]
+#[expect(clippy::panic_in_result_fn)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use brush_core::builtins::Builtin;
+    use brush_core::env::AssignmentOptions;
+    use brush_core::variables::{ShellValue, ShellValueLiteral, ShellValueUnsetType};
+    use brush_core::{ExecutionContext, ShellVariable};
+
+    async fn run_unset(shell: &mut Shell, names: &[&str]) -> Result<ExecutionResult> {
+        let cmd = UnsetCommand {
+            name_interpretation: UnsetNameInterpretation {
+                shell_functions: false,
+                shell_variables: false,
+                name_references: false,
+            },
+            names: names.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        let params = shell.default_exec_params();
+        let ctx = ExecutionContext::new(shell, "unset".to_owned(), params);
+        Ok(cmd.execute(ctx).await?)
+    }
+
+    #[tokio::test]
+    async fn unset_expands_quoted_associative_subscript() -> Result<()> {
+        let mut shell = Shell::builder().build().await?;
+        shell.set_env_global(
+            "m",
+            ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::AssociativeArray)),
+        )?;
+        shell.assign_env_var(
+            "m",
+            Some("key"),
+            ShellValueLiteral::Scalar("value".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+        shell.assign_env_var(
+            "m",
+            Some("a b"),
+            ShellValueLiteral::Scalar("spaced".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+        shell.assign_env_var(
+            "k",
+            None,
+            ShellValueLiteral::Scalar("key".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+        shell.assign_env_var(
+            "ks",
+            None,
+            ShellValueLiteral::Scalar("a b".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+
+        assert!(
+            run_unset(&mut shell, &["m[$k]", r#"m["$ks"]"#])
+                .await?
+                .is_success()
+        );
+
+        let m = shell.env_var("m").map(ShellVariable::value);
+        assert!(
+            matches!(m, Some(ShellValue::AssociativeArray(entries)) if entries.is_empty()),
+            "expected empty associative array, got {m:?}"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unset_respects_assoc_expand_once() -> Result<()> {
+        let mut shell = Shell::builder().build().await?;
+        shell.options_mut().assoc_expand_once = true;
+        shell.set_env_global(
+            "m",
+            ShellVariable::new(ShellValue::Unset(ShellValueUnsetType::AssociativeArray)),
+        )?;
+        shell.assign_env_var(
+            "m",
+            Some("key"),
+            ShellValueLiteral::Scalar("expanded".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+        shell.assign_env_var(
+            "m",
+            Some("$k"),
+            ShellValueLiteral::Scalar("literal".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+        shell.assign_env_var(
+            "k",
+            None,
+            ShellValueLiteral::Scalar("key".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+
+        assert!(run_unset(&mut shell, &["m[$k]"]).await?.is_success());
+
+        let m = shell.env_var("m").map(ShellVariable::value);
+        assert!(
+            matches!(
+                m,
+                Some(ShellValue::AssociativeArray(entries))
+                    if entries.len() == 1 && entries.get("key").map(String::as_str) == Some("expanded")
+            ),
+            "expected only key=>expanded to remain, got {m:?}"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unset_expands_quoted_indexed_subscript() -> Result<()> {
+        let mut shell = Shell::builder().build().await?;
+        shell.assign_env_var(
+            "a",
+            None,
+            ShellValueLiteral::from(vec!["zero", "one", "two"]),
+            AssignmentOptions::default(),
+        )?;
+        shell.assign_env_var(
+            "i",
+            None,
+            ShellValueLiteral::Scalar("1".to_owned()),
+            AssignmentOptions::default(),
+        )?;
+
+        assert!(run_unset(&mut shell, &["a[$i]"]).await?.is_success());
+
+        let a = shell.env_var("a").map(ShellVariable::value);
+        assert!(
+            matches!(
+                a,
+                Some(ShellValue::IndexedArray(entries))
+                    if entries.len() == 2 && !entries.contains_key(&1)
+            ),
+            "expected index 1 removed, got {a:?}"
+        );
+
+        Ok(())
+    }
 }
