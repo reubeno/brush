@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 use crate::{Shell, ShellFd, extensions, results, sys};
 
-/// Unified error type for this crate. Contains just a kind for now,
-/// but will be extended later with additional context.
+/// Unified error type for this crate.
 #[derive(thiserror::Error, Debug)]
 #[error("{}{kind}", variable_prefix(.variable.as_deref()))]
 pub struct Error {
@@ -19,6 +18,9 @@ pub struct Error {
     /// Whether or not the error should be considered a "fatal" error that would
     /// result in abnormal exit of a non-interactive shell.
     fatal: bool,
+
+    /// Whether error reporting has already been attempted at its execution boundary.
+    diagnostic_reported: bool,
 }
 
 fn variable_prefix(variable: Option<&str>) -> String {
@@ -414,11 +416,28 @@ where
             kind: Box::new(convertible_to_kind.into()),
             variable: None,
             fatal: false,
+            diagnostic_reported: false,
         }
     }
 }
 
 impl Error {
+    /// Marks this error as reported so unwinding cannot print it to another stream.
+    pub(crate) const fn into_reported(mut self) -> Self {
+        self.diagnostic_reported = true;
+        self
+    }
+
+    pub(crate) fn diagnostic_reported(&self) -> bool {
+        self.diagnostic_reported
+            || match self.kind() {
+                ErrorKind::BuiltinError(inner, _) => (inner.as_ref() as &dyn std::error::Error)
+                    .downcast_ref::<Self>()
+                    .is_some_and(Self::diagnostic_reported),
+                _ => false,
+            }
+    }
+
     /// Marks this error as fatal.
     #[must_use]
     pub const fn into_fatal(mut self) -> Self {

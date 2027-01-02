@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::{error, extensions, ioutils};
+use crate::{ExecutionParameters, error, extensions, ioutils};
 
 impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns a value that can be used to write to the shell's currently configured
@@ -82,10 +82,24 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         err: &error::Error,
     ) -> Result<(), error::Error> {
         use crate::extensions::ErrorFormatter as _;
+        if err.diagnostic_reported() {
+            return Ok(());
+        }
         let str = self.error_formatter.format_error(err, self);
         write!(file, "{str}")?;
 
         Ok(())
+    }
+
+    /// Report an error while its execution parameters are still available.
+    /// Return the original error to preserve the enclosing list's control flow.
+    pub(crate) fn report_error_with_params(
+        &self,
+        params: &ExecutionParameters,
+        err: error::Error,
+    ) -> error::Error {
+        let _ = self.display_error(&mut params.stderr(self), &err);
+        err.into_reported()
     }
 
     /// Ends a subshell (a `( … )` command, or a pipeline stage that runs in a
