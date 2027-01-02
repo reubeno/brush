@@ -227,6 +227,21 @@ cases:
       R=2 B=3 env | grep -E '^(R|B)='
       echo "R=$R"
 
+  - name: "A function definition's redirection sees the function's arguments"
+    stdin: |
+      f() { echo body; } >"out.$1.$#.${FUNCNAME[0]}.${#FUNCNAME[@]}"
+      set -- caller x y
+      f arg
+      echo *
+
+  - name: "The caller's arguments are back after a function definition's redirection fails"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      f() { echo body; } >"missing/$1"
+      set -- caller x y
+      f arg
+      echo "$? $* ${#FUNCNAME[@]}"
+
   - name: "A function definition's redirection applies to the function's errors"
     known_failure: true # TODO(errors): an error is reported after the redirections around it are undone
     stdin: |
