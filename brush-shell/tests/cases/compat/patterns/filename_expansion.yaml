@@ -388,7 +388,6 @@ cases:
       echo "./.*: " ./.*
 
   - name: "Pathname expansion: extglob containing parameter expansion"
-    known_failure: true # TODO(patterns): extglobs containing an expansion never match
     stdin: |
       shopt -s extglob
       touch x
