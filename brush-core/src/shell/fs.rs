@@ -30,7 +30,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         // Normalize the path (but don't canonicalize it).
-        let cleaned_path = abs_path.normalize();
+        let cleaned_path = self.logical_absolute_path(&abs_path);
 
         let pwd = cleaned_path.to_string_lossy().to_string();
 
@@ -220,6 +220,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         } else {
             self.working_dir().join(path)
         }
+    }
+
+    /// Gets the logical absolute form of the given path, where `..` drops the name before it,
+    /// even when that name is a symlink.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to get the logical absolute form of.
+    pub fn logical_absolute_path(&self, path: impl AsRef<Path>) -> PathBuf {
+        self.absolute_path(path).normalize()
     }
 
     /// Opens the given file, using the context of this shell and the provided execution parameters.

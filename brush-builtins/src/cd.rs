@@ -1,7 +1,7 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use brush_core::{ExecutionResult, builtins, error};
+use brush_core::{ExecutionResult, builtins, error, sys};
 
 /// Change the current shell working directory.
 #[derive(winnow_args::Args)]
@@ -44,6 +44,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             return error::unimp("cd -@");
         }
 
+        let physical = self.use_physical_dir
+            || context
+                .shell
+                .options()
+                .do_not_resolve_symlinks_when_changing_dir;
+
         let mut should_print = false;
         let mut target_dir = if let Some(target_dir) = &self.target_dir {
             // `cd -', equivalent to `cd $OLDPWD'
@@ -55,6 +61,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
                     writeln!(context.stderr(), "OLDPWD not set")?;
                     return Ok(ExecutionResult::general_error());
                 }
+            } else if let Some(found) = find_in_cdpath(context.shell, target_dir, physical) {
+                should_print = true;
+                found
             } else {
                 // TODO(cd): remove clone, and use temporary lifetime extension after rust 1.75
                 target_dir.clone()
@@ -69,12 +78,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             }
         };
 
-        if self.use_physical_dir
-            || context
-                .shell
-                .options()
-                .do_not_resolve_symlinks_when_changing_dir
-        {
+        if physical {
             // -e is only relevant in physical mode.
             if self.exit_on_failed_cwd_resolution {
                 return error::unimp("cd -e");
@@ -91,9 +95,63 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
         // the directory change is successful, the absolute pathname of the new working
         // directory is written to the standard output.
         if should_print {
-            writeln!(context.stdout(), "{}", target_dir.display())?;
+            writeln!(
+                context.stdout(),
+                "{}",
+                context.shell.working_dir().display()
+            )?;
         }
 
         Ok(ExecutionResult::success())
     }
+}
+
+/// Looks for `target_dir` under the directories that `CDPATH` lists. Returns the directory to
+/// change to if a non-empty entry supplied it.
+fn find_in_cdpath(
+    shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
+    target_dir: &Path,
+    physical: bool,
+) -> Option<PathBuf> {
+    // A name that is absolute, or that starts with `.` or `..`, isn't looked up.
+    if !matches!(target_dir.components().next(), Some(Component::Normal(_))) {
+        return None;
+    }
+
+    let cdpath = shell.env_str("CDPATH")?;
+    for entry in sys::fs::split_paths(cdpath.as_ref()) {
+        let path = entry.join(target_dir);
+        // In logical mode, `..` is resolved before the directory is looked for.
+        let candidate = if physical {
+            shell.absolute_path(path)
+        } else if parents_exist(&shell.absolute_path(&path)) {
+            shell.logical_absolute_path(path)
+        } else {
+            continue;
+        };
+        if candidate.is_dir() {
+            // An empty entry stands for the current directory.
+            return (!entry.as_os_str().is_empty()).then_some(candidate);
+        }
+    }
+
+    None
+}
+
+/// Whether every `..` in `path` steps out of a directory that exists. Bash rejects a path
+/// otherwise, rather than dropping the name along with the `..`.
+fn parents_exist(path: &Path) -> bool {
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            if !prefix.is_dir() {
+                return false;
+            }
+            prefix.pop();
+        } else {
+            prefix.push(component);
+        }
+    }
+
+    true
 }

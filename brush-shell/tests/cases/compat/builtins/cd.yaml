@@ -221,3 +221,71 @@ cases:
     incompatible_platforms: ["macos"] # no /dev/full
     stdin: |
       { cd --help >/dev/full; echo "rc=$?"; } 2>&1
+
+  - name: "cd searches CDPATH"
+    stdin: |
+      top=$PWD
+      mkdir -p base/target base/sub/deep base/both here/both here/local
+      try() {
+        cd "$top/here"
+        cd "$1" >"$top/out"
+        echo "$1: status=$? pwd=${PWD#"$top"}"
+        sed "s|^$top|printed: |" "$top/out"
+      }
+
+      CDPATH="$top/base"
+      try target
+      try sub/deep
+      try local
+      try ./both
+
+      # An empty entry is the current directory, and nothing is printed for it.
+      CDPATH=":$top/base"
+      try both
+
+      CDPATH=.
+      try local
+
+      CDPATH="/nonexistent:../base/"
+      try target
+
+      # It holds an absolute path, which differs between the two shells' runs.
+      rm "$top/out"
+
+  - name: "cd resolves .. in CDPATH logically unless -P"
+    stdin: |
+      top=$(pwd -P)
+      cd "$top"
+      mkdir -p base/target real/deep real/physical here
+      ln -s ../real/deep base/link
+      try() {
+        cd "$top/here"
+        cd "$@" >/dev/null 2>&1
+        echo "$*: status=$? pwd=${PWD#"$top"}"
+      }
+
+      CDPATH="$top/base/link/.."
+      try target
+      try -P target
+      try -P physical
+
+      CDPATH="$top/base"
+      try link/../target
+      try -P link/../target
+
+  - name: "cd skips a CDPATH entry with .. after something that is not a directory"
+    stdin: |
+      top=$(pwd -P)
+      mkdir -p base/target other/target
+      touch base/file
+      try() {
+        cd "$top"
+        CDPATH="$top/$1:$top/other"
+        cd target >/dev/null 2>&1
+        echo "$1: status=$? pwd=${PWD#"$top"}"
+      }
+
+      try base/missing/..
+      try base/file/..
+      try base/missing/../../base
+      try base/target/..
