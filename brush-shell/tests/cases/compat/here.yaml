@@ -932,3 +932,15 @@ cases:
       cat <<EOF
       [$*] [${u:-$*}]
       EOF
+
+  - name: "Number before a redirection on a here doc's line"
+    stdin: |
+      cat <<A; echo x 2 >out.txt; echo "[$(cat out.txt)]"
+      b
+      A
+
+  - name: "Blanks in a regex on a here doc's line"
+    stdin: |
+      cat <<A; [[ 'a b' =~ (a b) ]]; echo $?
+      b
+      A
