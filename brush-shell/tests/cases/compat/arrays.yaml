@@ -461,6 +461,104 @@ cases:
       m=([a b]=1)
       declare -p m
 
+  - name: "A list for an indexed array with quoted brackets in an element's subscript"
+    known_failure: true # TODO(arrays): the subscript isn't found again once it's expanded
+    stdin: |
+      # Unlike for an associative array, the subscript is found after expansions.
+      br='1]' eq='2]=5' b=(0 1 2)
+      a=(["1]"]=v w); declare -p a
+      a=(q [1\]]=v); declare -p a
+      a=(q [$(echo ])]="v  w"); declare -p a
+      a=([$br]=v); declare -p a
+      a=([$eq]=v w); declare -p a
+      a=(["b[1]"]=v [b[2]]=w); declare -p a
+      a=(x ['[1']=v); declare -p a
+      declare -a c=(["1]"]=v); declare -p c
+      declare -A m=(["1]"]=v); declare -p m
+
+  - name: "A list for an indexed array with brackets that are quoted in expanded text"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      # The quotes hide the brackets, so these are subscripts, if not valid ones.
+      for k in '\]' '"]"' "'['"; do
+        (a=([$k]=v); echo "not reached"); echo "status: $?"
+      done
+
+  - name: "A list for an indexed array with an element that has an empty subscript"
+    known_failure: true # TODO(arrays): it counts as 0
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1); a=(x []=v y); echo "not reached"
+      echo "status: $?"; declare -p a
+      k=; a+=([$k]=v); echo "not reached"
+      echo "status: $?"; declare -p a
+
+  - name: "A list of keys and values in turn, with words that look like subscripts"
+    known_failure: true # TODO(arrays): they're taken as subscripts
+    stdin: |
+      declare -A m
+      k='p q'; m=(); m+=(z [$k]=$k); declare -p m
+      m=(z ["y]"]="a  b"); declare -p m
+      # Here it's a key.
+      m=(x 1 [y]=2 w); declare -p m | tr ' ' '\n' | sort
+
+  - name: "A list of keys and values in turn, with a value like a subscript with nested brackets"
+    ignore_stderr: true
+    stdin: |
+      declare -A m
+      m=(z [b[1]]=v); declare -p m
+      m=(z [[:alpha:]]=v); declare -p m
+
+  - name: "A tilde in a value that looks like a subscript, in a list of keys and values"
+    stdin: |
+      HOME=/home/user
+      declare -A m=(z [b[1]]=~)
+      declare -p m
+
+  - name: "A value that looks like a subscript, in a list for an uppercase array"
+    stdin: |
+      declare -uA m=(Z [b[1]]=v)
+      declare -p m
+
+  - name: "A list for an associative array with a subscript, and then a word"
+    known_failure: true # TODO(arrays): the word is taken as a key
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      m=([x]=1 y [z]=2)
+      echo "status: $?"
+      declare -p m
+
+  - name: "An unclosed bracket in the subscript of a parameter"
+    known_failure: true # TODO: what's not valid is left as text
+    ignore_stderr: true # error wording differs
+    stdin: |
+      declare -A m
+      echo "${m[[]}"
+      echo "status: $?"
+
+  - name: "An unclosed bracket in the subscript of a parameter, for an indexed array"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      a=(1)
+      echo "${a[[]}"
+      echo "status: $?"
+
+  - name: "A subscript with 32 nested command substitutions"
+    ignore_stderr: true
+    stdin: |
+      s=1; for ((i = 0; i < 32; i++)); do s="\$(echo $s)"; done
+      eval "a[$s]=x"; declare -p a
+
+  - name: "Subscripts with brackets, quotes and blanks in expansions"
+    stdin: |
+      declare -A m
+      m["x]"]=1 m['a b']=2 m[k]=3
+      k='x]'
+      echo "${m["x]"]} ${m["$k"]} ${m['a b']} ${m[$(echo "k")]} ${m[${unset:-k}]}"
+      echo "${m["x]"]:-unset} ${m["x]"]/1/one} ${#m["x]"]}"
+      a=(1 2 3); echo "${a[a[0]]} ${a[${a[0]}]} ${a[ 1 ]}"
+
   - name: "An unclosed bracket after a name that starts a command"
     known_failure: true # TODO(tokenizer): bash looks for the subscript's `]` and reports a syntax error; brush runs `x[[]*y` as a command
     ignore_stderr: true # error wording differs
