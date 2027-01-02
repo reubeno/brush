@@ -147,6 +147,41 @@ cases:
       ls -d . non-existent-dir &>/dev/null
       ls -d . non-existent-dir &>>/dev/null
 
+  - name: "Redirect stdout and stderr to process substitutions"
+    stdin: |
+      emit() { echo out; echo err >&2; }
+      cat <(emit &> >(tr a-z A-Z))
+      cat <(emit &>> >(tr a-z A-Z))
+      cat <(emit >& >(tr a-z A-Z))
+      cat <(emit 1>& >(tr a-z A-Z))
+
+  - name: "Output redirects to input process substitutions"
+    # macOS opens /dev/fd/N as a dup of the read end, so bash's writes fail there.
+    incompatible_platforms: ["macos"]
+    stdin: |
+      emit() { echo out; echo err >&2; }
+      emit &> <(:)
+      echo "&>: $?"
+      emit &>> <(:)
+      echo "&>>: $?"
+      emit >& <(:)
+      echo ">&: $?"
+      echo hi > <(:)
+      echo ">: $?"
+      echo hi >> <(:)
+      echo ">>: $?"
+
+  - name: "Ambiguous redirect to process substitution still launches it"
+    ignore_stderr: true
+    stdin: |
+      : 2>& >(touch launched)
+      echo "status: $?"
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ -f launched ] && break
+        sleep 0.1
+      done
+      [ -f launched ] && echo "launched"
+
   - name: "Process substitution: input + output"
     stdin: |
       shopt -u -o posix

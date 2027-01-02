@@ -1,8 +1,38 @@
 //! Tests for redirection parsing.
 
-use super::{ParseResult, test_with_snapshot};
+use super::{ParseResult, ParserConfig, parse_with_config, test_with_snapshot};
 use crate::assert_snapshot_redacted;
-use anyhow::Result;
+use crate::ast;
+use crate::parser::ParserImpl;
+use anyhow::{Result, anyhow, bail, ensure};
+
+/// Parses `input` and returns the redirects attached to its only simple command.
+fn simple_command_redirects(input: &str) -> Result<Vec<ast::IoRedirect>> {
+    let peg = ParserConfig {
+        name: "peg",
+        parser_impl: ParserImpl::Peg,
+    };
+    let program = parse_with_config(input, &peg)?;
+    let [complete_command] = program.complete_commands.as_slice() else {
+        return Err(anyhow!("expected one complete command in {input:?}"));
+    };
+    let [ast::CompoundListItem(and_or, _)] = complete_command.0.as_slice() else {
+        return Err(anyhow!("expected one list item in {input:?}"));
+    };
+    let [ast::Command::Simple(command)] = and_or.first.seq.as_slice() else {
+        return Err(anyhow!("expected one simple command in {input:?}"));
+    };
+
+    let prefix = command.prefix.iter().flat_map(|p| p.0.iter());
+    let suffix = command.suffix.iter().flat_map(|s| s.0.iter());
+    Ok(prefix
+        .chain(suffix)
+        .filter_map(|item| match item {
+            ast::CommandPrefixOrSuffixItem::IoRedirect(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect())
+}
 
 // File redirections
 
@@ -214,5 +244,136 @@ fn parse_io_number_in_range_still_recognized() -> Result<()> {
         input,
         result: &result
     });
+    Ok(())
+}
+
+// Combined stdout/stderr redirects to process substitutions
+
+#[test]
+fn parse_output_and_error_to_process_substitution() -> Result<()> {
+    for (input, expected_append) in [("cmd &> >(cat)", false), ("cmd &>> >(cat)", true)] {
+        let redirects = simple_command_redirects(input)?;
+        let [
+            ast::IoRedirect::OutputAndErrorProcessSubstitution(
+                ast::ProcessSubstitutionKind::Write,
+                _,
+                append,
+            ),
+        ] = redirects.as_slice()
+        else {
+            bail!("unexpected redirects for {input:?}: {redirects:?}");
+        };
+        ensure!(
+            *append == expected_append,
+            "wrong append flag for {input:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn parse_output_and_error_to_read_process_substitution() -> Result<()> {
+    let input = "cmd &> <(cat)";
+    let redirects = simple_command_redirects(input)?;
+    ensure!(
+        matches!(
+            redirects.as_slice(),
+            [ast::IoRedirect::OutputAndErrorProcessSubstitution(
+                ast::ProcessSubstitutionKind::Read,
+                _,
+                false,
+            )]
+        ),
+        "unexpected redirects for {input:?}: {redirects:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn parse_output_and_error_to_filename_is_unchanged() -> Result<()> {
+    for (input, expected_append) in [("cmd &> out.txt", false), ("cmd &>> out.txt", true)] {
+        let redirects = simple_command_redirects(input)?;
+        let [ast::IoRedirect::OutputAndError(target, append)] = redirects.as_slice() else {
+            bail!("unexpected redirects for {input:?}: {redirects:?}");
+        };
+        ensure!(
+            target.to_string() == "out.txt",
+            "wrong target for {input:?}"
+        );
+        ensure!(
+            *append == expected_append,
+            "wrong append flag for {input:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn parse_duplicate_output_to_process_substitution() -> Result<()> {
+    for (input, expected_fd) in [
+        ("cmd >& >(cat)", None),
+        ("cmd 1>& >(cat)", Some(1)),
+        ("cmd 2>& >(cat)", Some(2)),
+    ] {
+        let redirects = simple_command_redirects(input)?;
+        let [
+            ast::IoRedirect::File(
+                fd,
+                ast::IoFileRedirectKind::DuplicateOutput,
+                ast::IoFileRedirectTarget::ProcessSubstitution(
+                    ast::ProcessSubstitutionKind::Write,
+                    _,
+                ),
+            ),
+        ] = redirects.as_slice()
+        else {
+            bail!("unexpected redirects for {input:?}: {redirects:?}");
+        };
+        ensure!(*fd == expected_fd, "wrong fd for {input:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn parse_duplicate_output_to_fd_is_unchanged() -> Result<()> {
+    let input = "cmd >&2";
+    let redirects = simple_command_redirects(input)?;
+    let [
+        ast::IoRedirect::File(
+            None,
+            ast::IoFileRedirectKind::DuplicateOutput,
+            ast::IoFileRedirectTarget::Duplicate(word),
+        ),
+    ] = redirects.as_slice()
+    else {
+        bail!("unexpected redirects for {input:?}: {redirects:?}");
+    };
+    ensure!(
+        word.to_string() == "2",
+        "wrong duplicate source for {input:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn display_output_and_error_process_substitution_round_trips() -> Result<()> {
+    for input in ["cmd &> >(cat)", "cmd &>> >(cat)"] {
+        let redirects = simple_command_redirects(input)?;
+        let [redirect] = redirects.as_slice() else {
+            bail!("expected one redirect for {input:?}");
+        };
+        let rendered = format!("cmd {redirect}");
+        let reparsed = simple_command_redirects(&rendered)?;
+        ensure!(
+            matches!(
+                (redirect, reparsed.as_slice()),
+                (
+                    ast::IoRedirect::OutputAndErrorProcessSubstitution(_, _, a),
+                    [ast::IoRedirect::OutputAndErrorProcessSubstitution(_, _, b)],
+                ) if a == b
+            ),
+            "{rendered:?} did not round-trip"
+        );
+    }
     Ok(())
 }
