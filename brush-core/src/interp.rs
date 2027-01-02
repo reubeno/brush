@@ -530,47 +530,20 @@ async fn spawn_pipeline_processes(
             cmd_params.open_files.set_fd(OpenFiles::STDOUT_FD, writer);
         }
 
-        // A stage in a shell of its own is a subshell: an error ends the stage
-        // alone, reported on the stage's standard error.
-        let stage_stderr = if run_in_current_shell {
-            None
+        let spawn_result = if run_in_current_shell {
+            let context = PipelineExecutionContext {
+                shell: commands::ShellForCommand::ParentShell(shell),
+                process_group_id,
+            };
+            command.execute_in_pipeline(context, cmd_params).await?
         } else {
-            cmd_params.try_stderr(shell)
-        };
-
-        let pipeline_context = if !run_in_current_shell {
             // Make sure that all commands in the pipeline are in the same process group.
             if current_pipeline_index > 0 {
                 cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
             }
 
-            PipelineExecutionContext {
-                shell: commands::ShellForCommand::OwnedShell {
-                    target: Box::new(shell.clone()),
-                    parent: shell,
-                },
-                process_group_id,
-            }
-        } else {
-            PipelineExecutionContext {
-                shell: commands::ShellForCommand::ParentShell(shell),
-                process_group_id,
-            }
-        };
-
-        let spawn_result = match command
-            .execute_in_pipeline(pipeline_context, cmd_params)
-            .await
-        {
-            // A stage in a shell of its own that's done already ends here.
-            Ok(ExecutionSpawnResult::Completed(result)) if !run_in_current_shell => {
-                shell.end_subshell(Ok(result), || stage_stderr).into()
-            }
-            Ok(spawn_result) => spawn_result,
-            Err(error) if !run_in_current_shell => {
-                shell.end_subshell(Err(error), || stage_stderr).into()
-            }
-            Err(error) => return Err(error),
+            let subshell = Box::new(shell.clone());
+            start_in_subshell(command, subshell, shell, cmd_params, process_group_id).await
         };
 
         // Update the process group ID if something was spawned.
@@ -584,6 +557,33 @@ async fn spawn_pipeline_processes(
     }
 
     Ok(spawn_results)
+}
+
+/// Starts a command in `subshell`, a clone of `parent`. An error ends the subshell alone:
+/// it's reported on the command's standard error, which isn't kept open after that.
+async fn start_in_subshell<SE: extensions::ShellExtensions>(
+    command: &ast::Command,
+    subshell: Box<Shell<SE>>,
+    parent: &mut Shell<SE>,
+    params: ExecutionParameters,
+    process_group_id: Option<i32>,
+) -> ExecutionSpawnResult {
+    let stderr = params.try_stderr(parent);
+    let context = PipelineExecutionContext {
+        shell: commands::ShellForCommand::OwnedShell {
+            target: subshell,
+            parent,
+        },
+        process_group_id,
+    };
+
+    match command.execute_in_pipeline(context, params).await {
+        Ok(ExecutionSpawnResult::Completed(result)) => {
+            parent.end_subshell(Ok(result), || stderr).into()
+        }
+        Ok(spawn_result) => spawn_result,
+        Err(error) => parent.end_subshell(Err(error), || stderr).into(),
+    }
 }
 
 async fn wait_for_pipeline_processes_and_update_status(
@@ -783,7 +783,7 @@ impl Execute for ast::CoprocessCommand {
         // Create the coprocess's subshell before registering the parent-side pipe fds,
         // so the coprocess (and any child processes it spawns) never inherit copies of
         // the parent's pipe ends and can observe EOF when the parent closes them.
-        let mut child_shell = shell.clone();
+        let mut child_shell = Box::new(shell.clone());
         child_shell.options_mut().interactive = false;
 
         // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout
@@ -802,13 +802,12 @@ impl Execute for ast::CoprocessCommand {
 
         let body = self.body.clone();
         let join_handle = shell.task_spawner().spawn(async move {
-            let pipeline_context = PipelineExecutionContext {
-                shell: commands::ShellForCommand::ParentShell(&mut child_shell),
-                process_group_id: None,
+            // No other copy of the shell is kept while the coprocess runs, so that it can close
+            // the files it inherited.
+            let spawn_result = {
+                let mut parent = child_shell.clone();
+                start_in_subshell(&body, child_shell, &mut parent, child_params, None).await
             };
-            let spawn_result = body
-                .execute_in_pipeline(pipeline_context, child_params)
-                .await?;
             match spawn_result.wait().await? {
                 ExecutionWaitResult::Completed(result) => Ok(result),
                 ExecutionWaitResult::Stopped(_) => Ok(ExecutionResult::stopped()),
